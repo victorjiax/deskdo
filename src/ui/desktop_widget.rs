@@ -3,7 +3,7 @@ use crate::model::TaskPriority;
 use crate::nlp::parse_quick_add;
 use crate::platform::WIDGET_WINDOW_TITLE;
 use crate::theme::{parse_hex_color, Palette};
-use crate::ui::components::{circular_checkbox, icon_button};
+use crate::ui::components::{circular_checkbox, handle_borderless_window_resize, icon_button};
 use crate::ui::icon::app_icon_data;
 use crate::ui::icons::Icon;
 use crate::ui::main_window::{month_grid_days, priority_color, shift_month};
@@ -447,7 +447,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             .rect_filled(line, CornerRadius::ZERO, p.hairline);
                         ui.add_space(7.0);
 
-                        // Keep the quick-add input pinned visibly at the bottom!
+                        // Keep the quick-add input pinned flush at the bottom with zero blank gap!
                         let sel = app.widget_selected_date;
                         let sp_y = ui.spacing().item_spacing.y;
                         let bottom_input_h = if app.config.widget.show_tasks {
@@ -455,13 +455,16 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         } else {
                             0.0
                         };
-                        let scroll_h = (ui.available_height() - bottom_input_h).max(100.0);
+                        let scroll_h = (ui.available_height() - bottom_input_h).max(80.0);
 
                         egui::ScrollArea::vertical()
                             .id_salt("deskdo_widget_scroll")
+                            .auto_shrink([false, false])
+                            .min_scrolled_height(scroll_h)
                             .max_height(scroll_h)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
+                                ui.set_min_height(scroll_h);
                                 ui.label(
                                     RichText::new(format!(
                                         "{} · {}",
@@ -722,6 +725,8 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                 });
                         }
                     });
+
+                handle_borderless_window_resize(wctx, ui, app.config.widget.locked, p);
             });
     });
 }

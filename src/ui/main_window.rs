@@ -157,9 +157,10 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             );
             ui.add_space(4.0);
 
+            let lists_max_h = (ui.available_height() - 196.0).clamp(72.0, 220.0);
             egui::ScrollArea::vertical()
                 .id_salt("sidebar_lists_scroll")
-                .max_height(220.0)
+                .max_height(lists_max_h)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.5;
                     let lists = app.cache.task_lists.clone();
@@ -293,6 +294,140 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                 });
                 ui.add_space(6.0);
                 render_sync_badge(ui, app, p);
+                ui.add_space(8.0);
+
+                // ── Sidebar Pomodoro Focus Card (compact, never stretches!) ──
+                let pomo_col = if app.pomodoro.running {
+                    if app.pomodoro.is_break {
+                        p.success
+                    } else {
+                        p.danger
+                    }
+                } else {
+                    p.accent
+                };
+                let card_h = if app.pomodoro.task_title.is_some() {
+                    76.0
+                } else {
+                    60.0
+                };
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), card_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        egui::Frame::NONE
+                            .fill(if app.pomodoro.running {
+                                Palette::with_alpha(pomo_col, 0.13)
+                            } else {
+                                p.card_bg
+                            })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if app.pomodoro.running {
+                                    Palette::with_alpha(pomo_col, 0.45)
+                                } else {
+                                    p.hairline
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(11))
+                            .inner_margin(Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.horizontal(|ui| {
+                                    let state_lbl = if app.pomodoro.is_break {
+                                        i18n.pick("番茄休息", "Break")
+                                    } else if app.pomodoro.running {
+                                        i18n.pick("专注中", "Focusing")
+                                    } else {
+                                        i18n.pick("番茄专注", "Pomodoro")
+                                    };
+                                    ui.label(
+                                        RichText::new(state_lbl)
+                                            .size(11.0)
+                                            .strong()
+                                            .color(if app.pomodoro.running {
+                                                pomo_col
+                                            } else {
+                                                p.muted
+                                            }),
+                                    );
+                                    if app.pomodoro.completed_sessions > 0 {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "×{}",
+                                                app.pomodoro.completed_sessions
+                                            ))
+                                            .size(10.5)
+                                            .color(p.muted),
+                                        );
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(app.pomodoro.formatted())
+                                            .size(18.0)
+                                            .strong()
+                                            .color(if app.pomodoro.running {
+                                                pomo_col
+                                            } else {
+                                                p.text
+                                            }),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 3.0;
+                                            if icon_button(
+                                                ui,
+                                                Icon::Sync,
+                                                24.0,
+                                                p.muted,
+                                                p.card_hover,
+                                                i18n.pick("重置番茄钟", "Reset timer"),
+                                            )
+                                            .clicked()
+                                            {
+                                                app.pomodoro.reset();
+                                            }
+                                            if icon_button(
+                                                ui,
+                                                if app.pomodoro.running {
+                                                    Icon::Pause
+                                                } else {
+                                                    Icon::Play
+                                                },
+                                                24.0,
+                                                pomo_col,
+                                                Palette::with_alpha(pomo_col, 0.16),
+                                                if app.pomodoro.running {
+                                                    i18n.pick("暂停专注", "Pause")
+                                                } else {
+                                                    i18n.pick("开始专注", "Start focus")
+                                                },
+                                            )
+                                            .clicked()
+                                            {
+                                                app.pomodoro.toggle();
+                                            }
+                                        },
+                                    );
+                                });
+
+                                if let Some(ref focused_title) = app.pomodoro.task_title {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(focused_title)
+                                                .size(10.5)
+                                                .color(p.text_secondary),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            });
+                    },
+                );
             });
         });
 
@@ -321,7 +456,9 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                 .inner_margin(Margin::symmetric(22, 16)),
         )
         .show(ctx, |ui| {
-            // Top Toolbar: 4 Views + Search + Pomodoro Pill + Daily Export + Sync + Quick Add
+            // Top Toolbar: 4 Views + Search + Daily Export + Sync + Quick Add
+            // Automatically splits into 2 spacious rows when Task Detail drawer narrows the workspace!
+            let compact_toolbar = ui.available_width() < 630.0;
             ui.horizontal(|ui| {
                 segmented_tabs(
                     ui,
@@ -335,43 +472,10 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     p,
                 );
 
-                ui.add_space(6.0);
-
-                // Search bar pill
-                egui::Frame::NONE
-                    .fill(p.card_bg)
-                    .stroke(Stroke::new(1.0_f32, p.hairline))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::symmetric(8, 5))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (sr, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                            paint_icon(ui.painter(), sr, Icon::Search, p.muted);
-                            let search_edit = ui.add(
-                                egui::TextEdit::singleline(&mut app.search_query)
-                                    .frame(false)
-                                    .desired_width(130.0)
-                                    .hint_text(i18n.pick("搜索...", "Search...")),
-                            );
-                            if app.focus_search_requested {
-                                search_edit.request_focus();
-                                app.focus_search_requested = false;
-                            }
-                            if !app.search_query.is_empty()
-                                && icon_button(
-                                    ui,
-                                    Icon::Close,
-                                    18.0,
-                                    p.muted,
-                                    p.card_hover,
-                                    "",
-                                )
-                                .clicked()
-                            {
-                                app.search_query.clear();
-                            }
-                        });
-                    });
+                if !compact_toolbar {
+                    ui.add_space(6.0);
+                    render_toolbar_search(app, ui, p, 145.0);
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -379,113 +483,23 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                         app.open_quick_add(app.active_tab == MainTab::Calendar);
                     }
 
-                    let can_sync = app.sync_status != SyncStatus::Syncing;
-                    if icon_button(
-                        ui,
-                        Icon::Sync,
-                        30.0,
-                        if can_sync { p.text_secondary } else { p.muted },
-                        p.card_hover,
-                        i18n.sync_now(),
-                    )
-                    .clicked()
-                        && can_sync
-                    {
-                        if platform::has_saved_tokens() {
-                            app.trigger_sync();
-                        } else {
-                            app.connect_google_one_click();
-                        }
+                    if !compact_toolbar {
+                        render_toolbar_utility_icons(app, ctx, ui, p, today);
                     }
-
-                    // 1-click Copy Daily Markdown Standup
-                    if icon_button(
-                        ui,
-                        Icon::Copy,
-                        30.0,
-                        p.text_secondary,
-                        p.card_hover,
-                        i18n.pick("复制今日 Markdown 日报", "Copy Today's Markdown Summary"),
-                    )
-                    .clicked()
-                    {
-                        let md = app.cache.export_today_markdown(today, i18n.is_zh());
-                        ctx.copy_text(md);
-                        let msg = i18n
-                            .pick(
-                                "已复制今日日程与待办 Markdown 日报到剪贴板",
-                                "Copied today's Markdown summary to clipboard",
-                            )
-                            .to_string();
-                        app.set_banner(msg);
-                    }
-
-                    // Compact Pomodoro Focus Pill
-                    let pomo_col = if app.pomodoro.running {
-                        if app.pomodoro.is_break {
-                            p.success
-                        } else {
-                            p.danger
-                        }
-                    } else {
-                        p.muted
-                    };
-                    egui::Frame::NONE
-                        .fill(if app.pomodoro.running {
-                            Palette::with_alpha(pomo_col, 0.14)
-                        } else {
-                            p.card_bg
-                        })
-                        .stroke(Stroke::new(1.0_f32, p.hairline))
-                        .corner_radius(CornerRadius::same(9))
-                        .inner_margin(Margin::symmetric(8, 3))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                let tip = if let Some(ref t) = app.pomodoro.task_title {
-                                    format!("{} ({})", i18n.pick("专注中", "Focusing"), t)
-                                } else {
-                                    i18n.pick("专注番茄钟 (点击开始/暂停)", "Pomodoro Focus Timer")
-                                        .to_string()
-                                };
-                                if icon_button(
-                                    ui,
-                                    if app.pomodoro.running {
-                                        Icon::Pause
-                                    } else {
-                                        Icon::Play
-                                    },
-                                    20.0,
-                                    pomo_col,
-                                    p.card_hover,
-                                    &tip,
-                                )
-                                .clicked()
-                                {
-                                    app.pomodoro.toggle();
-                                }
-                                let lbl = ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(app.pomodoro.formatted())
-                                                .size(12.0)
-                                                .strong()
-                                                .color(if app.pomodoro.running {
-                                                    pomo_col
-                                                } else {
-                                                    p.text_secondary
-                                                }),
-                                        )
-                                        .sense(Sense::click()),
-                                    )
-                                    .on_hover_text(i18n.pick("双击重置番茄钟", "Double-click to reset"));
-                                if lbl.double_clicked() {
-                                    app.pomodoro.reset();
-                                }
-                            });
-                        });
                 });
             });
+
+            if compact_toolbar {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let search_w = (ui.available_width() - 120.0).max(120.0);
+                    render_toolbar_search(app, ui, p, search_w);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        render_toolbar_utility_icons(app, ctx, ui, p, today);
+                    });
+                });
+            }
 
             ui.add_space(12.0);
 
@@ -2275,6 +2289,85 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
     });
 }
 
+fn render_toolbar_utility_icons(
+    app: &mut DeskDoApp,
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    p: Palette,
+    today: NaiveDate,
+) {
+    let i18n = app.i18n();
+    let can_sync = app.sync_status != SyncStatus::Syncing;
+    if icon_button(
+        ui,
+        Icon::Sync,
+        30.0,
+        if can_sync { p.text_secondary } else { p.muted },
+        p.card_hover,
+        i18n.sync_now(),
+    )
+    .clicked()
+        && can_sync
+    {
+        if platform::has_saved_tokens() {
+            app.trigger_sync();
+        } else {
+            app.connect_google_one_click();
+        }
+    }
+
+    if icon_button(
+        ui,
+        Icon::Copy,
+        30.0,
+        p.text_secondary,
+        p.card_hover,
+        i18n.pick("复制今日 Markdown 日报", "Copy Today's Markdown Summary"),
+    )
+    .clicked()
+    {
+        let md = app.cache.export_today_markdown(today, i18n.is_zh());
+        ctx.copy_text(md);
+        let msg = i18n
+            .pick(
+                "已复制今日日程与待办 Markdown 日报到剪贴板",
+                "Copied today's Markdown summary to clipboard",
+            )
+            .to_string();
+        app.set_banner(msg);
+    }
+}
+
+fn render_toolbar_search(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, width: f32) {
+    let i18n = app.i18n();
+    egui::Frame::NONE
+        .fill(p.card_bg)
+        .stroke(Stroke::new(1.0_f32, p.hairline))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (sr, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                paint_icon(ui.painter(), sr, Icon::Search, p.muted);
+                let search_edit = ui.add(
+                    egui::TextEdit::singleline(&mut app.search_query)
+                        .frame(false)
+                        .desired_width(width)
+                        .hint_text(i18n.pick("搜索...", "Search...")),
+                );
+                if app.focus_search_requested {
+                    search_edit.request_focus();
+                    app.focus_search_requested = false;
+                }
+                if !app.search_query.is_empty()
+                    && icon_button(ui, Icon::Close, 18.0, p.muted, p.card_hover, "").clicked()
+                {
+                    app.search_query.clear();
+                }
+            });
+        });
+}
+
 fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     let i18n = app.i18n();
     let Some(mut draft) = app.edit_draft.take() else {
@@ -2313,93 +2406,101 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
     paint_hairline(ui, p.hairline);
     ui.add_space(10.0);
 
-    ui.label(RichText::new(i18n.pick("标题", "Title")).size(11.5).color(p.muted));
-    ui.add(egui::TextEdit::singleline(&mut draft.title).desired_width(f32::INFINITY));
+    egui::ScrollArea::vertical()
+        .id_salt("deskdo_task_detail_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
 
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(i18n.pick("截止日期 (YYYY-MM-DD)", "Due Date (YYYY-MM-DD)"))
-            .size(11.5)
-            .color(p.muted),
-    );
-    ui.add(egui::TextEdit::singleline(&mut draft.due_text).desired_width(f32::INFINITY));
-    let today = Local::now().date_naive();
-    ui.horizontal(|ui| {
-        if ui.small_button(i18n.today()).clicked() {
-            draft.due_text = today.format("%Y-%m-%d").to_string();
-        }
-        if ui.small_button(i18n.tomorrow()).clicked() {
-            draft.due_text = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
-        }
-        if ui.small_button("+7d").clicked() {
-            draft.due_text = (today + Duration::days(7)).format("%Y-%m-%d").to_string();
-        }
-        if ui.small_button(i18n.pick("清除", "Clear")).clicked() {
-            draft.due_text.clear();
-        }
-    });
+            ui.label(RichText::new(i18n.pick("标题", "Title")).size(11.5).color(p.muted));
+            ui.add(egui::TextEdit::singleline(&mut draft.title).desired_width(f32::INFINITY));
 
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(i18n.pick("提醒时间 (HH:MM，存入备注)", "Reminder Time (HH:MM)"))
-            .size(11.5)
-            .color(p.muted),
-    );
-    ui.add(egui::TextEdit::singleline(&mut draft.time_text).desired_width(f32::INFINITY));
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(i18n.pick("截止日期 (YYYY-MM-DD)", "Due Date (YYYY-MM-DD)"))
+                    .size(11.5)
+                    .color(p.muted),
+            );
+            ui.add(egui::TextEdit::singleline(&mut draft.due_text).desired_width(f32::INFINITY));
+            let today = Local::now().date_naive();
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button(i18n.today()).clicked() {
+                    draft.due_text = today.format("%Y-%m-%d").to_string();
+                }
+                if ui.small_button(i18n.tomorrow()).clicked() {
+                    draft.due_text = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
+                }
+                if ui.small_button("+7d").clicked() {
+                    draft.due_text = (today + Duration::days(7)).format("%Y-%m-%d").to_string();
+                }
+                if ui.small_button(i18n.pick("清除", "Clear")).clicked() {
+                    draft.due_text.clear();
+                }
+            });
 
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(i18n.pick("四象限（同步 Google Tasks）", "Quadrant (Syncs to Google)"))
-            .size(11.5)
-            .color(p.muted),
-    );
-    ui.horizontal(|ui| {
-        for q in TaskQuadrant::ALL.iter().copied() {
-            if ui.selectable_label(draft.quadrant == q, q.code()).clicked() {
-                draft.quadrant = q;
-            }
-        }
-    });
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(i18n.pick("提醒时间 (HH:MM，存入备注)", "Reminder Time (HH:MM)"))
+                    .size(11.5)
+                    .color(p.muted),
+            );
+            ui.add(egui::TextEdit::singleline(&mut draft.time_text).desired_width(f32::INFINITY));
 
-    ui.add_space(8.0);
-    ui.label(RichText::new(i18n.pick("优先级", "Priority")).size(11.5).color(p.muted));
-    ui.horizontal(|ui| {
-        for prio in TaskPriority::ALL.iter().copied() {
-            if ui
-                .selectable_label(draft.priority == prio, i18n.priority_label(prio))
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(i18n.pick("四象限（同步 Google Tasks）", "Quadrant (Syncs to Google)"))
+                    .size(11.5)
+                    .color(p.muted),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for q in TaskQuadrant::ALL.iter().copied() {
+                    if ui.selectable_label(draft.quadrant == q, q.code()).clicked() {
+                        draft.quadrant = q;
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.label(RichText::new(i18n.pick("优先级", "Priority")).size(11.5).color(p.muted));
+            ui.horizontal_wrapped(|ui| {
+                for prio in TaskPriority::ALL.iter().copied() {
+                    if ui
+                        .selectable_label(draft.priority == prio, i18n.priority_label(prio))
+                        .clicked()
+                    {
+                        draft.priority = prio;
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.label(RichText::new(i18n.pick("备注", "Notes")).size(11.5).color(p.muted));
+            ui.add(
+                egui::TextEdit::multiline(&mut draft.notes)
+                    .desired_rows(5)
+                    .desired_width(f32::INFINITY),
+            );
+
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if accent_button(ui, Some(Icon::Check), i18n.pick("保存更改", "Save"), p).clicked()
+                {
+                    save_clicked = true;
+                }
+                if icon_button(
+                    ui,
+                    Icon::Trash,
+                    32.0,
+                    p.danger,
+                    Palette::with_alpha(p.danger, 0.14),
+                    i18n.pick("删除任务", "Delete task"),
+                )
                 .clicked()
-            {
-                draft.priority = prio;
-            }
-        }
-    });
-
-    ui.add_space(8.0);
-    ui.label(RichText::new(i18n.pick("备注", "Notes")).size(11.5).color(p.muted));
-    ui.add(
-        egui::TextEdit::multiline(&mut draft.notes)
-            .desired_rows(5)
-            .desired_width(f32::INFINITY),
-    );
-
-    ui.add_space(14.0);
-    ui.horizontal(|ui| {
-        if accent_button(ui, Some(Icon::Check), i18n.pick("保存更改", "Save"), p).clicked() {
-            save_clicked = true;
-        }
-        if icon_button(
-            ui,
-            Icon::Trash,
-            32.0,
-            p.danger,
-            Palette::with_alpha(p.danger, 0.14),
-            i18n.pick("删除任务", "Delete task"),
-        )
-        .clicked()
-        {
-            delete_clicked = true;
-        }
-    });
+                {
+                    delete_clicked = true;
+                }
+            });
+        });
 
     if save_clicked {
         let parsed_date = if draft.due_text.trim().is_empty() {
@@ -2425,13 +2526,13 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
             parsed_time,
             draft.priority,
             draft.quadrant,
-            true,
+            platform::has_saved_tokens(),
         );
         app.save_cache();
         app.trigger_sync();
         keep_open = false;
     } else if delete_clicked {
-        app.cache.delete_task(&draft.task_id, true);
+        app.cache.delete_task(&draft.task_id, platform::has_saved_tokens());
         app.save_cache();
         app.trigger_sync();
         keep_open = false;

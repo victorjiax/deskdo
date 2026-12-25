@@ -292,3 +292,78 @@ pub fn soft_badge(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, color: Colo
             });
         });
 }
+
+/// Enables smooth 8-direction edge & corner resizing on borderless (`with_decorations(false)`)
+/// desktop widgets via `ViewportCommand::BeginResize`, plus draws a subtle bottom-right resize
+/// grip when unlocked so users immediately see the widget is resizable.
+pub fn handle_borderless_window_resize(
+    wctx: &egui::Context,
+    ui: &egui::Ui,
+    locked: bool,
+    p: Palette,
+) {
+    if locked {
+        return;
+    }
+    let rect = wctx.screen_rect();
+    let edge = 7.0_f32;
+    let corner = 16.0_f32;
+
+    // Draw subtle bottom-right diagonal resize grip (2 crisp hairlines)
+    let br = rect.right_bottom();
+    let grip_col = Palette::with_alpha(p.muted, 0.45);
+    let painter = wctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        ui.id().with("resize_grip_paint"),
+    ));
+    painter.line_segment(
+        [Pos2::new(br.x - 11.0, br.y - 3.0), Pos2::new(br.x - 3.0, br.y - 11.0)],
+        Stroke::new(1.2_f32, grip_col),
+    );
+    painter.line_segment(
+        [Pos2::new(br.x - 6.5, br.y - 3.0), Pos2::new(br.x - 3.0, br.y - 6.5)],
+        Stroke::new(1.2_f32, grip_col),
+    );
+
+    let Some(pos) = wctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+
+    let on_left = pos.x <= rect.left() + edge;
+    let on_right = pos.x >= rect.right() - edge;
+    let on_top = pos.y <= rect.top() + edge;
+    let on_bottom = pos.y >= rect.bottom() - edge;
+
+    let in_br_corner = pos.x >= rect.right() - corner && pos.y >= rect.bottom() - corner;
+    let in_bl_corner = pos.x <= rect.left() + corner && pos.y >= rect.bottom() - corner;
+    let in_tr_corner = pos.x >= rect.right() - corner && pos.y <= rect.top() + corner;
+    let in_tl_corner = pos.x <= rect.left() + corner && pos.y <= rect.top() + corner;
+
+    let dir = if in_br_corner {
+        Some((egui::ResizeDirection::SouthEast, egui::CursorIcon::ResizeNwSe))
+    } else if in_bl_corner {
+        Some((egui::ResizeDirection::SouthWest, egui::CursorIcon::ResizeNeSw))
+    } else if in_tr_corner {
+        Some((egui::ResizeDirection::NorthEast, egui::CursorIcon::ResizeNeSw))
+    } else if in_tl_corner {
+        Some((egui::ResizeDirection::NorthWest, egui::CursorIcon::ResizeNwSe))
+    } else if on_right {
+        Some((egui::ResizeDirection::East, egui::CursorIcon::ResizeHorizontal))
+    } else if on_left {
+        Some((egui::ResizeDirection::West, egui::CursorIcon::ResizeHorizontal))
+    } else if on_bottom {
+        Some((egui::ResizeDirection::South, egui::CursorIcon::ResizeVertical))
+    } else if on_top {
+        Some((egui::ResizeDirection::North, egui::CursorIcon::ResizeVertical))
+    } else {
+        None
+    };
+
+    if let Some((resize_dir, cursor)) = dir {
+        wctx.set_cursor_icon(cursor);
+        if wctx.input(|i| i.pointer.primary_pressed()) {
+            wctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(resize_dir));
+        }
+    }
+}
+

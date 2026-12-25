@@ -85,6 +85,8 @@ pub struct DeskDoApp {
     pub quadrant_widget_input: String,
     pub quadrant_widget_target: TaskQuadrant,
     pub quadrant_widget_focus_input: bool,
+    pub quadrant_widget_add_open: bool,
+    pub quadrant_widget_due_mode: u8,
 
     // Editing, Pomodoro & Reminders
     pub quick_add: QuickAddState,
@@ -195,6 +197,8 @@ impl DeskDoApp {
             quadrant_widget_input: String::new(),
             quadrant_widget_target: TaskQuadrant::Q1UrgentImportant,
             quadrant_widget_focus_input: false,
+            quadrant_widget_add_open: false,
+            quadrant_widget_due_mode: 0,
             quick_add: QuickAddState::default(),
             edit_draft: None,
             pending_undo: None,
