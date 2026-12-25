@@ -19,11 +19,12 @@ use eframe::egui::{
 /// never sends spurious per-frame resize/reposition commands that cause Windows DWM flicker!
 pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
     let widget_id = ViewportId::from_hash_of("deskdo_desktop_widget");
+    let use_wgl_transparent = !cfg!(windows);
     let builder = ViewportBuilder::default()
         .with_title(WIDGET_WINDOW_TITLE)
         .with_icon(app_icon_data())
         .with_decorations(false)
-        .with_transparent(true)
+        .with_transparent(use_wgl_transparent)
         .with_taskbar(false)
         .with_resizable(!app.config.widget.locked)
         .with_position(app.widget_boot_pos)
@@ -62,12 +63,40 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
             }
         }
 
-        let panel_fill = Palette::with_alpha(p.bg, opacity);
-        let card_fill = Palette::with_alpha(p.card_bg, (opacity * 0.92).min(0.98));
+        // On Windows, native Win32 LWA_ALPHA handles whole-window translucency & DWMWCP_ROUND
+        // handles hardware rounded corners, so the OpenGL surface stays 100% opaque & flicker-free!
+        let panel_fill = if cfg!(windows) {
+            p.bg
+        } else {
+            Palette::with_alpha(p.bg, opacity)
+        };
+        let card_fill = if cfg!(windows) {
+            p.card_bg
+        } else {
+            Palette::with_alpha(p.card_bg, (opacity * 0.92).min(0.98))
+        };
         let hover_fill = Palette::with_alpha(p.card_hover, 0.78);
+        let outer_margin = if cfg!(windows) {
+            Margin::ZERO
+        } else {
+            Margin::same(4)
+        };
+        let outer_radius = if cfg!(windows) {
+            CornerRadius::ZERO
+        } else {
+            CornerRadius::same(18)
+        };
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT).inner_margin(Margin::same(4)))
+            .frame(
+                egui::Frame::NONE
+                    .fill(if cfg!(windows) {
+                        p.bg
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .inner_margin(outer_margin),
+            )
             .show(wctx, |ui| {
                 // Register background right-click menu BEFORE children so egui hit-testing
                 // always lets calendar cells, checkboxes, buttons, and TextEdit win on top!
@@ -129,7 +158,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                 egui::Frame::NONE
                     .fill(panel_fill)
                     .stroke(Stroke::new(1.0_f32, p.glass_rim))
-                    .corner_radius(CornerRadius::same(18))
+                    .corner_radius(outer_radius)
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         // ── Top Bar ──

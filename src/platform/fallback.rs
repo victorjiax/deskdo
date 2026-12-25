@@ -63,6 +63,7 @@ pub fn apply_desktop_widget_window_style(
     _window_title: &str,
     _pin_to_desktop: bool,
     _click_through: bool,
+    _opacity: f32,
 ) -> bool {
     false
 }

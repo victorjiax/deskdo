@@ -1,7 +1,8 @@
 use crate::config::{AccentPreset, Language, ThemePreset};
 use crate::google::auth::{
     auto_detect_credentials_in_downloads, builtin_google_client_id, parse_google_credentials_json,
-    GOOGLE_CALENDAR_API_URL, GOOGLE_CLOUD_CREDENTIALS_URL, GOOGLE_TASKS_API_URL,
+    GOOGLE_CALENDAR_API_URL, GOOGLE_CLOUD_CREDENTIALS_URL, GOOGLE_OAUTH_AUDIENCE_URL,
+    GOOGLE_TASKS_API_URL,
 };
 use crate::model::SyncStatus;
 use crate::platform;
@@ -200,7 +201,30 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                     {
                                         let _ = open::that(GOOGLE_CLOUD_CREDENTIALS_URL);
                                     }
+                                    if surface_button(
+                                        ui,
+                                        None,
+                                        i18n.pick("④ 添加测试用户(避免 403)", "4. Add Test User (Fix 403)"),
+                                        true,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        let _ = open::that(GOOGLE_OAUTH_AUDIENCE_URL);
+                                    }
                                 });
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(i18n.pick(
+                                            "提示：如遇「错误 403: access_denied」，点 ④ 进入 Google Auth Platform → 目标对象(Audience) → 测试用户(Test users)，把你自己的 Gmail 加进去即可通过授权。",
+                                            "Tip: If you see Error 403: access_denied, click 4 → Audience → Test users and add your Gmail address.",
+                                        ))
+                                        .size(11.0)
+                                        .color(p.warning),
+                                    )
+                                    .wrap(),
+                                );
 
                                 ui.add_space(8.0);
                                 ui.label(
@@ -478,6 +502,7 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                             )
                             .changed()
                         {
+                            app.widget_style_applied = false;
                             app.save_config();
                         }
                     });
@@ -556,6 +581,7 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                 )
                                 .changed()
                             {
+                                app.quadrant_widget_style_applied = false;
                                 app.save_config();
                             }
                         });

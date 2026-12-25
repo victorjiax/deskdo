@@ -708,6 +708,7 @@ impl eframe::App for DeskDoApp {
                     WIDGET_WINDOW_TITLE,
                     self.config.widget.pin_to_desktop,
                     click_through,
+                    self.config.widget.opacity,
                 ) {
                     self.widget_style_applied = true;
                 }
@@ -725,10 +726,19 @@ impl eframe::App for DeskDoApp {
                     QUADRANT_WIDGET_WINDOW_TITLE,
                     self.config.quadrant_widget.pin_to_desktop,
                     click_through,
+                    self.config.quadrant_widget.opacity,
                 ) {
                     self.quadrant_widget_style_applied = true;
                 }
             }
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if cfg!(windows) {
+            self.palette().bg.to_normalized_gamma_f32()
+        } else {
+            egui::Rgba::TRANSPARENT.to_array()
         }
     }
 

@@ -29,16 +29,17 @@ pub fn quadrant_color(q: TaskQuadrant, p: Palette) -> Color32 {
 ///   automatically synced to Google Tasks via `[Q1]`–`[Q4]` metadata tags!
 pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
     let widget_id = ViewportId::from_hash_of("deskdo_quadrant_widget");
+    let use_wgl_transparent = !cfg!(windows);
     let builder = ViewportBuilder::default()
         .with_title(QUADRANT_WIDGET_WINDOW_TITLE)
         .with_icon(app_icon_data())
         .with_decorations(false)
-        .with_transparent(true)
+        .with_transparent(use_wgl_transparent)
         .with_taskbar(false)
         .with_resizable(!app.config.quadrant_widget.locked)
         .with_position(app.quadrant_boot_pos)
         .with_inner_size(app.quadrant_boot_size)
-        .with_min_inner_size([340.0, 340.0]);
+        .with_min_inner_size([340.0, 360.0]);
 
     ctx.show_viewport_immediate(widget_id, builder, |wctx, _class| {
         let theme_key = (app.config.theme, app.config.accent);
@@ -72,12 +73,38 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
             }
         }
 
-        let panel_fill = Palette::with_alpha(p.bg, opacity);
-        let card_fill = Palette::with_alpha(p.card_bg, (opacity * 0.90).min(0.98));
+        let panel_fill = if cfg!(windows) {
+            p.bg
+        } else {
+            Palette::with_alpha(p.bg, opacity)
+        };
+        let card_fill = if cfg!(windows) {
+            p.card_bg
+        } else {
+            Palette::with_alpha(p.card_bg, (opacity * 0.90).min(0.98))
+        };
         let hover_fill = Palette::with_alpha(p.card_hover, 0.78);
+        let outer_margin = if cfg!(windows) {
+            Margin::ZERO
+        } else {
+            Margin::same(4)
+        };
+        let outer_radius = if cfg!(windows) {
+            CornerRadius::ZERO
+        } else {
+            CornerRadius::same(18)
+        };
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT).inner_margin(Margin::same(4)))
+            .frame(
+                egui::Frame::NONE
+                    .fill(if cfg!(windows) {
+                        p.bg
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .inner_margin(outer_margin),
+            )
             .show(wctx, |ui| {
                 // Register background right-click menu BEFORE children so egui hit-testing
                 // always lets buttons, Q1–Q4 pills, checkboxes, and TextEdit win on top!
@@ -140,7 +167,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                 egui::Frame::NONE
                     .fill(panel_fill)
                     .stroke(Stroke::new(1.0_f32, p.glass_rim))
-                    .corner_radius(CornerRadius::same(18))
+                    .corner_radius(outer_radius)
                     .inner_margin(Margin::same(13))
                     .show(ui, |ui| {
                         // ── Top Bar ──

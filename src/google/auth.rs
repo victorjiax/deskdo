@@ -15,6 +15,7 @@ const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const REVOKE_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
 
 pub const GOOGLE_CLOUD_CREDENTIALS_URL: &str = "https://console.cloud.google.com/apis/credentials";
+pub const GOOGLE_OAUTH_AUDIENCE_URL: &str = "https://console.cloud.google.com/auth/audience";
 pub const GOOGLE_CALENDAR_API_URL: &str =
     "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com";
 pub const GOOGLE_TASKS_API_URL: &str =
@@ -271,12 +272,24 @@ async fn await_loopback_code(listener: TcpListener, expected_state: &str) -> Res
         }
 
         if let Some(err_val) = error {
-            let html = callback_html(
-                false,
-                "Google 授权已取消 / Authorization Cancelled",
-                &format!("Error: {err_val}. You can close this tab."),
-            );
+            let (title, detail) = if err_val == "access_denied" {
+                (
+                    "Google 授权被拒绝 (403 access_denied)",
+                    "OAuth 应用处于「测试 (Testing)」状态时，必须在 Google Cloud Console → Google Auth Platform → 目标对象 (Audience) → 测试用户 (Test users) 中添加你的 Gmail 邮箱后再登录。",
+                )
+            } else {
+                (
+                    "Google 授权已取消 / Authorization Cancelled",
+                    "You can close this tab and retry in DeskDo.",
+                )
+            };
+            let html = callback_html(false, title, &format!("{detail} (error={err_val})"));
             send_html(&mut socket, &html).await;
+            if err_val == "access_denied" {
+                return Err(AuthError::OAuth(
+                    "403 access_denied：请在 Google Cloud Console → Audience → 测试用户(Test users) 中添加你的 Gmail 邮箱".into(),
+                ));
+            }
             return Err(AuthError::OAuth(err_val));
         }
 
