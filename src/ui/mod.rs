@@ -73,6 +73,7 @@ pub struct DeskDoApp {
     pub new_list_name: String,
     pub inline_list_quick_add: String,
     pub matrix_quick_inputs: [String; 4],
+    pub matrix_show_all_active: bool,
 
     // Calendar & Desktop Widgets state
     pub main_calendar_month: NaiveDate,
@@ -82,6 +83,7 @@ pub struct DeskDoApp {
     pub widget_quick_task_input: String,
     pub quadrant_widget_input: String,
     pub quadrant_widget_target: TaskQuadrant,
+    pub quadrant_widget_focus_input: bool,
 
     // Editing, Pomodoro & Reminders
     pub quick_add: QuickAddState,
@@ -97,6 +99,13 @@ pub struct DeskDoApp {
     pub last_auto_sync: Instant,
     pub widget_style_applied: bool,
     pub quadrant_widget_style_applied: bool,
+    pub widget_boot_pos: [f32; 2],
+    pub widget_boot_size: [f32; 2],
+    pub quadrant_boot_pos: [f32; 2],
+    pub quadrant_boot_size: [f32; 2],
+    pub applied_main_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset)>,
+    pub applied_widget_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset)>,
+    pub applied_quadrant_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset)>,
     pub initial_ram_trimmed: bool,
     pub frame_count: u32,
     pub should_quit: bool,
@@ -144,6 +153,11 @@ impl DeskDoApp {
             _ => CalendarLayoutMode::Month,
         };
 
+        let widget_boot_pos = config.widget.pos;
+        let widget_boot_size = config.widget.size;
+        let quadrant_boot_pos = config.quadrant_widget.pos;
+        let quadrant_boot_size = config.quadrant_widget.size;
+
         let mut app = Self {
             store,
             config,
@@ -164,6 +178,7 @@ impl DeskDoApp {
             new_list_name: String::new(),
             inline_list_quick_add: String::new(),
             matrix_quick_inputs: Default::default(),
+            matrix_show_all_active: true,
             main_calendar_month: first_of_month,
             main_selected_date: today,
             widget_calendar_month: first_of_month,
@@ -171,6 +186,7 @@ impl DeskDoApp {
             widget_quick_task_input: String::new(),
             quadrant_widget_input: String::new(),
             quadrant_widget_target: TaskQuadrant::Q1UrgentImportant,
+            quadrant_widget_focus_input: false,
             quick_add: QuickAddState::default(),
             edit_draft: None,
             pending_undo: None,
@@ -182,6 +198,13 @@ impl DeskDoApp {
             last_auto_sync: Instant::now(),
             widget_style_applied: false,
             quadrant_widget_style_applied: false,
+            widget_boot_pos,
+            widget_boot_size,
+            quadrant_boot_pos,
+            quadrant_boot_size,
+            applied_main_theme: None,
+            applied_widget_theme: None,
+            applied_quadrant_theme: None,
             initial_ram_trimmed: false,
             frame_count: 0,
             should_quit: false,
@@ -656,7 +679,11 @@ impl eframe::App for DeskDoApp {
         }
 
         let palette = self.palette();
-        palette.apply_to_ctx(ctx);
+        let theme_key = (self.config.theme, self.config.accent);
+        if self.applied_main_theme != Some(theme_key) {
+            palette.apply_to_ctx(ctx);
+            self.applied_main_theme = Some(theme_key);
+        }
 
         if self.main_visible {
             self.handle_global_shortcuts(ctx);

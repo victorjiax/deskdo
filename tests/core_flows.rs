@@ -1,0 +1,121 @@
+use chrono::{Duration, Local, NaiveDate, NaiveTime};
+use deskdo::model::{
+    sample_data, PendingOp, PomodoroState, TaskPriority, TaskQuadrant, TaskStatus,
+};
+use deskdo::nlp::parse_quick_add;
+use deskdo::storage::{
+    extract_quadrant_from_notes, extract_reminder_time_from_notes, strip_metadata_from_notes,
+    LocalStore,
+};
+use uuid::Uuid;
+
+#[test]
+fn e2e_task_lifecycle_and_quadrant_google_sync() {
+    let dir = std::env::temp_dir().join(format!("deskdo-e2e-{}", Uuid::new_v4()));
+    let store = LocalStore::new(dir.clone()).unwrap();
+    let mut cache = sample_data::build_demo_data();
+    cache.is_demo_data = false;
+
+    let today = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+    let list_id = cache.ensure_default_list();
+
+    // 1. Parse Chinese NLP with !q2 and #list and add to Q2
+    let parsed = parse_quick_add("明天下午三点 写周报 #工作 !q2", today);
+    assert_eq!(parsed.clean_title, "写周报");
+    assert_eq!(parsed.due_date, Some(today + Duration::days(1)));
+    assert_eq!(parsed.time, NaiveTime::from_hms_opt(15, 0, 0));
+    assert_eq!(parsed.quadrant, Some(TaskQuadrant::Q2NotUrgentImportant));
+
+    let created = cache.add_task_in_quadrant(
+        list_id.clone(),
+        parsed.clean_title,
+        Some("发给团队".into()),
+        parsed.due_date,
+        parsed.time,
+        TaskPriority::Medium,
+        parsed.quadrant.unwrap(),
+        None,
+        true,
+    );
+    assert_eq!(
+        extract_quadrant_from_notes(created.notes.as_deref()),
+        Some(TaskQuadrant::Q2NotUrgentImportant)
+    );
+    assert_eq!(
+        extract_reminder_time_from_notes(created.notes.as_deref()),
+        NaiveTime::from_hms_opt(15, 0, 0)
+    );
+    assert_eq!(
+        strip_metadata_from_notes(created.notes.as_deref()).as_deref(),
+        Some("发给团队")
+    );
+
+    // 2. Move quadrant Q2 -> Q1 and verify Google Tasks UpdateTask op carries [Q1]
+    cache.set_task_quadrant(&created.id, TaskQuadrant::Q1UrgentImportant, true);
+    let moved = cache.tasks.iter().find(|t| t.id == created.id).unwrap();
+    assert_eq!(moved.quadrant, TaskQuadrant::Q1UrgentImportant);
+    assert_eq!(
+        extract_quadrant_from_notes(moved.notes.as_deref()),
+        Some(TaskQuadrant::Q1UrgentImportant)
+    );
+
+    // 3. Complete -> Undo (reopen) -> Delete -> Restore
+    let (_, prev) = cache
+        .set_task_status(&created.id, TaskStatus::Completed, true)
+        .unwrap();
+    assert_eq!(prev, TaskStatus::NeedsAction);
+    assert!(cache.tasks.iter().find(|t| t.id == created.id).unwrap().is_completed());
+
+    cache.set_task_status(&created.id, prev, true);
+    assert!(cache.tasks.iter().find(|t| t.id == created.id).unwrap().is_active());
+
+    cache.delete_task(&created.id, true);
+    assert!(cache.tasks.iter().find(|t| t.id == created.id).unwrap().deleted);
+
+    cache.restore_task(&created.id, true);
+    assert!(cache.tasks.iter().find(|t| t.id == created.id).unwrap().is_active());
+
+    // 4. Verify offline sync queue recorded all mutations cleanly
+    assert!(cache.pending_ops.len() >= 5);
+    assert!(matches!(cache.pending_ops[0].op, PendingOp::CreateTask { .. }));
+
+    // 5. Persist & reload from disk
+    store.save_cache(&cache).unwrap();
+    let reloaded = store.load_cache();
+    let restored = reloaded.tasks.iter().find(|t| t.id == created.id).unwrap();
+    assert_eq!(restored.quadrant, TaskQuadrant::Q1UrgentImportant);
+    assert_eq!(restored.title, "写周报");
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn e2e_pomodoro_and_calendar_and_markdown_summary() {
+    let mut pomo = PomodoroState::default();
+    assert_eq!(pomo.formatted(), "25:00");
+    pomo.focus_on_task("Fix widget flicker".into());
+    assert!(pomo.running);
+    assert_eq!(pomo.tick(60), None);
+    assert_eq!(pomo.formatted(), "24:00");
+    // Complete remaining 24 minutes
+    assert_eq!(pomo.tick(24 * 60), Some(true));
+    assert_eq!(pomo.completed_sessions, 1);
+    assert!(pomo.is_break);
+    assert_eq!(pomo.formatted(), "05:00");
+
+    let mut cache = sample_data::build_demo_data();
+    let today = Local::now().date_naive();
+    let ev = cache.add_calendar_event(
+        "demo-cal-primary".into(),
+        "上线前复盘会".into(),
+        Some("检查全部测试".into()),
+        today,
+        NaiveTime::from_hms_opt(16, 0, 0),
+        NaiveTime::from_hms_opt(17, 0, 0),
+        false,
+        false,
+    );
+    assert!(ev.occurs_on(today));
+    let md = cache.export_today_markdown(today, true);
+    assert!(md.contains("上线前复盘会"));
+}

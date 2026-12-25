@@ -7,15 +7,16 @@ use crate::ui::components::{circular_checkbox, icon_button};
 use crate::ui::icon::app_icon_data;
 use crate::ui::icons::Icon;
 use crate::ui::main_window::{month_grid_days, priority_color, shift_month};
-use crate::ui::DeskDoApp;
+use crate::ui::{DeskDoApp, TaskEditDraft};
 use chrono::{Datelike, Local, NaiveDate, Utc};
 use eframe::egui::{
     self, Color32, CornerRadius, Margin, Pos2, RichText, Sense, Stroke, StrokeKind, Vec2,
     ViewportBuilder, ViewportCommand, ViewportId,
 };
 
-/// DeskCal-inspired frosted desktop widget viewport with tight calendar grid,
-/// proper text wrapping on schedules & tasks, 3-second inline undo, and right-click menu.
+/// Flicker-free DeskCal-style Calendar + Tasks desktop widget.
+/// Uses immutable `widget_boot_pos`/`widget_boot_size` in `ViewportBuilder` so `egui-winit`
+/// never sends spurious per-frame resize/reposition commands that cause Windows DWM flicker!
 pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
     let widget_id = ViewportId::from_hash_of("deskdo_desktop_widget");
     let builder = ViewportBuilder::default()
@@ -25,21 +26,27 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         .with_transparent(true)
         .with_taskbar(false)
         .with_resizable(!app.config.widget.locked)
-        .with_position(app.config.widget.pos)
-        .with_inner_size(app.config.widget.size)
-        .with_min_inner_size([280.0, 320.0]);
+        .with_position(app.widget_boot_pos)
+        .with_inner_size(app.widget_boot_size)
+        .with_min_inner_size([280.0, 340.0]);
 
     ctx.show_viewport_immediate(widget_id, builder, |wctx, _class| {
-        p.apply_to_ctx(wctx);
+        let theme_key = (app.config.theme, app.config.accent);
+        if app.applied_widget_theme != Some(theme_key) {
+            p.apply_to_ctx(wctx);
+            app.applied_widget_theme = Some(theme_key);
+        }
+
         let i18n = app.i18n();
         let today = Local::now().date_naive();
         let opacity = app.config.widget.opacity.clamp(0.45, 1.0);
         let scale = app.config.widget.font_scale.clamp(0.85, 1.35);
 
+        // Save position/size ONLY for next launch (NEVER mutate widget_boot_pos/size!)
         if let Some(outer) = wctx.input(|i| i.viewport().outer_rect) {
             let new_pos = [outer.min.x, outer.min.y];
-            if (new_pos[0] - app.config.widget.pos[0]).abs() > 2.0
-                || (new_pos[1] - app.config.widget.pos[1]).abs() > 2.0
+            if (new_pos[0] - app.config.widget.pos[0]).abs() > 6.0
+                || (new_pos[1] - app.config.widget.pos[1]).abs() > 6.0
             {
                 app.config.widget.pos = new_pos;
                 app.save_config();
@@ -47,8 +54,8 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         }
         if let Some(inner) = wctx.input(|i| i.viewport().inner_rect) {
             let new_size = [inner.width(), inner.height()];
-            if (new_size[0] - app.config.widget.size[0]).abs() > 2.0
-                || (new_size[1] - app.config.widget.size[1]).abs() > 2.0
+            if (new_size[0] - app.config.widget.size[0]).abs() > 6.0
+                || (new_size[1] - app.config.widget.size[1]).abs() > 6.0
             {
                 app.config.widget.size = new_size;
                 app.save_config();
@@ -62,7 +69,64 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT).inner_margin(Margin::same(4)))
             .show(wctx, |ui| {
-                let outer_resp = egui::Frame::NONE
+                // Register background right-click menu BEFORE children so egui hit-testing
+                // always lets calendar cells, checkboxes, buttons, and TextEdit win on top!
+                let bg_resp = ui.interact(
+                    ui.max_rect(),
+                    ui.id().with("dwidget_bg_ctx_menu"),
+                    Sense::click(),
+                );
+                bg_resp.context_menu(|ui| {
+                    if ui
+                        .button(i18n.pick("打开 DeskDo 主窗口", "Open DeskDo Main Window"))
+                        .clicked()
+                    {
+                        app.main_visible = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        ui.close_menu();
+                    }
+                    let lock_lbl = if app.config.widget.locked {
+                        i18n.pick("解锁位置与大小", "Unlock Position & Size")
+                    } else {
+                        i18n.pick("锁定位置与大小", "Lock Position & Size")
+                    };
+                    if ui.button(lock_lbl).clicked() {
+                        app.config.widget.locked = !app.config.widget.locked;
+                        app.widget_style_applied = false;
+                        app.save_config();
+                        ui.close_menu();
+                    }
+                    let bar_lbl = if app.config.widget.hide_top_bar {
+                        i18n.pick("显示顶栏", "Show Top Bar")
+                    } else {
+                        i18n.pick("隐藏顶栏（极简模式）", "Hide Top Bar")
+                    };
+                    if ui.button(bar_lbl).clicked() {
+                        app.config.widget.hide_top_bar = !app.config.widget.hide_top_bar;
+                        app.save_config();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.menu_button(i18n.pick("切换主题", "Switch Theme"), |ui| {
+                        for preset in ThemePreset::ALL.iter().copied() {
+                            if ui
+                                .selectable_label(app.config.theme == preset, i18n.theme_label(preset))
+                                .clicked()
+                            {
+                                app.config.theme = preset;
+                                app.save_config();
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    if ui.button(i18n.sync_now()).clicked() {
+                        app.trigger_sync();
+                        ui.close_menu();
+                    }
+                });
+
+                egui::Frame::NONE
                     .fill(panel_fill)
                     .stroke(Stroke::new(1.0_f32, p.glass_rim))
                     .corner_radius(CornerRadius::same(18))
@@ -214,7 +278,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         let weekdays = i18n.weekdays_short(app.config.week_starts_monday);
                         let avail_w = ui.available_width();
                         let cell_w = avail_w / 7.0;
-                        let cell_h = 30.0 * scale;
+                        let cell_h = 29.0 * scale;
 
                         ui.scope(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -227,7 +291,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         i == 0 || i == 6
                                     };
                                     let (r, _) = ui.allocate_exact_size(
-                                        Vec2::new(cell_w, 18.0),
+                                        Vec2::new(cell_w, 17.0),
                                         Sense::hover(),
                                     );
                                     ui.painter().text(
@@ -281,11 +345,11 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         }
 
                                         let num_center =
-                                            Pos2::new(rect.center().x, rect.top() + 10.5 * scale);
+                                            Pos2::new(rect.center().x, rect.top() + 10.0 * scale);
                                         if is_today {
                                             ui.painter().circle_filled(
                                                 num_center,
-                                                9.0 * scale,
+                                                8.8 * scale,
                                                 p.accent,
                                             );
                                         }
@@ -331,7 +395,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             let spacing = 5.0;
                                             let total_w = (dot_colors.len() as f32 - 1.0) * spacing;
                                             let start_x = rect.center().x - total_w * 0.5;
-                                            let dot_y = rect.bottom() - 4.5;
+                                            let dot_y = rect.bottom() - 4.0;
                                             for (di, col) in dot_colors.into_iter().enumerate() {
                                                 ui.painter().circle_filled(
                                                     Pos2::new(start_x + di as f32 * spacing, dot_y),
@@ -345,21 +409,30 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             }
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(7.0);
                         let (line, _) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), 1.0),
                             Sense::hover(),
                         );
                         ui.painter()
                             .rect_filled(line, CornerRadius::ZERO, p.hairline);
-                        ui.add_space(8.0);
+                        ui.add_space(7.0);
 
-                        // ── Selected Day Schedule + Wrapped Inline Tasks ──
+                        // Keep the quick-add input pinned visibly at the bottom!
+                        let sel = app.widget_selected_date;
+                        let sp_y = ui.spacing().item_spacing.y;
+                        let bottom_input_h = if app.config.widget.show_tasks {
+                            (38.0 * scale.max(1.0)) + sp_y * 2.0 + 4.0
+                        } else {
+                            0.0
+                        };
+                        let scroll_h = (ui.available_height() - bottom_input_h).max(100.0);
+
                         egui::ScrollArea::vertical()
                             .id_salt("deskdo_widget_scroll")
+                            .max_height(scroll_h)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                let sel = app.widget_selected_date;
                                 ui.label(
                                     RichText::new(format!(
                                         "{} · {}",
@@ -399,12 +472,12 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             .fill(card_fill)
                                             .stroke(Stroke::new(1.0_f32, p.hairline))
                                             .corner_radius(CornerRadius::same(9))
-                                            .inner_margin(Margin::symmetric(9, 6))
+                                            .inner_margin(Margin::symmetric(9, 5))
                                             .show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
                                                 ui.horizontal_top(|ui| {
                                                     let (bar, _) = ui.allocate_exact_size(
-                                                        Vec2::new(3.0, 22.0),
+                                                        Vec2::new(3.0, 20.0),
                                                         Sense::hover(),
                                                     );
                                                     ui.painter().rect_filled(
@@ -435,12 +508,12 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                     });
                                                 });
                                             });
-                                        ui.add_space(4.0);
+                                        ui.add_space(3.0);
                                     }
                                 }
 
                                 if app.config.widget.show_tasks {
-                                    ui.add_space(8.0);
+                                    ui.add_space(7.0);
                                     ui.label(
                                         RichText::new(i18n.pick("待办事项", "Tasks"))
                                             .size(11.5 * scale)
@@ -455,7 +528,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         egui::Frame::NONE
                                             .fill(p.accent_soft)
                                             .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(Margin::symmetric(9, 5))
+                                            .inner_margin(Margin::symmetric(9, 4))
                                             .show(ui, |ui| {
                                                 ui.horizontal(|ui| {
                                                     ui.label(
@@ -502,144 +575,124 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     } else {
                                         ui.spacing_mut().item_spacing.y = 5.0;
                                         for t in widget_tasks {
-                                            ui.horizontal_top(|ui| {
-                                                let ring = priority_color(t.priority, p);
-                                                if circular_checkbox(
-                                                    ui,
-                                                    false,
-                                                    ring,
-                                                    p.accent,
-                                                    17.0 * scale,
-                                                ) {
-                                                    app.toggle_task_complete(&t.id, 3);
+                                            let row_resp = ui
+                                                .horizontal_top(|ui| {
+                                                    let ring = priority_color(t.priority, p);
+                                                    if circular_checkbox(
+                                                        ui,
+                                                        false,
+                                                        ring,
+                                                        p.accent,
+                                                        17.0 * scale,
+                                                    ) {
+                                                        app.toggle_task_complete(&t.id, 3);
+                                                    }
+                                                    let mut rt = RichText::new(&t.title)
+                                                        .size(12.0 * scale)
+                                                        .color(p.text);
+                                                    if t.is_overdue(today) {
+                                                        rt = rt.color(p.danger);
+                                                    }
+                                                    ui.add(
+                                                        egui::Label::new(rt)
+                                                            .wrap()
+                                                            .sense(Sense::click()),
+                                                    )
+                                                })
+                                                .inner;
+                                            row_resp.context_menu(|ui| {
+                                                if ui
+                                                    .button(i18n.pick("在主窗编辑", "Edit in Main"))
+                                                    .clicked()
+                                                {
+                                                    app.edit_draft =
+                                                        Some(TaskEditDraft::from_task(&t));
+                                                    app.main_visible = true;
+                                                    ctx.send_viewport_cmd(ViewportCommand::Visible(
+                                                        true,
+                                                    ));
+                                                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                                                    ui.close_menu();
                                                 }
-                                                let mut rt = RichText::new(&t.title)
-                                                    .size(12.0 * scale)
-                                                    .color(p.text);
-                                                if t.is_overdue(today) {
-                                                    rt = rt.color(p.danger);
+                                                if ui
+                                                    .button(
+                                                        RichText::new(i18n.pick("删除", "Delete"))
+                                                            .color(p.danger),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    app.cache.delete_task(&t.id, true);
+                                                    app.save_cache();
+                                                    app.trigger_sync();
+                                                    ui.close_menu();
                                                 }
-                                                ui.add(egui::Label::new(rt).wrap());
                                             });
                                         }
                                     }
-
-                                    ui.add_space(8.0);
-                                    egui::Frame::NONE
-                                        .fill(card_fill)
-                                        .stroke(Stroke::new(1.0_f32, p.hairline))
-                                        .corner_radius(CornerRadius::same(10))
-                                        .inner_margin(Margin::symmetric(8, 4))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                let resp = ui.add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut app.widget_quick_task_input,
-                                                    )
-                                                    .frame(false)
-                                                    .desired_width(ui.available_width() - 24.0)
-                                                    .hint_text(i18n.pick(
-                                                        "输入待办，回车添加...",
-                                                        "Add task, press Enter...",
-                                                    )),
-                                                );
-                                                let enter = (resp.lost_focus() || resp.has_focus())
-                                                    && ui
-                                                        .input(|i| i.key_pressed(egui::Key::Enter));
-                                                let add = icon_button(
-                                                    ui,
-                                                    Icon::Plus,
-                                                    20.0,
-                                                    p.accent,
-                                                    p.accent_soft,
-                                                    "",
-                                                )
-                                                .clicked();
-                                                if (add || enter)
-                                                    && !app
-                                                        .widget_quick_task_input
-                                                        .trim()
-                                                        .is_empty()
-                                                {
-                                                    let raw = app
-                                                        .widget_quick_task_input
-                                                        .trim()
-                                                        .to_string();
-                                                    app.widget_quick_task_input.clear();
-                                                    let parsed = parse_quick_add(&raw, sel);
-                                                    let list_id = app.cache.ensure_default_list();
-                                                    app.cache.add_task(
-                                                        list_id,
-                                                        parsed.clean_title,
-                                                        None,
-                                                        parsed.due_date.or(Some(sel)),
-                                                        parsed.time,
-                                                        parsed
-                                                            .priority
-                                                            .unwrap_or(TaskPriority::Medium),
-                                                        None,
-                                                        true,
-                                                    );
-                                                    app.save_cache();
-                                                    app.trigger_sync();
-                                                }
-                                            });
-                                        });
                                 }
                             });
-                    })
-                    .response;
 
-                // DeskCal-style right-click context menu right on the widget!
-                outer_resp.context_menu(|ui| {
-                    if ui
-                        .button(i18n.pick("打开 DeskDo 主窗口", "Open DeskDo Main Window"))
-                        .clicked()
-                    {
-                        app.main_visible = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
-                        ui.close_menu();
-                    }
-                    let lock_lbl = if app.config.widget.locked {
-                        i18n.pick("解锁位置与大小", "Unlock Position & Size")
-                    } else {
-                        i18n.pick("锁定位置与大小", "Lock Position & Size")
-                    };
-                    if ui.button(lock_lbl).clicked() {
-                        app.config.widget.locked = !app.config.widget.locked;
-                        app.widget_style_applied = false;
-                        app.save_config();
-                        ui.close_menu();
-                    }
-                    let bar_lbl = if app.config.widget.hide_top_bar {
-                        i18n.pick("显示顶栏", "Show Top Bar")
-                    } else {
-                        i18n.pick("隐藏顶栏（极简模式）", "Hide Top Bar")
-                    };
-                    if ui.button(bar_lbl).clicked() {
-                        app.config.widget.hide_top_bar = !app.config.widget.hide_top_bar;
-                        app.save_config();
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    ui.menu_button(i18n.pick("切换主题", "Switch Theme"), |ui| {
-                        for preset in ThemePreset::ALL.iter().copied() {
-                            if ui
-                                .selectable_label(app.config.theme == preset, i18n.theme_label(preset))
-                                .clicked()
-                            {
-                                app.config.theme = preset;
-                                app.save_config();
-                                ui.close_menu();
-                            }
+                        // Pinned bottom quick-add bar (always visible without scrolling!)
+                        if app.config.widget.show_tasks {
+                            ui.add_space(6.0);
+                            egui::Frame::NONE
+                                .fill(card_fill)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(8, 4))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut app.widget_quick_task_input,
+                                            )
+                                            .frame(false)
+                                            .desired_width((ui.available_width() - 48.0).max(80.0))
+                                            .hint_text(i18n.pick(
+                                                "输入待办，回车添加...",
+                                                "Add task, press Enter...",
+                                            )),
+                                        );
+                                        let enter = (resp.lost_focus() || resp.has_focus())
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        let add = ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(i18n.pick("添加", "Add"))
+                                                        .size(11.5)
+                                                        .strong()
+                                                        .color(Color32::WHITE),
+                                                )
+                                                .fill(p.accent)
+                                                .stroke(Stroke::NONE)
+                                                .corner_radius(CornerRadius::same(7)),
+                                            )
+                                            .clicked();
+                                        if (add || enter)
+                                            && !app.widget_quick_task_input.trim().is_empty()
+                                        {
+                                            let raw = app.widget_quick_task_input.trim().to_string();
+                                            app.widget_quick_task_input.clear();
+                                            let parsed = parse_quick_add(&raw, sel);
+                                            let list_id = app.cache.ensure_default_list();
+                                            app.cache.add_task(
+                                                list_id,
+                                                parsed.clean_title,
+                                                None,
+                                                parsed.due_date.or(Some(sel)),
+                                                parsed.time,
+                                                parsed.priority.unwrap_or(TaskPriority::Medium),
+                                                None,
+                                                true,
+                                            );
+                                            app.save_cache();
+                                            app.trigger_sync();
+                                            resp.request_focus();
+                                        }
+                                    });
+                                });
                         }
                     });
-                    if ui.button(i18n.sync_now()).clicked() {
-                        app.trigger_sync();
-                        ui.close_menu();
-                    }
-                });
             });
     });
 }

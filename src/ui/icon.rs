@@ -1,9 +1,14 @@
 use eframe::egui::IconData;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-/// Generates the crisp 64×64 DeskDo RGBA icon in pure Rust for window titlebars,
-/// taskbar buttons, and Alt+Tab (matches the embedded PE `assets/deskdo.ico`).
+static CACHED_ICON: OnceLock<Arc<IconData>> = OnceLock::new();
+
+/// Returns the cached 64×64 DeskDo RGBA icon (computed once per process instead of per frame!).
 pub fn app_icon_data() -> Arc<IconData> {
+    Arc::clone(CACHED_ICON.get_or_init(build_icon_data))
+}
+
+fn build_icon_data() -> Arc<IconData> {
     const SIZE: u32 = 64;
     let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
 

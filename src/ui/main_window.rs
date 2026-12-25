@@ -887,11 +887,76 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
                                 } else {
                                     title_rt = title_rt.color(p.text);
                                 }
-                                if ui
-                                    .add(egui::Label::new(title_rt).wrap().sense(Sense::click()))
-                                    .clicked()
-                                {
+                                let title_resp = ui
+                                    .add(egui::Label::new(title_rt).wrap().sense(Sense::click()));
+                                if title_resp.clicked() {
                                     app.edit_draft = Some(TaskEditDraft::from_task(&task));
+                                }
+                                if !is_archive {
+                                    title_resp.context_menu(|ui| {
+                                        if ui
+                                            .button(i18n.pick(
+                                                "开始 25 分钟番茄钟专注",
+                                                "Start 25m Focus",
+                                            ))
+                                            .clicked()
+                                        {
+                                            app.pomodoro.focus_on_task(task.title.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui
+                                            .button(i18n.pick("推迟到明天", "Postpone to Tomorrow"))
+                                            .clicked()
+                                        {
+                                            app.cache.update_task(
+                                                &task.id,
+                                                task.title.clone(),
+                                                strip_metadata_from_notes(task.notes.as_deref()),
+                                                Some(today + Duration::days(1)),
+                                                task.reminder_time,
+                                                task.priority,
+                                                task.quadrant,
+                                                true,
+                                            );
+                                            app.save_cache();
+                                            app.trigger_sync();
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        ui.menu_button(
+                                            i18n.pick("移动到四象限", "Move to Quadrant"),
+                                            |ui| {
+                                                for target_q in TaskQuadrant::ALL.iter().copied() {
+                                                    if ui
+                                                        .selectable_label(
+                                                            task.quadrant == target_q,
+                                                            i18n.quadrant_title(target_q),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        app.cache.set_task_quadrant(
+                                                            &task.id, target_q, true,
+                                                        );
+                                                        app.save_cache();
+                                                        app.trigger_sync();
+                                                        ui.close_menu();
+                                                    }
+                                                }
+                                            },
+                                        );
+                                        if ui
+                                            .button(
+                                                RichText::new(i18n.pick("删除任务", "Delete"))
+                                                    .color(p.danger),
+                                            )
+                                            .clicked()
+                                        {
+                                            app.cache.delete_task(&task.id, true);
+                                            app.save_cache();
+                                            app.trigger_sync();
+                                            ui.close_menu();
+                                        }
+                                    });
                                 }
 
                                 if let Some(clean_note) =
@@ -942,10 +1007,7 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
                             });
                         });
                     });
-
-                if frame_resp.response.clicked() {
-                    app.edit_draft = Some(TaskEditDraft::from_task(&task));
-                }
+                let _ = frame_resp;
             }
         });
 }
@@ -1141,6 +1203,12 @@ fn render_matrix_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today:
                 app.quadrant_widget_style_applied = false;
                 app.save_config();
             }
+            ui.checkbox(
+                &mut app.matrix_show_all_active,
+                RichText::new(i18n.pick("显示全部活跃待办", "Show all active"))
+                    .size(12.0)
+                    .color(p.muted),
+            );
         });
     });
     ui.add_space(10.0);
@@ -1162,11 +1230,25 @@ fn render_matrix_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today:
         ui.columns(2, |cols| {
             for (ci, &(q_idx, q)) in pair.iter().enumerate() {
                 let q_col = quadrant_color(q, p);
-                let items: Vec<TaskItem> = filtered_tasks(app, today)
-                    .into_iter()
-                    .filter(|t| t.is_active() && t.quadrant == q)
-                    .cloned()
-                    .collect();
+                let q_search = app.search_query.trim().to_lowercase();
+                let items: Vec<TaskItem> = if app.matrix_show_all_active {
+                    app.cache
+                        .sorted_tasks(|t| {
+                            t.is_active()
+                                && t.quadrant == q
+                                && (q_search.is_empty()
+                                    || t.title.to_lowercase().contains(&q_search))
+                        })
+                        .into_iter()
+                        .cloned()
+                        .collect()
+                } else {
+                    filtered_tasks(app, today)
+                        .into_iter()
+                        .filter(|t| t.is_active() && t.quadrant == q)
+                        .cloned()
+                        .collect()
+                };
 
                 egui::Frame::NONE
                     .fill(p.sidebar_bg)
@@ -1300,21 +1382,51 @@ fn render_matrix_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today:
                                                 ui.vertical(|ui| {
                                                     ui.set_width(ui.available_width());
                                                     ui.spacing_mut().item_spacing.y = 2.0;
-                                                    if ui
-                                                        .add(
-                                                            egui::Label::new(
-                                                                RichText::new(&task.title)
-                                                                    .size(13.0)
-                                                                    .color(p.text),
-                                                            )
-                                                            .wrap()
-                                                            .sense(Sense::click()),
+                                                    let title_resp = ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&task.title)
+                                                                .size(13.0)
+                                                                .color(p.text),
                                                         )
-                                                        .clicked()
-                                                    {
+                                                        .wrap()
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    if title_resp.clicked() {
                                                         app.edit_draft =
                                                             Some(TaskEditDraft::from_task(&task));
                                                     }
+                                                    title_resp.context_menu(|ui| {
+                                                        if ui
+                                                            .button(i18n.pick(
+                                                                "开始 25 分钟番茄钟专注",
+                                                                "Start 25m Pomodoro Focus",
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            app.pomodoro
+                                                                .focus_on_task(task.title.clone());
+                                                            ui.close_menu();
+                                                        }
+                                                        ui.separator();
+                                                        for target_q in
+                                                            TaskQuadrant::ALL.iter().copied()
+                                                        {
+                                                            if ui
+                                                                .selectable_label(
+                                                                    task.quadrant == target_q,
+                                                                    i18n.quadrant_title(target_q),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                app.cache.set_task_quadrant(
+                                                                    &task.id, target_q, true,
+                                                                );
+                                                                app.save_cache();
+                                                                app.trigger_sync();
+                                                                ui.close_menu();
+                                                            }
+                                                        }
+                                                    });
                                                     if let Some(d) = task.due_date {
                                                         ui.label(
                                                             RichText::new(
@@ -1332,35 +1444,7 @@ fn render_matrix_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today:
                                             });
                                         })
                                         .response;
-
-                                    card_resp.context_menu(|ui| {
-                                        if ui
-                                            .button(i18n.pick(
-                                                "开始 25 分钟番茄钟专注",
-                                                "Start 25m Pomodoro Focus",
-                                            ))
-                                            .clicked()
-                                        {
-                                            app.pomodoro.focus_on_task(task.title.clone());
-                                            ui.close_menu();
-                                        }
-                                        ui.separator();
-                                        for target_q in TaskQuadrant::ALL.iter().copied() {
-                                            if ui
-                                                .selectable_label(
-                                                    task.quadrant == target_q,
-                                                    i18n.quadrant_title(target_q),
-                                                )
-                                                .clicked()
-                                            {
-                                                app.cache
-                                                    .set_task_quadrant(&task.id, target_q, true);
-                                                app.save_cache();
-                                                app.trigger_sync();
-                                                ui.close_menu();
-                                            }
-                                        }
-                                    });
+                                    let _ = card_resp;
                                 }
                             });
                     });
@@ -2003,12 +2087,26 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                     let hdr = ui
                         .horizontal(|ui| {
                             ui.label(RichText::new(weekdays[i]).size(11.0).color(p.muted));
+                            let day_rt = RichText::new(format!("{}/{}", day.month(), day.day()))
+                                .size(12.0)
+                                .strong()
+                                .color(if is_today { p.accent } else { p.text });
+                            ui.label(day_rt);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let day_rt = RichText::new(format!("{}/{}", day.month(), day.day()))
-                                    .size(12.0)
-                                    .strong()
-                                    .color(if is_today { p.accent } else { p.text });
-                                ui.label(day_rt);
+                                if icon_button(
+                                    ui,
+                                    Icon::Plus,
+                                    18.0,
+                                    p.muted,
+                                    p.card_hover,
+                                    i18n.pick("为当天快速添加", "Quick-add for this day"),
+                                )
+                                .clicked()
+                                {
+                                    app.main_selected_date = day;
+                                    app.quick_add.manual_date = Some(day);
+                                    app.open_quick_add(false);
+                                }
                             });
                         })
                         .response;

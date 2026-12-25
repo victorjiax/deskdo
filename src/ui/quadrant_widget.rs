@@ -22,9 +22,11 @@ pub fn quadrant_color(q: TaskQuadrant, p: Palette) -> Color32 {
     }
 }
 
-/// Independent DeskCal-style Four-Quadrant (Eisenhower Matrix) desktop widget viewport.
-/// Supports direct inline task creation in Q1–Q4, 3-second undo completion, quadrant
-/// moving via right-click, and automatic Google Tasks `[Q1]`–`[Q4]` cloud sync!
+/// Flicker-free Four-Quadrant (Eisenhower Matrix) desktop widget viewport.
+/// - Immutable `quadrant_boot_pos`/`quadrant_boot_size` prevents any DPI flicker loop.
+/// - Each quadrant header has a `+` button to immediately target that quadrant and focus input.
+/// - Clear Q1/Q2/Q3/Q4 selector pills + explicit "添加" button + Enter key submission,
+///   automatically synced to Google Tasks via `[Q1]`–`[Q4]` metadata tags!
 pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
     let widget_id = ViewportId::from_hash_of("deskdo_quadrant_widget");
     let builder = ViewportBuilder::default()
@@ -34,21 +36,27 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
         .with_transparent(true)
         .with_taskbar(false)
         .with_resizable(!app.config.quadrant_widget.locked)
-        .with_position(app.config.quadrant_widget.pos)
-        .with_inner_size(app.config.quadrant_widget.size)
-        .with_min_inner_size([320.0, 320.0]);
+        .with_position(app.quadrant_boot_pos)
+        .with_inner_size(app.quadrant_boot_size)
+        .with_min_inner_size([340.0, 340.0]);
 
     ctx.show_viewport_immediate(widget_id, builder, |wctx, _class| {
-        p.apply_to_ctx(wctx);
+        let theme_key = (app.config.theme, app.config.accent);
+        if app.applied_quadrant_theme != Some(theme_key) {
+            p.apply_to_ctx(wctx);
+            app.applied_quadrant_theme = Some(theme_key);
+        }
+
         let i18n = app.i18n();
         let today = Local::now().date_naive();
         let opacity = app.config.quadrant_widget.opacity.clamp(0.45, 1.0);
         let scale = app.config.quadrant_widget.font_scale.clamp(0.85, 1.35);
 
+        // Save position/size ONLY for next launch (never feed back into ViewportBuilder!)
         if let Some(outer) = wctx.input(|i| i.viewport().outer_rect) {
             let new_pos = [outer.min.x, outer.min.y];
-            if (new_pos[0] - app.config.quadrant_widget.pos[0]).abs() > 2.0
-                || (new_pos[1] - app.config.quadrant_widget.pos[1]).abs() > 2.0
+            if (new_pos[0] - app.config.quadrant_widget.pos[0]).abs() > 6.0
+                || (new_pos[1] - app.config.quadrant_widget.pos[1]).abs() > 6.0
             {
                 app.config.quadrant_widget.pos = new_pos;
                 app.save_config();
@@ -56,8 +64,8 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
         }
         if let Some(inner) = wctx.input(|i| i.viewport().inner_rect) {
             let new_size = [inner.width(), inner.height()];
-            if (new_size[0] - app.config.quadrant_widget.size[0]).abs() > 2.0
-                || (new_size[1] - app.config.quadrant_widget.size[1]).abs() > 2.0
+            if (new_size[0] - app.config.quadrant_widget.size[0]).abs() > 6.0
+                || (new_size[1] - app.config.quadrant_widget.size[1]).abs() > 6.0
             {
                 app.config.quadrant_widget.size = new_size;
                 app.save_config();
@@ -71,7 +79,65 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT).inner_margin(Margin::same(4)))
             .show(wctx, |ui| {
-                let outer_resp = egui::Frame::NONE
+                // Register background right-click menu BEFORE children so egui hit-testing
+                // always lets buttons, Q1–Q4 pills, checkboxes, and TextEdit win on top!
+                let bg_resp = ui.interact(
+                    ui.max_rect(),
+                    ui.id().with("qwidget_bg_ctx_menu"),
+                    Sense::click(),
+                );
+                bg_resp.context_menu(|ui| {
+                    if ui
+                        .button(i18n.pick("打开 DeskDo 主窗口", "Open DeskDo Main Window"))
+                        .clicked()
+                    {
+                        app.main_visible = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        ui.close_menu();
+                    }
+                    let lock_lbl = if app.config.quadrant_widget.locked {
+                        i18n.pick("解锁位置与大小", "Unlock Position & Size")
+                    } else {
+                        i18n.pick("锁定位置与大小", "Lock Position & Size")
+                    };
+                    if ui.button(lock_lbl).clicked() {
+                        app.config.quadrant_widget.locked = !app.config.quadrant_widget.locked;
+                        app.quadrant_widget_style_applied = false;
+                        app.save_config();
+                        ui.close_menu();
+                    }
+                    let bar_lbl = if app.config.quadrant_widget.hide_top_bar {
+                        i18n.pick("显示顶栏", "Show Top Bar")
+                    } else {
+                        i18n.pick("隐藏顶栏", "Hide Top Bar")
+                    };
+                    if ui.button(bar_lbl).clicked() {
+                        app.config.quadrant_widget.hide_top_bar =
+                            !app.config.quadrant_widget.hide_top_bar;
+                        app.save_config();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.menu_button(i18n.pick("切换主题", "Switch Theme"), |ui| {
+                        for preset in ThemePreset::ALL.iter().copied() {
+                            if ui
+                                .selectable_label(app.config.theme == preset, i18n.theme_label(preset))
+                                .clicked()
+                            {
+                                app.config.theme = preset;
+                                app.save_config();
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    if ui.button(i18n.sync_now()).clicked() {
+                        app.trigger_sync();
+                        ui.close_menu();
+                    }
+                });
+
+                egui::Frame::NONE
                     .fill(panel_fill)
                     .stroke(Stroke::new(1.0_f32, p.glass_rim))
                     .corner_radius(CornerRadius::same(18))
@@ -206,9 +272,11 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                         }
 
                         // ── 2×2 Eisenhower Matrix Grid ──
-                        let footer_h = 52.0;
-                        let grid_h = (ui.available_height() - footer_h - 10.0).max(170.0);
-                        let row_h = ((grid_h - 8.0) * 0.5).max(82.0);
+                        // Account for egui item_spacing between rows + composer so bottom Add bar NEVER clips!
+                        let sp_y = ui.spacing().item_spacing.y;
+                        let footer_h = (78.0 * scale.max(1.0)) + sp_y * 2.0 + 6.0;
+                        let grid_h = (ui.available_height() - footer_h).max(160.0);
+                        let row_h = ((grid_h - 6.0 - sp_y) * 0.5).max(76.0);
                         let rows = [
                             [
                                 TaskQuadrant::Q1UrgentImportant,
@@ -224,6 +292,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                             ui.columns(2, |cols| {
                                 for (ci, &q) in pair.iter().enumerate() {
                                     let q_col = quadrant_color(q, p);
+                                    let is_target = app.quadrant_widget_target == q;
                                     let tasks: Vec<_> = app
                                         .cache
                                         .sorted_tasks(|t| t.is_active() && t.quadrant == q)
@@ -234,12 +303,8 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                     egui::Frame::NONE
                                         .fill(card_fill)
                                         .stroke(Stroke::new(
-                                            1.0_f32,
-                                            if app.quadrant_widget_target == q {
-                                                Palette::with_alpha(q_col, 0.75)
-                                            } else {
-                                                p.hairline
-                                            },
+                                            if is_target { 1.4_f32 } else { 1.0_f32 },
+                                            if is_target { q_col } else { p.hairline },
                                         ))
                                         .corner_radius(CornerRadius::same(11))
                                         .inner_margin(Margin::same(8))
@@ -248,7 +313,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                             ui.set_max_height(row_h - 16.0);
                                             ui.set_width(ui.available_width());
 
-                                            // Quadrant header
+                                            // Quadrant header with direct '+' button to select & focus input
                                             ui.horizontal(|ui| {
                                                 let (dot, _) = ui.allocate_exact_size(
                                                     Vec2::splat(8.0),
@@ -257,16 +322,16 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                 ui.painter().circle_filled(dot.center(), 3.5, q_col);
                                                 let title = match q {
                                                     TaskQuadrant::Q1UrgentImportant => {
-                                                        i18n.pick("重要紧急", "Do First")
+                                                        i18n.pick("Q1 重要紧急", "Q1 Do First")
                                                     }
                                                     TaskQuadrant::Q2NotUrgentImportant => {
-                                                        i18n.pick("重要不紧急", "Schedule")
+                                                        i18n.pick("Q2 重要不紧急", "Q2 Schedule")
                                                     }
                                                     TaskQuadrant::Q3UrgentNotImportant => {
-                                                        i18n.pick("紧急不重要", "Delegate")
+                                                        i18n.pick("Q3 紧急不重要", "Q3 Delegate")
                                                     }
                                                     TaskQuadrant::Q4Neither => {
-                                                        i18n.pick("不重要不紧急", "Later")
+                                                        i18n.pick("Q4 不重要不紧急", "Q4 Later")
                                                     }
                                                 };
                                                 if ui
@@ -282,10 +347,28 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                     .clicked()
                                                 {
                                                     app.quadrant_widget_target = q;
+                                                    app.quadrant_widget_focus_input = true;
                                                 }
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(egui::Align::Center),
                                                     |ui| {
+                                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                                        if icon_button(
+                                                            ui,
+                                                            Icon::Plus,
+                                                            18.0,
+                                                            q_col,
+                                                            Palette::with_alpha(q_col, 0.16),
+                                                            i18n.pick(
+                                                                "添加到此象限",
+                                                                "Add to this quadrant",
+                                                            ),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            app.quadrant_widget_target = q;
+                                                            app.quadrant_widget_focus_input = true;
+                                                        }
                                                         ui.label(
                                                             RichText::new(tasks.len().to_string())
                                                                 .size(10.5 * scale)
@@ -302,7 +385,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                     ui.set_width(ui.available_width());
                                                     if tasks.is_empty() {
                                                         ui.label(
-                                                            RichText::new(i18n.pick("空", "Empty"))
+                                                            RichText::new(i18n.pick("暂无待办", "Empty"))
                                                                 .size(10.5 * scale)
                                                                 .color(Palette::with_alpha(
                                                                     p.muted, 0.55,
@@ -333,17 +416,18 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                         rt = rt.color(p.danger);
                                                                     }
                                                                     ui.add(
-                                                                        egui::Label::new(rt).wrap(),
+                                                                        egui::Label::new(rt)
+                                                                            .wrap()
+                                                                            .sense(Sense::click()),
                                                                     )
                                                                 })
                                                                 .inner;
 
-                                                            // Right-click a task to move across Q1–Q4 (syncs to Google Tasks!)
                                                             row_resp.context_menu(|ui| {
                                                                 ui.label(
                                                                     RichText::new(i18n.pick(
-                                                                        "移动到象限（同步 Google Tasks）",
-                                                                        "Move to Quadrant (Syncs to Google)",
+                                                                        "移动到象限（同步 Google）",
+                                                                        "Move Quadrant (Syncs Google)",
                                                                     ))
                                                                     .size(11.0)
                                                                     .color(p.muted),
@@ -371,6 +455,22 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                         ui.close_menu();
                                                                     }
                                                                 }
+                                                                ui.separator();
+                                                                if ui
+                                                                    .button(
+                                                                        RichText::new(
+                                                                            i18n.pick("删除", "Delete"),
+                                                                        )
+                                                                        .color(p.danger),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    app.cache
+                                                                        .delete_task(&t.id, true);
+                                                                    app.save_cache();
+                                                                    app.trigger_sync();
+                                                                    ui.close_menu();
+                                                                }
                                                             });
                                                         }
                                                     }
@@ -383,65 +483,97 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                             }
                         }
 
-                        // ── Bottom Quick-Add Bar (Q1–Q4 selector + Enter to add & sync Google Tasks) ──
-                        ui.add_space(8.0);
+                        // ── Unmistakable 2-Row Bottom Composer (Row 1: Q1–Q4 pills, Row 2: Input + Add button) ──
+                        ui.add_space(6.0);
+                        let target_col = quadrant_color(app.quadrant_widget_target, p);
                         egui::Frame::NONE
                             .fill(card_fill)
-                            .stroke(Stroke::new(1.0_f32, p.hairline))
+                            .stroke(Stroke::new(1.0_f32, Palette::with_alpha(target_col, 0.55)))
                             .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(8, 4))
+                            .inner_margin(Margin::symmetric(9, 6))
                             .show(ui, |ui| {
+                                // Row 1: Clear clickable Q1 / Q2 / Q3 / Q4 selector pills
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.label(
+                                        RichText::new(i18n.pick("添加到:", "Add to:"))
+                                            .size(11.0)
+                                            .color(p.muted),
+                                    );
                                     for q in TaskQuadrant::ALL.iter().copied() {
                                         let active = app.quadrant_widget_target == q;
                                         let col = quadrant_color(q, p);
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(q.code())
-                                                        .size(10.5)
-                                                        .strong()
-                                                        .color(if active {
-                                                            Color32::WHITE
-                                                        } else {
-                                                            col
-                                                        }),
-                                                )
-                                                .fill(if active {
-                                                    col
-                                                } else {
-                                                    Palette::with_alpha(col, 0.14)
-                                                })
-                                                .stroke(Stroke::NONE)
-                                                .corner_radius(CornerRadius::same(6)),
+                                        let short = match q {
+                                            TaskQuadrant::Q1UrgentImportant => {
+                                                i18n.pick("Q1 紧急", "Q1")
+                                            }
+                                            TaskQuadrant::Q2NotUrgentImportant => {
+                                                i18n.pick("Q2 重要", "Q2")
+                                            }
+                                            TaskQuadrant::Q3UrgentNotImportant => {
+                                                i18n.pick("Q3 委托", "Q3")
+                                            }
+                                            TaskQuadrant::Q4Neither => i18n.pick("Q4 稍后", "Q4"),
+                                        };
+                                        let bresp = ui.add(
+                                            egui::Button::new(
+                                                RichText::new(short)
+                                                    .size(10.5)
+                                                    .strong()
+                                                    .color(if active {
+                                                        Color32::WHITE
+                                                    } else {
+                                                        col
+                                                    }),
                                             )
-                                            .clicked()
-                                        {
+                                            .fill(if active {
+                                                col
+                                            } else {
+                                                Palette::with_alpha(col, 0.14)
+                                            })
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(6)),
+                                        );
+                                        if bresp.clicked() {
                                             app.quadrant_widget_target = q;
+                                            app.quadrant_widget_focus_input = true;
                                         }
                                     }
+                                });
 
+                                ui.add_space(4.0);
+
+                                // Row 2: Full-width input + solid colored "添加" button
+                                ui.horizontal(|ui| {
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(&mut app.quadrant_widget_input)
                                             .frame(false)
-                                            .desired_width((ui.available_width() - 26.0).max(80.0))
+                                            .desired_width((ui.available_width() - 52.0).max(100.0))
                                             .hint_text(i18n.pick(
-                                                "输入待办，回车同步至 Google...",
-                                                "Add task, Enter to sync...",
+                                                "输入待办，回车或点添加同步至 Google Tasks...",
+                                                "Type a task, press Enter or Add...",
                                             )),
                                     );
+                                    if app.quadrant_widget_focus_input {
+                                        resp.request_focus();
+                                        app.quadrant_widget_focus_input = false;
+                                    }
                                     let enter = (resp.lost_focus() || resp.has_focus())
                                         && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                    let add = icon_button(
-                                        ui,
-                                        Icon::Plus,
-                                        20.0,
-                                        p.accent,
-                                        p.accent_soft,
-                                        i18n.pick("添加到所选象限", "Add to quadrant"),
-                                    )
-                                    .clicked();
+                                    let add = ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(i18n.pick("添加", "Add"))
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(target_col)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(7)),
+                                        )
+                                        .clicked();
+
                                     if (enter || add) && !app.quadrant_widget_input.trim().is_empty()
                                     {
                                         let raw = app.quadrant_widget_input.trim().to_string();
@@ -471,62 +603,11 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                         );
                                         app.save_cache();
                                         app.trigger_sync();
+                                        resp.request_focus();
                                     }
                                 });
                             });
-                    })
-                    .response;
-
-                outer_resp.context_menu(|ui| {
-                    if ui
-                        .button(i18n.pick("打开 DeskDo 主窗口", "Open DeskDo Main Window"))
-                        .clicked()
-                    {
-                        app.main_visible = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
-                        ui.close_menu();
-                    }
-                    let lock_lbl = if app.config.quadrant_widget.locked {
-                        i18n.pick("解锁位置与大小", "Unlock Position & Size")
-                    } else {
-                        i18n.pick("锁定位置与大小", "Lock Position & Size")
-                    };
-                    if ui.button(lock_lbl).clicked() {
-                        app.config.quadrant_widget.locked = !app.config.quadrant_widget.locked;
-                        app.quadrant_widget_style_applied = false;
-                        app.save_config();
-                        ui.close_menu();
-                    }
-                    let bar_lbl = if app.config.quadrant_widget.hide_top_bar {
-                        i18n.pick("显示顶栏", "Show Top Bar")
-                    } else {
-                        i18n.pick("隐藏顶栏", "Hide Top Bar")
-                    };
-                    if ui.button(bar_lbl).clicked() {
-                        app.config.quadrant_widget.hide_top_bar =
-                            !app.config.quadrant_widget.hide_top_bar;
-                        app.save_config();
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    ui.menu_button(i18n.pick("切换主题", "Switch Theme"), |ui| {
-                        for preset in ThemePreset::ALL.iter().copied() {
-                            if ui
-                                .selectable_label(app.config.theme == preset, i18n.theme_label(preset))
-                                .clicked()
-                            {
-                                app.config.theme = preset;
-                                app.save_config();
-                                ui.close_menu();
-                            }
-                        }
                     });
-                    if ui.button(i18n.sync_now()).clicked() {
-                        app.trigger_sync();
-                        ui.close_menu();
-                    }
-                });
             });
     });
 }

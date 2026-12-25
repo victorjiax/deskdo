@@ -119,8 +119,8 @@ impl Default for QuadrantWidgetConfig {
             hide_top_bar: false,
             opacity: 0.92,
             font_scale: 1.0,
-            pos: [630.0, 50.0],
-            size: [430.0, 480.0],
+            pos: [610.0, 50.0],
+            size: [450.0, 520.0],
         }
     }
 }
