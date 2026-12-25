@@ -1,4 +1,8 @@
 use crate::config::{AccentPreset, Language, ThemePreset};
+use crate::google::auth::{
+    auto_detect_credentials_in_downloads, builtin_google_client_id, parse_google_credentials_json,
+    GOOGLE_CALENDAR_API_URL, GOOGLE_CLOUD_CREDENTIALS_URL, GOOGLE_TASKS_API_URL,
+};
 use crate::model::SyncStatus;
 use crate::platform;
 use crate::theme::{parse_hex_color, Palette};
@@ -15,7 +19,7 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_size([600.0, 560.0])
+        .default_size([620.0, 580.0])
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(
             egui::Frame::NONE
@@ -26,86 +30,85 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
         )
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                // ── Section 1: Google Account & Sync ──
+                // ── Section 1: 1-Click Google Account & OAuth Browser Flow ──
                 section_card(ui, p, i18n.pick("Google 账号与同步", "Google Account & Sync"), |ui| {
-                    ui.label(
-                        RichText::new(i18n.pick(
-                            "DeskDo 无任何中转服务器，直连 Google API，Token 加密存储在 Windows 凭据管理器。请填入 Google Cloud Console 桌面应用 Client ID（见 docs/GOOGLE_OAUTH_SETUP.md）。",
-                            "Zero backend servers. Connects directly to Google APIs with tokens stored in Windows Credential Manager (see docs/GOOGLE_OAUTH_SETUP.md).",
-                        ))
-                        .size(12.0)
-                        .color(p.muted),
+                    let has_tokens = platform::has_saved_tokens();
+                    let (eff_id, _) = app.effective_google_credentials();
+                    let has_builtin = builtin_google_client_id().is_some();
+                    let busy = matches!(
+                        app.sync_status,
+                        SyncStatus::Authenticating | SyncStatus::Syncing
+                    );
+
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(i18n.pick(
+                                "纯本地直连 Google API（无任何中转服务器），登录令牌加密保存在 Windows 凭据管理器中。",
+                                "Connects directly to Google APIs with zero backend servers. Tokens are stored encrypted in Windows Credential Manager.",
+                            ))
+                            .size(12.0)
+                            .color(p.muted),
+                        )
+                        .wrap(),
                     );
                     ui.add_space(8.0);
 
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Client ID:").size(12.5));
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut app.config.google_client_id)
-                                    .desired_width(380.0)
-                                    .hint_text("xxxx.apps.googleusercontent.com"),
+                    // Primary Action Row: Always-clickable 1-click Google Sign-in!
+                    ui.horizontal_wrapped(|ui| {
+                        if !has_tokens {
+                            if accent_button(
+                                ui,
+                                Some(Icon::Sync),
+                                if busy {
+                                    i18n.pick("浏览器授权中...", "Waiting for browser...")
+                                } else {
+                                    i18n.pick("一键连接 Google 账号（拉起浏览器）", "Connect Google Account (Browser)")
+                                },
+                                p,
                             )
-                            .changed()
-                        {
-                            app.save_config();
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Client Secret:").size(12.5));
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut app.config.google_client_secret)
-                                    .password(true)
-                                    .desired_width(355.0)
-                                    .hint_text(i18n.pick("可选（建议填写）", "Optional")),
+                            .clicked()
+                                && !busy
+                            {
+                                app.connect_google_one_click();
+                            }
+
+                            if surface_button(
+                                ui,
+                                None,
+                                i18n.pick("自动导入下载目录 JSON", "Auto-import Downloads JSON"),
+                                !busy,
+                                p,
                             )
-                            .changed()
-                        {
-                            app.save_config();
-                        }
-                    });
-
-                    if ui
-                        .checkbox(
-                            &mut app.config.calendar_read_only,
-                            i18n.pick(
-                                "仅请求只读日历权限 (calendar.events.readonly，最小权限)",
-                                "Read-only Calendar scope (calendar.events.readonly)",
-                            ),
-                        )
-                        .changed()
-                    {
-                        app.save_config();
-                    }
-
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        let busy = matches!(
-                            app.sync_status,
-                            SyncStatus::Authenticating | SyncStatus::Syncing
-                        );
-                        if !platform::has_saved_tokens() {
-                            let ready = !busy && !app.config.google_client_id.trim().is_empty();
-                            if ready {
-                                if accent_button(
-                                    ui,
-                                    Some(Icon::Sync),
-                                    i18n.pick("连接 Google 账号", "Connect Google Account"),
-                                    p,
-                                )
-                                .clicked()
+                            .clicked()
+                            {
+                                if let Some((id, secret, path)) =
+                                    auto_detect_credentials_in_downloads(Some(app.store.data_dir()))
                                 {
+                                    app.config.google_client_id = id;
+                                    app.config.google_client_secret = secret;
+                                    app.save_config();
+                                    let fname = path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("client_secret.json");
+                                    let msg = if i18n.is_zh() {
+                                        format!("已导入 {fname}，正在拉起浏览器登录...")
+                                    } else {
+                                        format!("Imported {fname}, opening browser...")
+                                    };
+                                    app.set_banner(msg);
+                                    app.show_oauth_wizard = false;
                                     app.trigger_sign_in();
+                                } else {
+                                    app.show_oauth_wizard = true;
+                                    let msg = i18n
+                                        .pick(
+                                            "未在 Downloads 目录找到 client_secret_*.json，可点下方按钮一键打开 Google Cloud 下载或直接粘贴 JSON。",
+                                            "No client_secret_*.json found in Downloads. Open Google Cloud below or paste JSON.",
+                                        )
+                                        .to_string();
+                                    app.set_banner(msg);
                                 }
-                            } else {
-                                surface_button(
-                                    ui,
-                                    Some(Icon::Sync),
-                                    i18n.pick("请先填写 Client ID", "Enter Client ID first"),
-                                    false,
-                                    p,
-                                );
                             }
                         } else {
                             if surface_button(
@@ -128,6 +131,168 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                             {
                                 app.trigger_sign_out();
                             }
+                        }
+                    });
+
+                    // Guided Browser OAuth Setup Wizard (shown when no Client ID is set yet or expanded)
+                    if !has_tokens && (eff_id.is_empty() || app.show_oauth_wizard) {
+                        ui.add_space(8.0);
+                        egui::Frame::NONE
+                            .fill(p.card_bg)
+                            .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.40)))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(i18n.pick(
+                                        "首次使用快捷向导（Google OAuth 需要一个桌面应用凭据）",
+                                        "Quick Setup Wizard (Google OAuth requires a Desktop App credential)",
+                                    ))
+                                    .size(12.5)
+                                    .strong()
+                                    .color(p.text),
+                                );
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(i18n.pick(
+                                            "说明：因本项目为纯开源免中转服务器架构，Google 规定拉起浏览器登录必须携带 OAuth Client ID。点击下方按钮直达控制台下载一次 client_secret_*.json 后，点击「自动导入」即可全自动拉起浏览器登录；正式发行版也可在编译时内置默认 Client ID 实现零配置一键登录。",
+                                            "Because DeskDo is open-source with no backend server, Google requires an OAuth Client ID. Download client_secret_*.json once, then click Auto-import to launch browser sign-in automatically.",
+                                        ))
+                                        .size(11.5)
+                                        .color(p.muted),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(8.0);
+
+                                ui.horizontal_wrapped(|ui| {
+                                    if surface_button(
+                                        ui,
+                                        None,
+                                        i18n.pick("① 启用 Calendar API", "1. Enable Calendar API"),
+                                        true,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        let _ = open::that(GOOGLE_CALENDAR_API_URL);
+                                    }
+                                    if surface_button(
+                                        ui,
+                                        None,
+                                        i18n.pick("② 启用 Tasks API", "2. Enable Tasks API"),
+                                        true,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        let _ = open::that(GOOGLE_TASKS_API_URL);
+                                    }
+                                    if surface_button(
+                                        ui,
+                                        None,
+                                        i18n.pick("③ 创建并下载桌面凭据", "3. Create Desktop OAuth"),
+                                        true,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        let _ = open::that(GOOGLE_CLOUD_CREDENTIALS_URL);
+                                    }
+                                });
+
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(i18n.pick(
+                                        "或直接粘贴 client_secret_*.json 内容（粘贴后自动解析并拉起浏览器）：",
+                                        "Or paste client_secret_*.json content (auto-parses and launches browser):",
+                                    ))
+                                    .size(11.5)
+                                    .color(p.text_secondary),
+                                );
+                                if ui
+                                    .add(
+                                        egui::TextEdit::multiline(&mut app.oauth_json_paste)
+                                            .desired_rows(2)
+                                            .desired_width(f32::INFINITY)
+                                            .hint_text(r#"{"installed":{"client_id":"...","client_secret":"..."}}"#),
+                                    )
+                                    .changed()
+                                {
+                                    if let Some((id, secret)) =
+                                        parse_google_credentials_json(&app.oauth_json_paste)
+                                    {
+                                        app.config.google_client_id = id;
+                                        app.config.google_client_secret = secret;
+                                        app.oauth_json_paste.clear();
+                                        app.save_config();
+                                        app.show_oauth_wizard = false;
+                                        app.trigger_sign_in();
+                                    }
+                                }
+                            });
+                    } else if has_builtin && app.config.google_client_id.trim().is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(i18n.pick(
+                                "已内置官方 OAuth 凭据，直接点击上方按钮即可拉起浏览器登录。",
+                                "Built-in OAuth credential ready — click Connect above to sign in.",
+                            ))
+                            .size(11.5)
+                            .color(p.success),
+                        );
+                    }
+
+                    ui.add_space(6.0);
+                    egui::CollapsingHeader::new(
+                        RichText::new(i18n.pick(
+                            "高级：手动填写 / 覆盖 OAuth Client ID & Secret",
+                            "Advanced: Manual OAuth Client ID & Secret",
+                        ))
+                        .size(12.0)
+                        .color(p.muted),
+                    )
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Client ID:").size(12.0));
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut app.config.google_client_id)
+                                        .desired_width(360.0)
+                                        .hint_text("xxxx.apps.googleusercontent.com"),
+                                )
+                                .changed()
+                            {
+                                app.save_config();
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Client Secret:").size(12.0));
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut app.config.google_client_secret)
+                                        .password(true)
+                                        .desired_width(335.0)
+                                        .hint_text(i18n.pick("可选", "Optional")),
+                                )
+                                .changed()
+                            {
+                                app.save_config();
+                            }
+                        });
+                        if ui
+                            .checkbox(
+                                &mut app.config.calendar_read_only,
+                                i18n.pick(
+                                    "仅请求只读日历权限 (calendar.events.readonly，最小权限)",
+                                    "Read-only Calendar scope (calendar.events.readonly)",
+                                ),
+                            )
+                            .changed()
+                        {
+                            app.save_config();
                         }
                     });
 
@@ -227,8 +392,8 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                         .checkbox(
                             &mut app.config.use_full_system_font,
                             i18n.pick(
-                                "加载完整系统字库（默认使用 824KB 精简 Noto Sans SC 极低内存；仅生僻汉字需开启，+24MB 内存）",
-                                "Load full OS CJK font (default uses lightweight 824KB Noto Sans SC; +24MB RAM)",
+                                "加载完整系统字库（默认使用 824KB 精简 Noto Sans SC 极低内存；仅生僻字需开启）",
+                                "Load full OS CJK font (default uses lightweight 824KB Noto Sans SC)",
                             ),
                         )
                         .changed()
@@ -366,27 +531,33 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     }
 
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "{}: {}  |  {}: {}  |  {}: Ctrl+N  |  {}: Ctrl+F",
-                            i18n.pick("全局快速添加", "Global Quick Add"),
-                            app.config.shortcuts.quick_add_global,
-                            i18n.pick("显示/隐藏主窗", "Toggle Main"),
-                            app.config.shortcuts.toggle_main_global,
-                            i18n.pick("快速添加", "Quick Add"),
-                            i18n.pick("搜索", "Search"),
-                        ))
-                        .size(11.5)
-                        .color(p.muted),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{}: {}  |  {}: {}  |  {}: Ctrl+N  |  {}: Ctrl+F",
+                                i18n.pick("全局快速添加", "Global Quick Add"),
+                                app.config.shortcuts.quick_add_global,
+                                i18n.pick("显示/隐藏主窗", "Toggle Main"),
+                                app.config.shortcuts.toggle_main_global,
+                                i18n.pick("快速添加", "Quick Add"),
+                                i18n.pick("搜索", "Search"),
+                            ))
+                            .size(11.5)
+                            .color(p.muted),
+                        )
+                        .wrap(),
                     );
-                    ui.label(
-                        RichText::new(format!(
-                            "{}: {}",
-                            i18n.pick("本地数据目录", "Data Directory"),
-                            app.store.data_dir().display()
-                        ))
-                        .size(11.5)
-                        .color(p.muted),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{}: {}",
+                                i18n.pick("本地数据目录", "Data Directory"),
+                                app.store.data_dir().display()
+                            ))
+                            .size(11.5)
+                            .color(p.muted),
+                        )
+                        .wrap(),
                     );
                 });
             });

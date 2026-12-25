@@ -65,7 +65,10 @@ pub struct DeskDoApp {
     pub search_query: String,
     pub focus_search_requested: bool,
     pub show_settings: bool,
+    pub show_oauth_wizard: bool,
+    pub oauth_json_paste: String,
     pub new_list_name: String,
+    pub inline_list_quick_add: String,
 
     // Calendar state
     pub main_calendar_month: NaiveDate,
@@ -129,7 +132,10 @@ impl DeskDoApp {
             search_query: String::new(),
             focus_search_requested: false,
             show_settings: false,
+            show_oauth_wizard: false,
+            oauth_json_paste: String::new(),
             new_list_name: String::new(),
+            inline_list_quick_add: String::new(),
             main_calendar_month: first_of_month,
             main_selected_date: today,
             widget_calendar_month: first_of_month,
@@ -146,7 +152,8 @@ impl DeskDoApp {
             should_quit: false,
         };
 
-        if platform::has_saved_tokens() && !app.config.google_client_id.trim().is_empty() {
+        let (cid, _) = app.effective_google_credentials();
+        if platform::has_saved_tokens() && !cid.is_empty() {
             app.trigger_sync();
         }
 
@@ -181,10 +188,70 @@ impl DeskDoApp {
         }
     }
 
+    /// Resolves OAuth credentials in priority order:
+    /// 1) User-configured Client ID/Secret in Settings (or auto-imported JSON)
+    /// 2) Build-time baked default Desktop OAuth Client ID/Secret (if compiled with CI secrets)
+    pub fn effective_google_credentials(&self) -> (String, String) {
+        let user_id = self.config.google_client_id.trim();
+        if !user_id.is_empty() {
+            return (
+                user_id.to_string(),
+                self.config.google_client_secret.trim().to_string(),
+            );
+        }
+        if let Some(builtin_id) = crate::google::auth::builtin_google_client_id() {
+            return (
+                builtin_id.to_string(),
+                crate::google::auth::builtin_google_client_secret()
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+        }
+        (String::new(), String::new())
+    }
+
+    /// One-click "Connect Google Account" flow:
+    /// - If credentials exist (user or build-time default), immediately opens the browser for OAuth.
+    /// - Otherwise, automatically scans Downloads & DeskDo folder for `client_secret_*.json`; if found,
+    ///   imports it and launches the browser immediately!
+    /// - If not found yet, opens Settings with the 1-click browser setup wizard expanded.
+    pub fn connect_google_one_click(&mut self) {
+        let (cid, _) = self.effective_google_credentials();
+        if !cid.is_empty() {
+            self.trigger_sign_in();
+            return;
+        }
+
+        if let Some((id, secret, path)) =
+            crate::google::auth::auto_detect_credentials_in_downloads(Some(self.store.data_dir()))
+        {
+            self.config.google_client_id = id;
+            self.config.google_client_secret = secret;
+            self.save_config();
+            let fname = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("client_secret.json");
+            let msg = if self.i18n().is_zh() {
+                format!("已自动导入 {fname}，正在拉起浏览器完成 Google 授权...")
+            } else {
+                format!("Auto-imported {fname}, launching browser for Google sign-in...")
+            };
+            self.set_banner(msg);
+            self.show_oauth_wizard = false;
+            self.trigger_sign_in();
+            return;
+        }
+
+        self.show_settings = true;
+        self.show_oauth_wizard = true;
+    }
+
     pub fn build_sync_context(&self) -> SyncRequestContext {
+        let (client_id, client_secret) = self.effective_google_credentials();
         SyncRequestContext {
-            client_id: self.config.google_client_id.clone(),
-            client_secret: self.config.google_client_secret.clone(),
+            client_id,
+            client_secret,
             calendar_read_only: self.config.calendar_read_only,
             hidden_calendar_ids: self.config.hidden_calendar_ids.clone(),
             anchor_date: self.main_calendar_month,
@@ -195,6 +262,14 @@ impl DeskDoApp {
     }
 
     pub fn trigger_sign_in(&mut self) {
+        let msg = self
+            .i18n()
+            .pick(
+                "已拉起默认浏览器，请在浏览器中完成 Google 账号授权...",
+                "Browser opened — please complete Google sign-in...",
+            )
+            .to_string();
+        self.set_banner(msg);
         let ctx = self.build_sync_context();
         let _ = self.sync_tx.send(SyncCommand::SignIn(ctx));
     }

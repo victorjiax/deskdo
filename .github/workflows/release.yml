@@ -23,6 +23,9 @@ jobs:
       - name: Run unit tests
         run: cargo test
       - name: Build release binary
+        env:
+          DESKDO_DEFAULT_GOOGLE_CLIENT_ID: ${{ secrets.DESKDO_DEFAULT_GOOGLE_CLIENT_ID }}
+          DESKDO_DEFAULT_GOOGLE_CLIENT_SECRET: ${{ secrets.DESKDO_DEFAULT_GOOGLE_CLIENT_SECRET }}
         run: cargo build --release
       - name: Upload Windows executable
         uses: actions/upload-artifact@v4

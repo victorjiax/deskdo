@@ -1,4 +1,5 @@
 use crate::model::{MainTab, SidebarFilter, SyncStatus, TaskItem, TaskPriority};
+use crate::nlp::parse_quick_add;
 use crate::platform;
 use crate::theme::{parse_hex_color, Palette};
 use crate::ui::components::{
@@ -20,9 +21,9 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
     // ── Left Sidebar (Refined Go2Do Navigation) ──
     egui::SidePanel::left("deskdo_sidebar")
         .resizable(true)
-        .default_width(236.0)
-        .min_width(200.0)
-        .max_width(300.0)
+        .default_width(232.0)
+        .min_width(196.0)
+        .max_width(290.0)
         .frame(
             egui::Frame::NONE
                 .fill(p.sidebar_bg)
@@ -30,7 +31,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                 .stroke(Stroke::new(1.0_f32, p.hairline)),
         )
         .show(ctx, |ui| {
-            // Brand header with crisp vector logo
+            // Brand header
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
                 paint_icon(ui.painter(), rect, Icon::BrandLogo, p.accent);
@@ -45,11 +46,11 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     } else {
                         i18n.pick("未连接 Google", "Offline")
                     };
-                    ui.label(RichText::new(sub).size(11.0).color(p.muted));
+                    ui.add(egui::Label::new(RichText::new(sub).size(11.0).color(p.muted)).truncate());
                 });
             });
 
-            ui.add_space(16.0);
+            ui.add_space(14.0);
 
             // Smart views
             let count_today = app
@@ -78,7 +79,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                 .filter(|t| t.deleted || t.is_completed())
                 .count();
 
-            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.spacing_mut().item_spacing.y = 2.5;
             if sidebar_row(
                 ui,
                 Icon::Sun,
@@ -140,7 +141,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                 app.sidebar_filter = SidebarFilter::Archive;
             }
 
-            ui.add_space(14.0);
+            ui.add_space(12.0);
             paint_hairline(ui, p.hairline);
             ui.add_space(10.0);
 
@@ -154,9 +155,9 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
 
             egui::ScrollArea::vertical()
                 .id_salt("sidebar_lists_scroll")
-                .max_height(240.0)
+                .max_height(220.0)
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.spacing_mut().item_spacing.y = 2.5;
                     let lists = app.cache.task_lists.clone();
                     for list in lists {
                         let cnt = app
@@ -192,7 +193,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut app.new_list_name)
                                 .frame(false)
-                                .desired_width(ui.available_width() - 26.0)
+                                .desired_width(ui.available_width() - 24.0)
                                 .hint_text(i18n.pick("新建清单...", "New list...")),
                         );
                         let enter =
@@ -200,7 +201,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                         let add_click = icon_button(
                             ui,
                             Icon::Plus,
-                            22.0,
+                            20.0,
                             p.accent,
                             p.accent_soft,
                             i18n.pick("添加清单", "Add list"),
@@ -217,7 +218,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     });
                 });
 
-            // Footer: Desktop Widget switch + Settings + Sync status
+            // Footer controls
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                 ui.horizontal(|ui| {
                     if surface_button(ui, Some(Icon::Settings), i18n.settings(), true, p).clicked()
@@ -244,8 +245,8 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
     if app.edit_draft.is_some() {
         egui::SidePanel::right("deskdo_task_detail")
             .resizable(true)
-            .default_width(310.0)
-            .min_width(260.0)
+            .default_width(304.0)
+            .min_width(250.0)
             .frame(
                 egui::Frame::NONE
                     .fill(p.sidebar_bg)
@@ -262,10 +263,10 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
         .frame(
             egui::Frame::NONE
                 .fill(p.bg)
-                .inner_margin(Margin::symmetric(26, 18)),
+                .inner_margin(Margin::symmetric(22, 16)),
         )
         .show(ctx, |ui| {
-            // Top Toolbar: Segmented tabs + Rounded search pill + Sync + Quick Add
+            // Top Toolbar
             ui.horizontal(|ui| {
                 segmented_tabs(
                     ui,
@@ -278,9 +279,9 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     p,
                 );
 
-                ui.add_space(10.0);
+                ui.add_space(8.0);
 
-                // Modern rounded search bar with vector magnifying glass
+                // Search bar pill
                 egui::Frame::NONE
                     .fill(p.card_bg)
                     .stroke(Stroke::new(1.0_f32, p.hairline))
@@ -293,7 +294,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                             let search_edit = ui.add(
                                 egui::TextEdit::singleline(&mut app.search_query)
                                     .frame(false)
-                                    .desired_width(185.0)
+                                    .desired_width(170.0)
                                     .hint_text(i18n.search_placeholder()),
                             );
                             if app.focus_search_requested {
@@ -334,41 +335,43 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                         if platform::has_saved_tokens() {
                             app.trigger_sync();
                         } else {
-                            app.show_settings = true;
+                            app.connect_google_one_click();
                         }
                     }
                 });
             });
 
-            ui.add_space(14.0);
+            ui.add_space(12.0);
 
-            // Subtle Demo / Status / Undo Bars
+            // Compact Demo Banner with 1-Click Connect Google
             if app.cache.is_demo_data {
                 egui::Frame::NONE
                     .fill(p.accent_soft)
-                    .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.35)))
-                    .corner_radius(CornerRadius::same(11))
-                    .inner_margin(Margin::symmetric(14, 9))
+                    .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.30)))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(14, 7))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(i18n.demo_banner())
-                                    .size(12.5)
-                                    .color(p.text_secondary),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(i18n.demo_banner())
+                                        .size(12.0)
+                                        .color(p.text_secondary),
+                                )
+                                .wrap(),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if surface_button(
+                                    if accent_button(
                                         ui,
                                         None,
                                         i18n.pick("连接 Google 账号", "Connect Google"),
-                                        true,
                                         p,
                                     )
                                     .clicked()
                                     {
-                                        app.show_settings = true;
+                                        app.connect_google_one_click();
                                     }
                                 },
                             );
@@ -380,11 +383,11 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             if let Some((banner, _)) = &app.status_banner.clone() {
                 egui::Frame::NONE
                     .fill(p.card_bg)
-                    .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.5)))
+                    .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.50)))
                     .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::symmetric(14, 8))
+                    .inner_margin(Margin::symmetric(14, 7))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(banner).size(12.5).color(p.text));
+                        ui.add(egui::Label::new(RichText::new(banner).size(12.0).color(p.text)).wrap());
                     });
                 ui.add_space(8.0);
             }
@@ -395,19 +398,22 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     .fill(p.card_bg)
                     .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.success, 0.55)))
                     .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::symmetric(14, 8))
+                    .inner_margin(Margin::symmetric(14, 7))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                             paint_icon(ui.painter(), ir, Icon::Check, p.success);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}「{}」 ({}s)",
-                                    i18n.pick("已完成", "Completed"),
-                                    undo.task_title,
-                                    secs_left
-                                ))
-                                .size(12.5),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{}「{}」 ({}s)",
+                                        i18n.pick("已完成", "Completed"),
+                                        undo.task_title,
+                                        secs_left
+                                    ))
+                                    .size(12.5),
+                                )
+                                .wrap(),
                             );
                             if ui
                                 .button(
@@ -543,17 +549,17 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
 
     let items: Vec<TaskItem> = filtered_tasks(app, today).into_iter().cloned().collect();
 
-    // Calm Go2Do Editorial Header
+    // Editorial Header
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(&heading).size(24.0).strong().color(p.text));
+            ui.label(RichText::new(&heading).size(23.0).strong().color(p.text));
             let subtitle = if i18n.is_zh() {
                 format!("{}月{}日 · 共 {} 项", today.month(), today.day(), items.len())
             } else {
                 format!("{} · {} tasks", today.format("%b %d"), items.len())
             };
-            ui.label(RichText::new(subtitle).size(12.5).color(p.muted));
+            ui.label(RichText::new(subtitle).size(12.0).color(p.muted));
         });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -562,7 +568,7 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
                     .checkbox(
                         &mut app.config.show_completed_tasks,
                         RichText::new(i18n.pick("显示已完成", "Show completed"))
-                            .size(12.5)
+                            .size(12.0)
                             .color(p.muted),
                     )
                     .changed()
@@ -572,21 +578,100 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
         });
     });
 
-    ui.add_space(12.0);
+    ui.add_space(10.0);
+
+    // Inline Quick-Add Bar inside List View (Go2Do-style frictionless capture)
+    if app.sidebar_filter != SidebarFilter::Archive {
+        egui::Frame::NONE
+            .fill(p.card_bg)
+            .stroke(Stroke::new(1.0_f32, p.hairline))
+            .corner_radius(CornerRadius::same(11))
+            .inner_margin(Margin::symmetric(12, 7))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (pr, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    paint_icon(ui.painter(), pr, Icon::Plus, p.accent);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut app.inline_list_quick_add)
+                            .frame(false)
+                            .desired_width(ui.available_width() - 62.0)
+                            .hint_text(i18n.pick(
+                                "添加任务（支持自然语言，如：明天下午3点开会 #工作 !高）...",
+                                "Add a task (e.g. Review docs tomorrow at 3pm #Work !high)...",
+                            )),
+                    );
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let clicked = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(i18n.pick("添加", "Add"))
+                                    .size(12.0)
+                                    .color(p.accent)
+                                    .strong(),
+                            )
+                            .fill(p.accent_soft)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(7)),
+                        )
+                        .clicked();
+                    if (enter || clicked) && !app.inline_list_quick_add.trim().is_empty() {
+                        let raw = app.inline_list_quick_add.trim().to_string();
+                        app.inline_list_quick_add.clear();
+                        let parsed = parse_quick_add(&raw, today);
+                        let default_date = match &app.sidebar_filter {
+                            SidebarFilter::Today => Some(today),
+                            SidebarFilter::Tomorrow => Some(today + Duration::days(1)),
+                            _ => None,
+                        };
+                        let list_id = if let Some(hint) = &parsed.list_hint {
+                            let low = hint.to_lowercase();
+                            app.cache
+                                .task_lists
+                                .iter()
+                                .find(|l| l.title.to_lowercase().contains(&low))
+                                .map(|l| l.id.clone())
+                                .unwrap_or_else(|| app.cache.ensure_default_list())
+                        } else if let SidebarFilter::List(id) = &app.sidebar_filter {
+                            id.clone()
+                        } else {
+                            app.cache.ensure_default_list()
+                        };
+                        app.cache.add_task(
+                            list_id,
+                            parsed.clean_title,
+                            None,
+                            parsed.due_date.or(default_date),
+                            parsed.time,
+                            parsed.priority.unwrap_or(TaskPriority::Medium),
+                            None,
+                            true,
+                        );
+                        app.save_cache();
+                        app.trigger_sync();
+                    }
+                });
+            });
+        ui.add_space(10.0);
+    }
 
     if items.is_empty() {
-        ui.add_space(56.0);
+        ui.add_space(48.0);
         ui.vertical_centered(|ui| {
             let (ir, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-            paint_icon(ui.painter(), ir, Icon::Check, Palette::with_alpha(p.accent, 0.55));
+            paint_icon(
+                ui.painter(),
+                ir,
+                Icon::Check,
+                Palette::with_alpha(p.accent, 0.55),
+            );
             ui.add_space(8.0);
             ui.label(
                 RichText::new(i18n.pick(
-                    "当前视图一切井井有条，按 Ctrl+N 快速记下一条想法",
-                    "All clear here. Press Ctrl+N to capture a task.",
+                    "当前视图一切井井有条，直接输入或按 Ctrl+N 记下一条任务",
+                    "All clear here. Type above or press Ctrl+N to capture a task.",
                 ))
                 .color(p.muted)
-                .size(13.5),
+                .size(13.0),
             );
         });
         return;
@@ -596,7 +681,7 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
     egui::ScrollArea::vertical()
         .id_salt("main_task_list_scroll")
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 7.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
             for task in items {
                 let list_name = app
                     .cache
@@ -617,10 +702,11 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
                         1.0_f32,
                         if selected { p.accent } else { p.hairline },
                     ))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::symmetric(14, 11))
+                    .corner_radius(CornerRadius::same(11))
+                    .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.0;
                             if is_archive {
                                 if surface_button(ui, None, i18n.pick("恢复", "Restore"), true, p)
@@ -644,18 +730,34 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
                             }
 
                             ui.vertical(|ui| {
+                                ui.set_width(ui.available_width());
                                 ui.spacing_mut().item_spacing.y = 4.0;
-                                let mut title_rt = RichText::new(&task.title).size(14.0);
+                                let mut title_rt = RichText::new(&task.title).size(13.5);
                                 if task.is_completed() {
                                     title_rt = title_rt.strikethrough().color(p.muted);
                                 } else {
                                     title_rt = title_rt.color(p.text);
                                 }
                                 if ui
-                                    .add(egui::Label::new(title_rt).sense(Sense::click()))
+                                    .add(egui::Label::new(title_rt).wrap().sense(Sense::click()))
                                     .clicked()
                                 {
                                     app.edit_draft = Some(TaskEditDraft::from_task(&task));
+                                }
+
+                                if let Some(notes) = &task.notes {
+                                    let excerpt = notes
+                                        .lines()
+                                        .find(|l| !l.trim().is_empty() && !l.trim_start().starts_with("⏰ "))
+                                        .unwrap_or("");
+                                    if !excerpt.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(excerpt).size(11.5).color(p.muted),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
                                 }
 
                                 ui.horizontal_wrapped(|ui| {
@@ -676,13 +778,12 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
                                     if !list_name.is_empty() {
                                         soft_badge(ui, None, &list_name, p.muted);
                                     }
-                                    let prio_col = priority_color(task.priority, p);
                                     if task.priority == TaskPriority::High {
                                         soft_badge(
                                             ui,
                                             None,
                                             i18n.priority_label(task.priority),
-                                            prio_col,
+                                            p.danger,
                                         );
                                     }
                                     if let Some(src) = &task.assignment_source {
@@ -710,17 +811,19 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                 "按高 / 中 / 低优先级分组管理，点击卡片箭头快速调整优先级",
                 "Organize tasks across High / Medium / Low priorities",
             ))
-            .size(12.5)
+            .size(12.0)
             .color(p.muted),
         );
     });
-    ui.add_space(12.0);
+    ui.add_space(10.0);
 
     let all_items: Vec<TaskItem> = filtered_tasks(app, today)
         .into_iter()
         .filter(|t| t.is_active())
         .cloned()
         .collect();
+
+    let col_h = (ui.available_height() - 6.0).max(240.0);
 
     ui.columns(3, |cols| {
         for (idx, priority) in TaskPriority::ALL.iter().copied().enumerate() {
@@ -732,10 +835,10 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
             egui::Frame::NONE
                 .fill(p.sidebar_bg)
                 .stroke(Stroke::new(1.0_f32, p.hairline))
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::same(12))
+                .corner_radius(CornerRadius::same(13))
+                .inner_margin(Margin::same(11))
                 .show(col_ui, |ui| {
-                    // Colored top accent bar
+                    ui.set_min_height(col_h - 22.0);
                     let (bar, _) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 3.0),
                         Sense::hover(),
@@ -754,28 +857,35 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                             soft_badge(ui, None, &col_items.len().to_string(), col_color);
                         });
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
 
                     egui::ScrollArea::vertical()
                         .id_salt(("board_col", idx))
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 8.0;
+                            ui.spacing_mut().item_spacing.y = 7.0;
                             for task in col_items {
                                 egui::Frame::NONE
                                     .fill(p.card_bg)
                                     .stroke(Stroke::new(1.0_f32, p.hairline))
-                                    .corner_radius(CornerRadius::same(11))
-                                    .inner_margin(Margin::same(12))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::same(11))
                                     .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            if circular_checkbox(ui, false, col_color, p.accent, 18.0) {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal_top(|ui| {
+                                            if circular_checkbox(
+                                                ui,
+                                                false,
+                                                col_color,
+                                                p.accent,
+                                                18.0,
+                                            ) {
                                                 app.toggle_task_complete(&task.id, 5);
                                             }
                                             if ui
                                                 .add(
                                                     egui::Label::new(
                                                         RichText::new(&task.title)
-                                                            .size(13.5)
+                                                            .size(13.0)
                                                             .color(p.text),
                                                     )
                                                     .wrap()
@@ -850,6 +960,9 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
     });
 }
 
+/// Redesigned Apple/Notion-Calendar-style seamless Month Grid + Scrollable Wrapped Day Agenda:
+/// zero wasted gaps between cells, exact pixel-width text wrapping/clipping, +N overflow pill,
+/// hover full-detail tooltips, and full word-wrapping in the right-hand agenda panel.
 fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: NaiveDate) {
     let i18n = app.i18n();
     let month = app.main_calendar_month;
@@ -871,7 +984,16 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    if icon_button(ui, Icon::ChevronLeft, 24.0, p.text_secondary, p.card_hover, "").clicked() {
+                    if icon_button(
+                        ui,
+                        Icon::ChevronLeft,
+                        24.0,
+                        p.text_secondary,
+                        p.card_hover,
+                        "",
+                    )
+                    .clicked()
+                    {
                         app.main_calendar_month = shift_month(month, -1);
                         app.trigger_sync();
                     }
@@ -887,7 +1009,16 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                             NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
                         app.main_selected_date = today;
                     }
-                    if icon_button(ui, Icon::ChevronRight, 24.0, p.text_secondary, p.card_hover, "").clicked() {
+                    if icon_button(
+                        ui,
+                        Icon::ChevronRight,
+                        24.0,
+                        p.text_secondary,
+                        p.card_hover,
+                        "",
+                    )
+                    .clicked()
+                    {
                         app.main_calendar_month = shift_month(month, 1);
                         app.trigger_sync();
                     }
@@ -895,36 +1026,72 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
             });
     });
 
-    ui.add_space(12.0);
+    ui.add_space(10.0);
 
     let avail = ui.available_size();
-    let agenda_w = 296.0_f32.min(avail.x * 0.34);
-    let grid_w = (avail.x - agenda_w - 16.0).max(320.0);
+    let agenda_w = (avail.x * 0.31).clamp(260.0, 320.0);
+    let gap = 12.0;
+    let grid_w = (avail.x - agenda_w - gap).max(360.0);
+    let grid_h = (avail.y - 4.0).max(340.0);
 
     ui.horizontal_top(|ui| {
-        // Left Month Grid
-        ui.allocate_ui_with_layout(
-            Vec2::new(grid_w, avail.y),
-            egui::Layout::top_down(egui::Align::LEFT),
-            |ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+
+        // ── Left: Seamless Tight 7×6 Month Grid inside One Sleek Rounded Card ──
+        egui::Frame::NONE
+            .fill(p.card_bg)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .corner_radius(CornerRadius::same(13))
+            .inner_margin(Margin::same(0))
+            .show(ui, |ui| {
+                ui.set_min_size(Vec2::new(grid_w, grid_h));
+                ui.set_max_size(Vec2::new(grid_w, grid_h));
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+
                 let weekdays = i18n.weekdays_short(app.config.week_starts_monday);
-                let cell_w = (grid_w - 18.0) / 7.0;
-                ui.horizontal(|ui| {
-                    for wd in weekdays {
-                        ui.allocate_ui(Vec2::new(cell_w, 22.0), |ui| {
-                            ui.centered_and_justified(|ui| {
-                                ui.label(RichText::new(wd).size(11.5).strong().color(p.muted));
-                            });
-                        });
-                    }
-                });
+                let header_h = 28.0;
+                let cell_w = grid_w / 7.0;
+                let cell_h = ((grid_h - header_h) / 6.0).max(52.0);
 
+                // Weekday header row
+                let (hdr_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(grid_w, header_h), Sense::hover());
+                ui.painter().rect_filled(
+                    hdr_rect,
+                    CornerRadius {
+                        nw: 13,
+                        ne: 13,
+                        sw: 0,
+                        se: 0,
+                    },
+                    p.sidebar_bg,
+                );
+                for (i, wd) in weekdays.iter().enumerate() {
+                    let is_weekend = if app.config.week_starts_monday {
+                        i >= 5
+                    } else {
+                        i == 0 || i == 6
+                    };
+                    let cx = hdr_rect.left() + (i as f32 + 0.5) * cell_w;
+                    ui.painter().text(
+                        Pos2::new(cx, hdr_rect.center().y),
+                        egui::Align2::CENTER_CENTER,
+                        *wd,
+                        egui::FontId::proportional(11.5),
+                        if is_weekend { p.accent } else { p.muted },
+                    );
+                }
+                ui.painter().line_segment(
+                    [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
+                    Stroke::new(1.0_f32, p.hairline),
+                );
+
+                // 6×7 seamless day cells (ZERO outer margin gaps, 1px hairline grid dividers)
                 let days = month_grid_days(month, app.config.week_starts_monday);
-                let cell_h = ((avail.y - 44.0) / 6.0).clamp(64.0, 120.0);
-
-                for week in days.chunks(7) {
+                for (row_idx, week) in days.chunks(7).enumerate() {
                     ui.horizontal(|ui| {
-                        for &day in week {
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        for (col_idx, &day) in week.iter().enumerate() {
                             let in_month = day.month() == month.month();
                             let is_today = day == today;
                             let is_selected = day == app.main_selected_date;
@@ -942,24 +1109,36 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                             } else if in_month {
                                 p.card_bg
                             } else {
-                                p.sidebar_bg
+                                Palette::with_alpha(p.sidebar_bg, 0.72)
                             };
-                            let stroke = if is_selected {
-                                Stroke::new(1.4_f32, p.accent)
-                            } else {
-                                Stroke::new(1.0_f32, p.hairline)
-                            };
-                            ui.painter().rect(
-                                rect.shrink(2.0),
-                                CornerRadius::same(10),
-                                fill,
-                                stroke,
-                                StrokeKind::Inside,
-                            );
+                            ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
 
-                            let num_center = rect.left_top() + Vec2::new(17.0, 16.0);
+                            // Hairline internal dividers
+                            if col_idx > 0 {
+                                ui.painter().line_segment(
+                                    [rect.left_top(), rect.left_bottom()],
+                                    Stroke::new(1.0_f32, p.hairline),
+                                );
+                            }
+                            if row_idx > 0 {
+                                ui.painter().line_segment(
+                                    [rect.left_top(), rect.right_top()],
+                                    Stroke::new(1.0_f32, p.hairline),
+                                );
+                            }
+                            if is_selected {
+                                ui.painter().rect_stroke(
+                                    rect.shrink(0.5),
+                                    CornerRadius::same(4),
+                                    Stroke::new(1.5_f32, p.accent),
+                                    StrokeKind::Inside,
+                                );
+                            }
+
+                            // Top row inside cell: day number (left) + task count badge (right)
+                            let num_center = Pos2::new(rect.left() + 15.0, rect.top() + 13.0);
                             if is_today {
-                                ui.painter().circle_filled(num_center, 10.0, p.accent);
+                                ui.painter().circle_filled(num_center, 9.5, p.accent);
                             }
                             ui.painter().text(
                                 num_center,
@@ -971,49 +1150,9 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                 } else if in_month {
                                     p.text
                                 } else {
-                                    p.muted
+                                    Palette::with_alpha(p.muted, 0.50)
                                 },
                             );
-
-                            let mut y = rect.top() + 30.0;
-                            let max_y = rect.bottom() - 16.0;
-                            for ev in app
-                                .cache
-                                .events
-                                .iter()
-                                .filter(|e| {
-                                    e.occurs_on(day)
-                                        && !app.config.hidden_calendar_ids.contains(&e.calendar_id)
-                                })
-                                .take(2)
-                            {
-                                if y > max_y {
-                                    break;
-                                }
-                                let col = parse_hex_color(&ev.color_hex);
-                                let bar = Rect::from_min_size(
-                                    Pos2::new(rect.left() + 6.0, y),
-                                    Vec2::new(rect.width() - 12.0, 15.0),
-                                );
-                                ui.painter().rect_filled(
-                                    bar,
-                                    CornerRadius::same(4),
-                                    Palette::with_alpha(col, 0.20),
-                                );
-                                ui.painter().rect_filled(
-                                    Rect::from_min_size(bar.left_top(), Vec2::new(2.5, bar.height())),
-                                    CornerRadius::same(2),
-                                    col,
-                                );
-                                ui.painter().text(
-                                    bar.left_center() + Vec2::new(6.0, 0.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    truncate_chars(&ev.summary, 10),
-                                    egui::FontId::proportional(10.0),
-                                    p.text,
-                                );
-                                y += 17.0;
-                            }
 
                             let day_tasks = app
                                 .cache
@@ -1021,41 +1160,151 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                 .iter()
                                 .filter(|t| t.is_active() && t.due_date == Some(day))
                                 .count();
-                            if day_tasks > 0 && y <= max_y {
+                            if day_tasks > 0 {
+                                let badge = Rect::from_min_size(
+                                    Pos2::new(rect.right() - 24.0, rect.top() + 5.0),
+                                    Vec2::new(19.0, 14.0),
+                                );
+                                ui.painter().rect_filled(
+                                    badge,
+                                    CornerRadius::same(7),
+                                    p.accent_soft,
+                                );
                                 ui.painter().text(
-                                    Pos2::new(rect.left() + 8.0, y + 6.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    format!("• {} {}", day_tasks, i18n.pick("待办", "tasks")),
-                                    egui::FontId::proportional(10.0),
+                                    badge.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    day_tasks.to_string(),
+                                    egui::FontId::proportional(9.5),
                                     p.accent,
                                 );
+                            }
+
+                            // Adaptive event pills inside cell (tightly packed, clipped cleanly to cell width)
+                            let day_events: Vec<_> = app
+                                .cache
+                                .events
+                                .iter()
+                                .filter(|e| {
+                                    e.occurs_on(day)
+                                        && !app.config.hidden_calendar_ids.contains(&e.calendar_id)
+                                })
+                                .collect();
+
+                            let chip_h = 15.0_f32;
+                            let chip_gap = 2.0_f32;
+                            let content_top = rect.top() + 26.0;
+                            let avail_chips_h = (rect.bottom() - 4.0 - content_top).max(0.0);
+                            let max_slots =
+                                ((avail_chips_h + chip_gap) / (chip_h + chip_gap)).floor() as usize;
+
+                            let show_overflow = day_events.len() > max_slots && max_slots > 0;
+                            let visible_count = if show_overflow {
+                                max_slots.saturating_sub(1)
+                            } else {
+                                day_events.len().min(max_slots)
+                            };
+
+                            let mut y = content_top;
+                            for ev in day_events.iter().take(visible_count) {
+                                let col = parse_hex_color(&ev.color_hex);
+                                let bar = Rect::from_min_size(
+                                    Pos2::new(rect.left() + 4.0, y),
+                                    Vec2::new((rect.width() - 8.0).max(16.0), chip_h),
+                                );
+                                ui.painter().rect_filled(
+                                    bar,
+                                    CornerRadius::same(4),
+                                    Palette::with_alpha(col, 0.20),
+                                );
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(bar.left_top(), Vec2::new(2.5, chip_h)),
+                                    CornerRadius::same(2),
+                                    col,
+                                );
+                                let text_clip = Rect::from_min_max(
+                                    Pos2::new(bar.left() + 5.0, bar.top()),
+                                    Pos2::new(bar.right() - 3.0, bar.bottom()),
+                                );
+                                let clipped_painter = ui.painter().with_clip_rect(text_clip);
+                                clipped_painter.text(
+                                    Pos2::new(text_clip.left(), bar.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    &ev.summary,
+                                    egui::FontId::proportional(10.0),
+                                    p.text,
+                                );
+                                y += chip_h + chip_gap;
+                            }
+
+                            if show_overflow {
+                                let more = day_events.len() - visible_count;
+                                ui.painter().text(
+                                    Pos2::new(rect.left() + 6.0, y + 6.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    format!("+{more} {}", i18n.pick("更多", "more")),
+                                    egui::FontId::proportional(9.5),
+                                    p.muted,
+                                );
+                            }
+
+                            // Hover tooltip showing full wrapped schedule for that day
+                            if !day_events.is_empty() || day_tasks > 0 {
+                                let mut tip = String::new();
+                                for ev in &day_events {
+                                    if !tip.is_empty() {
+                                        tip.push('\n');
+                                    }
+                                    tip.push_str(&format!("• {} ({})", ev.summary, ev.time_label()));
+                                }
+                                if day_tasks > 0 {
+                                    if !tip.is_empty() {
+                                        tip.push('\n');
+                                    }
+                                    tip.push_str(&format!(
+                                        "{}: {}",
+                                        i18n.pick("到期任务", "Tasks due"),
+                                        day_tasks
+                                    ));
+                                }
+                                resp.on_hover_text(tip);
                             }
                         }
                     });
                 }
-            },
-        );
+            });
 
-        ui.add_space(12.0);
-
-        // Right Selected Day Agenda Panel
+        // ── Right: Scrollable Day Agenda Panel with Proper Text Wrapping ──
         egui::Frame::NONE
             .fill(p.sidebar_bg)
-            .stroke(Stroke::new(1.0_f32, p.hairline))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(16))
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .corner_radius(CornerRadius::same(13))
+            .inner_margin(Margin::same(14))
             .show(ui, |ui| {
-                ui.set_width(agenda_w - 32.0);
-                ui.set_min_height((avail.y - 32.0).max(200.0));
+                let inner_w = (agenda_w - 28.0).max(200.0);
+                ui.set_min_size(Vec2::new(inner_w, grid_h - 28.0));
+                ui.set_max_size(Vec2::new(inner_w, grid_h - 28.0));
 
                 let sel = app.main_selected_date;
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(sel.format("%Y-%m-%d").to_string())
-                            .size(16.0)
-                            .strong()
-                            .color(p.text),
-                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new(sel.format("%Y-%m-%d").to_string())
+                                .size(15.5)
+                                .strong()
+                                .color(p.text),
+                        );
+                        let sub = if sel == today {
+                            i18n.today()
+                        } else if sel == today + Duration::days(1) {
+                            i18n.tomorrow()
+                        } else {
+                            ""
+                        };
+                        if !sub.is_empty() {
+                            ui.label(RichText::new(sub).size(11.0).color(p.accent));
+                        }
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if surface_button(ui, Some(Icon::Plus), i18n.pick("日程", "Event"), true, p)
                             .clicked()
@@ -1065,109 +1314,179 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                         }
                     });
                 });
+
                 ui.add_space(10.0);
 
-                ui.label(
-                    RichText::new(i18n.pick("Google 日历日程", "Calendar Events"))
-                        .size(11.5)
-                        .strong()
-                        .color(p.muted),
-                );
-                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("calendar_agenda_scroll")
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w);
 
-                let day_events: Vec<_> = app
-                    .cache
-                    .events
-                    .iter()
-                    .filter(|e| {
-                        e.occurs_on(sel) && !app.config.hidden_calendar_ids.contains(&e.calendar_id)
-                    })
-                    .cloned()
-                    .collect();
+                        ui.label(
+                            RichText::new(i18n.pick("Google 日历日程", "Calendar Events"))
+                                .size(11.5)
+                                .strong()
+                                .color(p.muted),
+                        );
+                        ui.add_space(6.0);
 
-                if day_events.is_empty() {
-                    ui.label(
-                        RichText::new(i18n.pick("当天暂无日程", "No events scheduled"))
-                            .size(12.0)
-                            .color(p.muted),
-                    );
-                } else {
-                    for ev in day_events {
-                        let col = parse_hex_color(&ev.color_hex);
-                        egui::Frame::NONE
-                            .fill(p.card_bg)
-                            .stroke(Stroke::new(1.0_f32, p.hairline))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let (bar, _) = ui.allocate_exact_size(
-                                        Vec2::new(3.5, 32.0),
-                                        Sense::hover(),
-                                    );
-                                    ui.painter().rect_filled(bar, CornerRadius::same(2), col);
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        ui.label(
-                                            RichText::new(&ev.summary)
-                                                .strong()
-                                                .size(13.0)
-                                                .color(p.text),
-                                        );
-                                        let mut meta = ev.time_label();
-                                        if let Some(loc) = &ev.location {
-                                            if !loc.is_empty() {
-                                                meta.push_str(&format!(" · {loc}"));
-                                            }
-                                        }
-                                        ui.label(RichText::new(meta).size(11.0).color(p.muted));
+                        let day_events: Vec<_> = app
+                            .cache
+                            .events
+                            .iter()
+                            .filter(|e| {
+                                e.occurs_on(sel)
+                                    && !app.config.hidden_calendar_ids.contains(&e.calendar_id)
+                            })
+                            .cloned()
+                            .collect();
+
+                        if day_events.is_empty() {
+                            ui.label(
+                                RichText::new(i18n.pick("当天暂无日程", "No events scheduled"))
+                                    .size(12.0)
+                                    .color(p.muted),
+                            );
+                        } else {
+                            for ev in day_events {
+                                let col = parse_hex_color(&ev.color_hex);
+                                egui::Frame::NONE
+                                    .fill(p.card_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.hairline))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal_top(|ui| {
+                                            let (bar, _) = ui.allocate_exact_size(
+                                                Vec2::new(3.5, 28.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                bar,
+                                                CornerRadius::same(2),
+                                                col,
+                                            );
+                                            ui.vertical(|ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.spacing_mut().item_spacing.y = 3.0;
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&ev.summary)
+                                                            .strong()
+                                                            .size(12.5)
+                                                            .color(p.text),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                let mut meta = ev.time_label();
+                                                if let Some(loc) = &ev.location {
+                                                    if !loc.is_empty() {
+                                                        meta.push_str(&format!(" · {loc}"));
+                                                    }
+                                                }
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(meta)
+                                                            .size(11.0)
+                                                            .color(p.muted),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                                if let Some(desc) = &ev.description {
+                                                    if !desc.trim().is_empty() {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(desc.trim())
+                                                                    .size(11.0)
+                                                                    .color(p.text_secondary),
+                                                            )
+                                                            .wrap(),
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                        });
                                     });
-                                });
-                            });
-                        ui.add_space(5.0);
-                    }
-                }
+                                ui.add_space(5.0);
+                            }
+                        }
 
-                ui.add_space(12.0);
-                paint_hairline(ui, p.hairline);
-                ui.add_space(10.0);
+                        ui.add_space(10.0);
+                        paint_hairline(ui, p.hairline);
+                        ui.add_space(10.0);
 
-                ui.label(
-                    RichText::new(i18n.pick("当日 Google Tasks 待办", "Tasks Due"))
-                        .size(11.5)
-                        .strong()
-                        .color(p.muted),
-                );
-                ui.add_space(6.0);
-
-                let day_tasks: Vec<_> = app
-                    .cache
-                    .tasks
-                    .iter()
-                    .filter(|t| t.is_due_on(sel))
-                    .cloned()
-                    .collect();
-                if day_tasks.is_empty() {
-                    ui.label(
-                        RichText::new(i18n.pick("当天无到期任务", "No tasks due"))
-                            .size(12.0)
-                            .color(p.muted),
-                    );
-                } else {
-                    for t in day_tasks {
                         ui.horizontal(|ui| {
-                            let ring = priority_color(t.priority, p);
-                            if circular_checkbox(ui, t.is_completed(), ring, p.accent, 18.0) {
-                                app.toggle_task_complete(&t.id, 5);
-                            }
-                            let mut rt = RichText::new(&t.title).size(13.0);
-                            if t.is_completed() {
-                                rt = rt.strikethrough().color(p.muted);
-                            }
-                            ui.label(rt);
+                            ui.label(
+                                RichText::new(i18n.pick("当日 Google Tasks 待办", "Tasks Due"))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(p.muted),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if icon_button(
+                                        ui,
+                                        Icon::Plus,
+                                        20.0,
+                                        p.accent,
+                                        p.accent_soft,
+                                        i18n.pick("为当天添加待办", "Add task for this day"),
+                                    )
+                                    .clicked()
+                                    {
+                                        app.quick_add.manual_date = Some(sel);
+                                        app.open_quick_add(false);
+                                    }
+                                },
+                            );
                         });
-                    }
-                }
+                        ui.add_space(6.0);
+
+                        let day_tasks: Vec<_> = app
+                            .cache
+                            .tasks
+                            .iter()
+                            .filter(|t| t.is_due_on(sel))
+                            .cloned()
+                            .collect();
+                        if day_tasks.is_empty() {
+                            ui.label(
+                                RichText::new(i18n.pick("当天无到期任务", "No tasks due"))
+                                    .size(12.0)
+                                    .color(p.muted),
+                            );
+                        } else {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            for t in day_tasks {
+                                ui.horizontal_top(|ui| {
+                                    let ring = priority_color(t.priority, p);
+                                    if circular_checkbox(
+                                        ui,
+                                        t.is_completed(),
+                                        ring,
+                                        p.accent,
+                                        18.0,
+                                    ) {
+                                        app.toggle_task_complete(&t.id, 5);
+                                    }
+                                    let mut rt = RichText::new(&t.title).size(12.5);
+                                    if t.is_completed() {
+                                        rt = rt.strikethrough().color(p.muted);
+                                    } else {
+                                        rt = rt.color(p.text);
+                                    }
+                                    if ui
+                                        .add(egui::Label::new(rt).wrap().sense(Sense::click()))
+                                        .clicked()
+                                    {
+                                        app.edit_draft = Some(TaskEditDraft::from_task(&t));
+                                    }
+                                });
+                            }
+                        }
+                    });
             });
     });
 }
@@ -1356,16 +1675,4 @@ pub fn month_grid_days(first_of_month: NaiveDate, monday_first: bool) -> Vec<Nai
     };
     let start = first - Duration::days(lead);
     (0..42).map(|i| start + Duration::days(i)).collect()
-}
-
-pub fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i >= max_chars {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
-    }
-    out
 }

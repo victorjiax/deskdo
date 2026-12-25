@@ -14,9 +14,103 @@ const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const REVOKE_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
 
+pub const GOOGLE_CLOUD_CREDENTIALS_URL: &str = "https://console.cloud.google.com/apis/credentials";
+pub const GOOGLE_CALENDAR_API_URL: &str =
+    "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com";
+pub const GOOGLE_TASKS_API_URL: &str =
+    "https://console.cloud.google.com/apis/library/tasks.googleapis.com";
+
+/// Optional build-time default Desktop OAuth Client ID/Secret (set via CI secrets
+/// `DESKDO_DEFAULT_GOOGLE_CLIENT_ID` / `DESKDO_DEFAULT_GOOGLE_CLIENT_SECRET` so official
+/// releases work with 0-config 1-click browser sign-in, just like Go2Do & DeskCal).
+pub fn builtin_google_client_id() -> Option<&'static str> {
+    option_env!("DESKDO_DEFAULT_GOOGLE_CLIENT_ID")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+pub fn builtin_google_client_secret() -> Option<&'static str> {
+    option_env!("DESKDO_DEFAULT_GOOGLE_CLIENT_SECRET")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleDesktopCredWrapper {
+    installed: Option<GoogleDesktopCredInner>,
+    web: Option<GoogleDesktopCredInner>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleDesktopCredInner {
+    client_id: String,
+    client_secret: Option<String>,
+}
+
+/// Parses a Google Cloud Console downloaded `client_secret_*.json` payload
+/// into `(client_id, client_secret)`.
+pub fn parse_google_credentials_json(raw: &str) -> Option<(String, String)> {
+    let parsed: GoogleDesktopCredWrapper = serde_json::from_str(raw.trim()).ok()?;
+    let inner = parsed.installed.or(parsed.web)?;
+    let id = inner.client_id.trim().to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let secret = inner.client_secret.unwrap_or_default().trim().to_string();
+    Some((id, secret))
+}
+
+/// Automatically scans the user's Downloads folder and DeskDo data directory for the newest
+/// Google Cloud `client_secret*.json` file so users don't have to copy-paste Client IDs manually.
+pub fn auto_detect_credentials_in_downloads(extra_dir: Option<&std::path::Path>) -> Option<(String, String, std::path::PathBuf)> {
+    let mut dirs = Vec::new();
+    if let Some(d) = extra_dir {
+        dirs.push(d.to_path_buf());
+    }
+    if let Some(user_dirs) = directories::UserDirs::new() {
+        if let Some(dl) = user_dirs.download_dir() {
+            dirs.push(dl.to_path_buf());
+        }
+    }
+
+    let mut candidates: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = name.to_lowercase();
+            if lower.ends_with(".json")
+                && (lower.starts_with("client_secret") || lower.contains("google") || lower.contains("deskdo"))
+            {
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                candidates.push((modified, path));
+            }
+        }
+    }
+
+    // Prefer newest downloaded credential file
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in candidates {
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            if let Some((id, secret)) = parse_google_credentials_json(&content) {
+                return Some((id, secret, path));
+            }
+        }
+    }
+    None
+}
+
 #[derive(Debug, Error)]
 pub enum AuthError {
-    #[error("Missing Google OAuth Client ID. Configure it in Settings → Account & Sync.")]
+    #[error("Missing Google OAuth Client ID. Configure or import client_secret.json in Settings.")]
     MissingClientId,
     #[error("Network error: {0}")]
     Http(#[from] reqwest::Error),
@@ -339,5 +433,13 @@ mod tests {
         assert!(challenge.len() >= 43);
         assert!(!verifier.contains('='));
         assert!(!challenge.contains('='));
+    }
+
+    #[test]
+    fn parses_google_desktop_client_secret_json() {
+        let json = r#"{"installed":{"client_id":"123-abc.apps.googleusercontent.com","client_secret":"GOCSPX-xyz"}}"#;
+        let (id, secret) = parse_google_credentials_json(json).unwrap();
+        assert_eq!(id, "123-abc.apps.googleusercontent.com");
+        assert_eq!(secret, "GOCSPX-xyz");
     }
 }

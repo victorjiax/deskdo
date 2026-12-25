@@ -1,3 +1,4 @@
+use crate::config::ThemePreset;
 use crate::model::TaskPriority;
 use crate::nlp::parse_quick_add;
 use crate::platform::WIDGET_WINDOW_TITLE;
@@ -13,9 +14,8 @@ use eframe::egui::{
     ViewportBuilder, ViewportCommand, ViewportId,
 };
 
-/// Redesigned DeskCal-inspired frosted desktop widget viewport:
-/// clean glass rim, crisp vector controls, multi-calendar colored event dots,
-/// chronological day schedule, and circular inline task checkboxes with 3s undo.
+/// DeskCal-inspired frosted desktop widget viewport with tight calendar grid,
+/// proper text wrapping on schedules & tasks, 3-second inline undo, and right-click menu.
 pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
     let widget_id = ViewportId::from_hash_of("deskdo_desktop_widget");
     let builder = ViewportBuilder::default()
@@ -36,7 +36,6 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         let opacity = app.config.widget.opacity.clamp(0.45, 1.0);
         let scale = app.config.widget.font_scale.clamp(0.85, 1.35);
 
-        // Persist user position/size changes
         if let Some(outer) = wctx.input(|i| i.viewport().outer_rect) {
             let new_pos = [outer.min.x, outer.min.y];
             if (new_pos[0] - app.config.widget.pos[0]).abs() > 2.0
@@ -63,13 +62,13 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT).inner_margin(Margin::same(4)))
             .show(wctx, |ui| {
-                egui::Frame::NONE
+                let outer_resp = egui::Frame::NONE
                     .fill(panel_fill)
                     .stroke(Stroke::new(1.0_f32, p.glass_rim))
                     .corner_radius(CornerRadius::same(18))
-                    .inner_margin(Margin::same(16))
+                    .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
-                        // ── Minimal Top Bar (hideable like DeskCal) ──
+                        // ── Top Bar ──
                         if !app.config.widget.hide_top_bar {
                             let header_resp = ui
                                 .horizontal(|ui| {
@@ -81,7 +80,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     };
                                     ui.label(
                                         RichText::new(title)
-                                            .size(16.5 * scale)
+                                            .size(16.0 * scale)
                                             .strong()
                                             .color(p.text),
                                     );
@@ -89,7 +88,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     if icon_button(
                                         ui,
                                         Icon::ChevronLeft,
-                                        22.0,
+                                        21.0,
                                         p.muted,
                                         hover_fill,
                                         "",
@@ -102,7 +101,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         .add(
                                             egui::Button::new(
                                                 RichText::new(i18n.pick("今", "T"))
-                                                    .size(11.5 * scale)
+                                                    .size(11.0 * scale)
                                                     .color(p.accent),
                                             )
                                             .fill(p.accent_soft)
@@ -122,7 +121,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     if icon_button(
                                         ui,
                                         Icon::ChevronRight,
-                                        22.0,
+                                        21.0,
                                         p.muted,
                                         hover_fill,
                                         "",
@@ -139,7 +138,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             if icon_button(
                                                 ui,
                                                 Icon::Settings,
-                                                24.0,
+                                                23.0,
                                                 p.muted,
                                                 hover_fill,
                                                 i18n.settings(),
@@ -156,7 +155,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             if icon_button(
                                                 ui,
                                                 Icon::Sync,
-                                                24.0,
+                                                23.0,
                                                 p.muted,
                                                 hover_fill,
                                                 i18n.sync_now(),
@@ -178,7 +177,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             if icon_button(
                                                 ui,
                                                 lock_ic,
-                                                24.0,
+                                                23.0,
                                                 lock_col,
                                                 hover_fill,
                                                 i18n.pick(
@@ -208,135 +207,145 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     wctx.send_viewport_cmd(ViewportCommand::StartDrag);
                                 }
                             }
-                            ui.add_space(8.0);
+                            ui.add_space(6.0);
                         }
 
-                        // ── Month Calendar Grid with Multi-Calendar Colored Dots ──
+                        // ── Tight 7-Column Calendar Grid ──
                         let weekdays = i18n.weekdays_short(app.config.week_starts_monday);
                         let avail_w = ui.available_width();
-                        let cell_w = (avail_w - 6.0) / 7.0;
-                        let cell_h = 33.0 * scale;
+                        let cell_w = avail_w / 7.0;
+                        let cell_h = 30.0 * scale;
 
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 1.0;
-                            for (i, wd) in weekdays.iter().enumerate() {
-                                let is_weekend = if app.config.week_starts_monday {
-                                    i >= 5
-                                } else {
-                                    i == 0 || i == 6
-                                };
-                                ui.allocate_ui(Vec2::new(cell_w, 18.0), |ui| {
-                                    ui.centered_and_justified(|ui| {
-                                        ui.label(
-                                            RichText::new(*wd)
-                                                .size(10.5 * scale)
-                                                .strong()
-                                                .color(if is_weekend { p.accent } else { p.muted }),
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                for (i, wd) in weekdays.iter().enumerate() {
+                                    let is_weekend = if app.config.week_starts_monday {
+                                        i >= 5
+                                    } else {
+                                        i == 0 || i == 6
+                                    };
+                                    let (r, _) = ui.allocate_exact_size(
+                                        Vec2::new(cell_w, 18.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().text(
+                                        r.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        *wd,
+                                        egui::FontId::proportional(10.5 * scale),
+                                        if is_weekend { p.accent } else { p.muted },
+                                    );
+                                }
+                            });
+
+                            let days = month_grid_days(
+                                app.widget_calendar_month,
+                                app.config.week_starts_monday,
+                            );
+                            for week in days.chunks(7) {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                    for &day in week {
+                                        let in_month =
+                                            day.month() == app.widget_calendar_month.month();
+                                        let is_today = day == today;
+                                        let is_selected = day == app.widget_selected_date;
+
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(cell_w, cell_h),
+                                            Sense::click(),
                                         );
-                                    });
+                                        if resp.clicked() {
+                                            app.widget_selected_date = day;
+                                        }
+
+                                        if is_selected {
+                                            ui.painter().rect(
+                                                rect.shrink(1.5),
+                                                CornerRadius::same(8),
+                                                p.accent_soft,
+                                                Stroke::new(
+                                                    1.0_f32,
+                                                    Palette::with_alpha(p.accent, 0.72),
+                                                ),
+                                                StrokeKind::Inside,
+                                            );
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                rect.shrink(1.5),
+                                                CornerRadius::same(8),
+                                                hover_fill,
+                                            );
+                                        }
+
+                                        let num_center =
+                                            Pos2::new(rect.center().x, rect.top() + 10.5 * scale);
+                                        if is_today {
+                                            ui.painter().circle_filled(
+                                                num_center,
+                                                9.0 * scale,
+                                                p.accent,
+                                            );
+                                        }
+                                        ui.painter().text(
+                                            num_center,
+                                            egui::Align2::CENTER_CENTER,
+                                            day.day().to_string(),
+                                            egui::FontId::proportional(11.5 * scale),
+                                            if is_today {
+                                                Color32::WHITE
+                                            } else if in_month {
+                                                p.text
+                                            } else {
+                                                Palette::with_alpha(p.muted, 0.40)
+                                            },
+                                        );
+
+                                        let mut dot_colors: Vec<Color32> = app
+                                            .cache
+                                            .events
+                                            .iter()
+                                            .filter(|e| {
+                                                e.occurs_on(day)
+                                                    && !app
+                                                        .config
+                                                        .hidden_calendar_ids
+                                                        .contains(&e.calendar_id)
+                                            })
+                                            .map(|e| parse_hex_color(&e.color_hex))
+                                            .take(4)
+                                            .collect();
+
+                                        let has_tasks = app
+                                            .cache
+                                            .tasks
+                                            .iter()
+                                            .any(|t| t.is_active() && t.due_date == Some(day));
+                                        if has_tasks && dot_colors.len() < 4 {
+                                            dot_colors.push(p.accent);
+                                        }
+
+                                        if !dot_colors.is_empty() {
+                                            let spacing = 5.0;
+                                            let total_w = (dot_colors.len() as f32 - 1.0) * spacing;
+                                            let start_x = rect.center().x - total_w * 0.5;
+                                            let dot_y = rect.bottom() - 4.5;
+                                            for (di, col) in dot_colors.into_iter().enumerate() {
+                                                ui.painter().circle_filled(
+                                                    Pos2::new(start_x + di as f32 * spacing, dot_y),
+                                                    2.0,
+                                                    col,
+                                                );
+                                            }
+                                        }
+                                    }
                                 });
                             }
                         });
 
-                        let days = month_grid_days(
-                            app.widget_calendar_month,
-                            app.config.week_starts_monday,
-                        );
-                        for week in days.chunks(7) {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(1.0, 2.0);
-                                for &day in week {
-                                    let in_month =
-                                        day.month() == app.widget_calendar_month.month();
-                                    let is_today = day == today;
-                                    let is_selected = day == app.widget_selected_date;
-
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(cell_w, cell_h),
-                                        Sense::click(),
-                                    );
-                                    if resp.clicked() {
-                                        app.widget_selected_date = day;
-                                    }
-
-                                    if is_selected {
-                                        ui.painter().rect(
-                                            rect.shrink(1.0),
-                                            CornerRadius::same(9),
-                                            p.accent_soft,
-                                            Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.7)),
-                                            StrokeKind::Inside,
-                                        );
-                                    } else if resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            rect.shrink(1.0),
-                                            CornerRadius::same(9),
-                                            hover_fill,
-                                        );
-                                    }
-
-                                    let num_center =
-                                        Pos2::new(rect.center().x, rect.top() + 11.5 * scale);
-                                    if is_today {
-                                        ui.painter()
-                                            .circle_filled(num_center, 9.5 * scale, p.accent);
-                                    }
-                                    ui.painter().text(
-                                        num_center,
-                                        egui::Align2::CENTER_CENTER,
-                                        day.day().to_string(),
-                                        egui::FontId::proportional(11.5 * scale),
-                                        if is_today {
-                                            Color32::WHITE
-                                        } else if in_month {
-                                            p.text
-                                        } else {
-                                            Palette::with_alpha(p.muted, 0.42)
-                                        },
-                                    );
-
-                                    let mut dot_colors: Vec<Color32> = app
-                                        .cache
-                                        .events
-                                        .iter()
-                                        .filter(|e| {
-                                            e.occurs_on(day)
-                                                && !app
-                                                    .config
-                                                    .hidden_calendar_ids
-                                                    .contains(&e.calendar_id)
-                                        })
-                                        .map(|e| parse_hex_color(&e.color_hex))
-                                        .take(4)
-                                        .collect();
-
-                                    let has_tasks = app
-                                        .cache
-                                        .tasks
-                                        .iter()
-                                        .any(|t| t.is_active() && t.due_date == Some(day));
-                                    if has_tasks && dot_colors.len() < 4 {
-                                        dot_colors.push(p.accent);
-                                    }
-
-                                    if !dot_colors.is_empty() {
-                                        let spacing = 5.5;
-                                        let total_w = (dot_colors.len() as f32 - 1.0) * spacing;
-                                        let start_x = rect.center().x - total_w * 0.5;
-                                        let dot_y = rect.bottom() - 5.0;
-                                        for (di, col) in dot_colors.into_iter().enumerate() {
-                                            ui.painter().circle_filled(
-                                                Pos2::new(start_x + di as f32 * spacing, dot_y),
-                                                2.1,
-                                                col,
-                                            );
-                                        }
-                                    }
-                                }
-                            });
-                        }
-
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         let (line, _) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), 1.0),
                             Sense::hover(),
@@ -345,10 +354,11 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             .rect_filled(line, CornerRadius::ZERO, p.hairline);
                         ui.add_space(8.0);
 
-                        // ── Selected Day Schedule + Inline Tasks ──
+                        // ── Selected Day Schedule + Wrapped Inline Tasks ──
                         egui::ScrollArea::vertical()
                             .id_salt("deskdo_widget_scroll")
                             .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 let sel = app.widget_selected_date;
                                 ui.label(
                                     RichText::new(format!(
@@ -360,7 +370,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     .strong()
                                     .color(p.muted),
                                 );
-                                ui.add_space(5.0);
+                                ui.add_space(4.0);
 
                                 let day_events: Vec<_> = app
                                     .cache
@@ -388,12 +398,13 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         egui::Frame::NONE
                                             .fill(card_fill)
                                             .stroke(Stroke::new(1.0_f32, p.hairline))
-                                            .corner_radius(CornerRadius::same(10))
+                                            .corner_radius(CornerRadius::same(9))
                                             .inner_margin(Margin::symmetric(9, 6))
                                             .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal_top(|ui| {
                                                     let (bar, _) = ui.allocate_exact_size(
-                                                        Vec2::new(3.0, 24.0),
+                                                        Vec2::new(3.0, 22.0),
                                                         Sense::hover(),
                                                     );
                                                     ui.painter().rect_filled(
@@ -402,17 +413,24 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                         col,
                                                     );
                                                     ui.vertical(|ui| {
+                                                        ui.set_width(ui.available_width());
                                                         ui.spacing_mut().item_spacing.y = 1.0;
-                                                        ui.label(
-                                                            RichText::new(&ev.summary)
-                                                                .size(12.5 * scale)
-                                                                .strong()
-                                                                .color(p.text),
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&ev.summary)
+                                                                    .size(12.0 * scale)
+                                                                    .strong()
+                                                                    .color(p.text),
+                                                            )
+                                                            .wrap(),
                                                         );
-                                                        ui.label(
-                                                            RichText::new(ev.time_label())
-                                                                .size(10.5 * scale)
-                                                                .color(p.muted),
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(ev.time_label())
+                                                                    .size(10.5 * scale)
+                                                                    .color(p.muted),
+                                                            )
+                                                            .wrap(),
                                                         );
                                                     });
                                                 });
@@ -422,14 +440,14 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                 }
 
                                 if app.config.widget.show_tasks {
-                                    ui.add_space(10.0);
+                                    ui.add_space(8.0);
                                     ui.label(
                                         RichText::new(i18n.pick("待办事项", "Tasks"))
                                             .size(11.5 * scale)
                                             .strong()
                                             .color(p.muted),
                                     );
-                                    ui.add_space(5.0);
+                                    ui.add_space(4.0);
 
                                     if let Some(undo) = app.pending_undo.clone() {
                                         let secs =
@@ -484,7 +502,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     } else {
                                         ui.spacing_mut().item_spacing.y = 5.0;
                                         for t in widget_tasks {
-                                            ui.horizontal(|ui| {
+                                            ui.horizontal_top(|ui| {
                                                 let ring = priority_color(t.priority, p);
                                                 if circular_checkbox(
                                                     ui,
@@ -496,17 +514,16 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                     app.toggle_task_complete(&t.id, 3);
                                                 }
                                                 let mut rt = RichText::new(&t.title)
-                                                    .size(12.5 * scale)
+                                                    .size(12.0 * scale)
                                                     .color(p.text);
                                                 if t.is_overdue(today) {
                                                     rt = rt.color(p.danger);
                                                 }
-                                                ui.label(rt);
+                                                ui.add(egui::Label::new(rt).wrap());
                                             });
                                         }
                                     }
 
-                                    // Sleek inline quick-add pill
                                     ui.add_space(8.0);
                                     egui::Frame::NONE
                                         .fill(card_fill)
@@ -570,7 +587,59 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         });
                                 }
                             });
+                    })
+                    .response;
+
+                // DeskCal-style right-click context menu right on the widget!
+                outer_resp.context_menu(|ui| {
+                    if ui
+                        .button(i18n.pick("打开 DeskDo 主窗口", "Open DeskDo Main Window"))
+                        .clicked()
+                    {
+                        app.main_visible = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        ui.close_menu();
+                    }
+                    let lock_lbl = if app.config.widget.locked {
+                        i18n.pick("解锁位置与大小", "Unlock Position & Size")
+                    } else {
+                        i18n.pick("锁定位置与大小", "Lock Position & Size")
+                    };
+                    if ui.button(lock_lbl).clicked() {
+                        app.config.widget.locked = !app.config.widget.locked;
+                        app.widget_style_applied = false;
+                        app.save_config();
+                        ui.close_menu();
+                    }
+                    let bar_lbl = if app.config.widget.hide_top_bar {
+                        i18n.pick("显示顶栏", "Show Top Bar")
+                    } else {
+                        i18n.pick("隐藏顶栏（极简模式）", "Hide Top Bar")
+                    };
+                    if ui.button(bar_lbl).clicked() {
+                        app.config.widget.hide_top_bar = !app.config.widget.hide_top_bar;
+                        app.save_config();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.menu_button(i18n.pick("切换主题", "Switch Theme"), |ui| {
+                        for preset in ThemePreset::ALL.iter().copied() {
+                            if ui
+                                .selectable_label(app.config.theme == preset, i18n.theme_label(preset))
+                                .clicked()
+                            {
+                                app.config.theme = preset;
+                                app.save_config();
+                                ui.close_menu();
+                            }
+                        }
                     });
+                    if ui.button(i18n.sync_now()).clicked() {
+                        app.trigger_sync();
+                        ui.close_menu();
+                    }
+                });
             });
     });
 }
