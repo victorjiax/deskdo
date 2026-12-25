@@ -1,0 +1,75 @@
+use super::to_wide_null;
+use crate::google::auth::StoredTokens;
+use std::ptr::null_mut;
+use windows_sys::Win32::Security::Credentials::{
+    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+    CRED_TYPE_GENERIC,
+};
+
+const CRED_TARGET_NAME: &str = "DeskDo:google_oauth_tokens";
+const CRED_USER_NAME: &str = "DeskDoGoogleAccount";
+
+/// Stores Google OAuth tokens encrypted in Windows Credential Manager (DPAPI),
+/// matching DeskCal's privacy model (no plaintext tokens on disk).
+pub fn save_oauth_tokens(tokens: &StoredTokens) -> Result<(), String> {
+    let mut target = to_wide_null(CRED_TARGET_NAME);
+    let mut user = to_wide_null(CRED_USER_NAME);
+    let mut blob = serde_json::to_vec(tokens).map_err(|e| e.to_string())?;
+
+    let mut cred = CREDENTIALW {
+        Flags: 0,
+        Type: CRED_TYPE_GENERIC,
+        TargetName: target.as_mut_ptr(),
+        Comment: null_mut(),
+        LastWritten: windows_sys::Win32::Foundation::FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        },
+        CredentialBlobSize: blob.len() as u32,
+        CredentialBlob: blob.as_mut_ptr(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        AttributeCount: 0,
+        Attributes: null_mut(),
+        TargetAlias: null_mut(),
+        UserName: user.as_mut_ptr(),
+    };
+
+    let ok = unsafe { CredWriteW(&mut cred, 0) };
+    if ok == 0 {
+        return Err("CredWriteW failed to store credentials in Windows Credential Manager".into());
+    }
+    Ok(())
+}
+
+pub fn load_oauth_tokens() -> Result<Option<StoredTokens>, String> {
+    let target = to_wide_null(CRED_TARGET_NAME);
+    let mut cred_ptr: *mut CREDENTIALW = null_mut();
+    let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
+    if ok == 0 || cred_ptr.is_null() {
+        return Ok(None);
+    }
+
+    let result = unsafe {
+        let cred = &*cred_ptr;
+        if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
+            Ok(None)
+        } else {
+            let slice =
+                std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize);
+            serde_json::from_slice::<StoredTokens>(slice)
+                .map(Some)
+                .map_err(|e| e.to_string())
+        }
+    };
+
+    unsafe { CredFree(cred_ptr.cast()) };
+    result
+}
+
+pub fn delete_oauth_tokens() -> Result<(), String> {
+    let target = to_wide_null(CRED_TARGET_NAME);
+    unsafe {
+        let _ = CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0);
+    }
+    Ok(())
+}

@@ -1,0 +1,57 @@
+[package]
+name = "deskdo"
+version = "0.1.0"
+edition = "2021"
+authors = ["DeskDo Contributors"]
+license = "MIT"
+description = "Open-source pure-Rust Windows desktop app & desktop widget for Google Calendar and Google Tasks (inspired by Go2Do & DeskCal)"
+readme = "README.md"
+keywords = ["google-calendar", "google-tasks", "windows", "widget", "egui"]
+categories = ["gui", "os::windows-apis"]
+
+[dependencies]
+# Pure-Rust GUI without default_fonts bloat (uses ultra-light subsetted Noto Sans SC + vector icons)
+eframe = { version = "0.31", default-features = false, features = ["glow", "x11", "wayland"] }
+egui = { version = "0.31", default-features = false }
+
+# Lightweight single-thread async runtime & Pure-Rust HTTP/TLS (rustls, lazily initialized)
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "io-util"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# Serialization, time, URLs, OAuth PKCE crypto
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+url = "2"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# OS helpers & logging
+directories = "6"
+open = "5"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Memory",
+    "Win32_Security_Credentials",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

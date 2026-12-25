@@ -1,0 +1,16 @@
+mod autostart;
+mod credentials;
+mod desktop_pin;
+mod tray;
+
+pub use autostart::{is_autostart_enabled, set_autostart_enabled};
+pub use credentials::{delete_oauth_tokens, load_oauth_tokens, save_oauth_tokens};
+pub use desktop_pin::{
+    apply_desktop_widget_window_style, ensure_widget_survives_show_desktop,
+    trim_process_working_set,
+};
+pub use tray::{set_widget_pin_watchdog, spawn_platform_services};
+
+pub(crate) fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}

@@ -1,0 +1,159 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Language {
+    #[default]
+    ZhCn,
+    EnUs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemePreset {
+    #[default]
+    Dark,
+    Light,
+    Midnight,
+    Forest,
+    Rose,
+    Paper,
+}
+
+impl ThemePreset {
+    pub const ALL: &'static [ThemePreset] = &[
+        ThemePreset::Dark,
+        ThemePreset::Light,
+        ThemePreset::Midnight,
+        ThemePreset::Forest,
+        ThemePreset::Rose,
+        ThemePreset::Paper,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AccentPreset {
+    #[default]
+    Emerald,
+    Ocean,
+    Amber,
+    Coral,
+    Violet,
+    Slate,
+}
+
+impl AccentPreset {
+    pub const ALL: &'static [AccentPreset] = &[
+        AccentPreset::Emerald,
+        AccentPreset::Ocean,
+        AccentPreset::Amber,
+        AccentPreset::Coral,
+        AccentPreset::Violet,
+        AccentPreset::Slate,
+    ];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WidgetConfig {
+    /// Whether the DeskCal-style desktop widget window is visible.
+    pub enabled: bool,
+    /// Lock widget position and size to prevent accidental dragging.
+    pub locked: bool,
+    /// Keep widget pinned below all normal windows (Win32 desktop layer).
+    pub pin_to_desktop: bool,
+    /// Make widget click-through when locked (Windows only).
+    pub click_through_when_locked: bool,
+    /// Hide the top title/action bar for a minimal calendar-only look.
+    pub hide_top_bar: bool,
+    /// Show the inline tasks panel inside the desktop widget.
+    pub show_tasks: bool,
+    /// Background opacity in 0.45..=1.0.
+    pub opacity: f32,
+    /// Font scale in 0.85..=1.35.
+    pub font_scale: f32,
+    /// Saved window position (x, y) in logical pixels.
+    pub pos: [f32; 2],
+    /// Saved window size (width, height) in logical pixels.
+    pub size: [f32; 2],
+}
+
+impl Default for WidgetConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            locked: false,
+            pin_to_desktop: true,
+            click_through_when_locked: false,
+            hide_top_bar: false,
+            show_tasks: true,
+            opacity: 0.92,
+            font_scale: 1.0,
+            pos: [1080.0, 60.0],
+            size: [360.0, 560.0],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutConfig {
+    pub quick_add_global: String,
+    pub toggle_main_global: String,
+    pub quick_add_in_app: String,
+    pub search_in_app: String,
+}
+
+impl Default for ShortcutConfig {
+    fn default() -> Self {
+        Self {
+            quick_add_global: "Ctrl+Alt+N".to_string(),
+            toggle_main_global: "Ctrl+Alt+D".to_string(),
+            quick_add_in_app: "Ctrl+N".to_string(),
+            search_in_app: "Ctrl+F".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub language: Language,
+    pub theme: ThemePreset,
+    pub accent: AccentPreset,
+    pub start_with_windows: bool,
+    pub minimize_to_tray_on_close: bool,
+    pub auto_sync_interval_secs: u64,
+    pub show_completed_tasks: bool,
+    pub week_starts_monday: bool,
+    /// Load full Windows system CJK font (msyh.ttc, +24MB RAM) for rare characters;
+    /// when false, uses embedded lightweight Noto Sans SC subset (~1 MB).
+    pub use_full_system_font: bool,
+    pub google_client_id: String,
+    pub google_client_secret: String,
+    pub calendar_read_only: bool,
+    pub hidden_calendar_ids: HashSet<String>,
+    pub widget: WidgetConfig,
+    pub shortcuts: ShortcutConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            language: Language::ZhCn,
+            theme: ThemePreset::Dark,
+            accent: AccentPreset::Emerald,
+            start_with_windows: false,
+            minimize_to_tray_on_close: true,
+            auto_sync_interval_secs: 300,
+            show_completed_tasks: false,
+            week_starts_monday: true,
+            use_full_system_font: false,
+            google_client_id: std::env::var("DESKDO_GOOGLE_CLIENT_ID").unwrap_or_default(),
+            google_client_secret: std::env::var("DESKDO_GOOGLE_CLIENT_SECRET").unwrap_or_default(),
+            calendar_read_only: false,
+            hidden_calendar_ids: HashSet::new(),
+            widget: WidgetConfig::default(),
+            shortcuts: ShortcutConfig::default(),
+        }
+    }
+}

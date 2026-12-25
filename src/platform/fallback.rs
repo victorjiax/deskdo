@@ -1,0 +1,72 @@
+use crate::google::auth::StoredTokens;
+use crate::platform::PlatformEvent;
+use crate::storage::LocalStore;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
+
+fn token_file_path() -> PathBuf {
+    LocalStore::default_dir().join("credentials.json")
+}
+
+pub fn save_oauth_tokens(tokens: &StoredTokens) -> Result<(), String> {
+    let path = token_file_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = serde_json::to_vec_pretty(tokens).map_err(|e| e.to_string())?;
+    fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn load_oauth_tokens() -> Result<Option<StoredTokens>, String> {
+    let path = token_file_path();
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let tokens = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(Some(tokens))
+}
+
+pub fn delete_oauth_tokens() -> Result<(), String> {
+    let path = token_file_path();
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn is_autostart_enabled() -> bool {
+    false
+}
+
+pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
+    Err("Start with Windows is only supported on Windows.".to_string())
+}
+
+pub fn spawn_platform_services(
+    _repaint_cb: Arc<dyn Fn() + Send + Sync>,
+) -> mpsc::Receiver<PlatformEvent> {
+    let (_tx, rx) = mpsc::channel();
+    rx
+}
+
+pub fn apply_desktop_widget_window_style(
+    _window_title: &str,
+    _pin_to_desktop: bool,
+    _click_through: bool,
+) -> bool {
+    false
+}
+
+pub fn ensure_widget_survives_show_desktop(_window_title: &str, _pin_to_desktop: bool) {}
+
+pub fn set_widget_pin_watchdog(_enabled: bool) {}
+
+pub fn trim_process_working_set() {}
