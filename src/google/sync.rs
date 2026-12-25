@@ -18,6 +18,7 @@ pub struct SyncRequestContext {
     pub hidden_calendar_ids: HashSet<String>,
     pub anchor_date: NaiveDate,
     pub local_priorities: HashMap<String, TaskPriority>,
+    pub local_quadrants: HashMap<String, crate::model::TaskQuadrant>,
     pub local_reminder_times: HashMap<String, NaiveTime>,
     pub pending_ops: Vec<PendingOpRecord>,
 }
@@ -333,7 +334,12 @@ async fn perform_full_sync(
     let mut all_tasks = Vec::new();
     for list in &task_lists {
         let mut items = tasks_api
-            .list_tasks(&list.id, &ctx.local_priorities, &ctx.local_reminder_times)
+            .list_tasks(
+                &list.id,
+                &ctx.local_priorities,
+                &ctx.local_quadrants,
+                &ctx.local_reminder_times,
+            )
             .await
             .map_err(|e| e.to_string())?;
         all_tasks.append(&mut items);

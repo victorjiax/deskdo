@@ -25,6 +25,11 @@ pub enum Icon {
     Trash,
     Check,
     BrandLogo,
+    Matrix,
+    Play,
+    Pause,
+    Copy,
+    Power,
 }
 
 /// Paints razor-sharp anti-aliased vector icons directly via `egui::Painter`
@@ -246,6 +251,50 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             let p3 = Pos2::new(c.x + s * 0.32, c.y - s * 0.22);
             painter.line_segment([p1, p2], stroke);
             painter.line_segment([p2, p3], stroke);
+        }
+        Icon::Matrix => {
+            let cell = s * 0.31;
+            let off = s * 0.21;
+            for (dx, dy) in [(-off, -off), (off, -off), (-off, off), (off, off)] {
+                let r = Rect::from_center_size(Pos2::new(c.x + dx, c.y + dy), Vec2::splat(cell));
+                painter.rect_stroke(r, CornerRadius::same(2), stroke, StrokeKind::Middle);
+            }
+        }
+        Icon::Play => {
+            let pts = vec![
+                Pos2::new(c.x - s * 0.20, c.y - s * 0.28),
+                Pos2::new(c.x + s * 0.30, c.y),
+                Pos2::new(c.x - s * 0.20, c.y + s * 0.28),
+            ];
+            painter.add(eframe::egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        Icon::Pause => {
+            let w = s * 0.16;
+            let h = s * 0.56;
+            let r1 = Rect::from_center_size(Pos2::new(c.x - s * 0.16, c.y), Vec2::new(w, h));
+            let r2 = Rect::from_center_size(Pos2::new(c.x + s * 0.16, c.y), Vec2::new(w, h));
+            painter.rect_filled(r1, CornerRadius::same(1), color);
+            painter.rect_filled(r2, CornerRadius::same(1), color);
+        }
+        Icon::Copy => {
+            let back = Rect::from_center_size(Pos2::new(c.x - s * 0.10, c.y - s * 0.10), Vec2::splat(s * 0.50));
+            let front = Rect::from_center_size(Pos2::new(c.x + s * 0.10, c.y + s * 0.10), Vec2::splat(s * 0.50));
+            painter.rect_stroke(back, CornerRadius::same(2), stroke, StrokeKind::Middle);
+            painter.rect_stroke(front, CornerRadius::same(2), stroke, StrokeKind::Middle);
+        }
+        Icon::Power => {
+            let r = s * 0.34;
+            let pts: Vec<Pos2> = (0..=14)
+                .map(|i| {
+                    let a = -PI * 0.22 + (i as f32 / 14.0) * (PI * 1.44);
+                    Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r)
+                })
+                .collect();
+            painter.add(eframe::egui::Shape::line(pts, stroke));
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - s * 0.42), Pos2::new(c.x, c.y - s * 0.04)],
+                stroke,
+            );
         }
     }
 }

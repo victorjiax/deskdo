@@ -5,16 +5,12 @@ use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos,
-    GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_BOTTOM, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT,
+    EnumWindows, FindWindowExW, FindWindowW, GetForegroundWindow, GetWindowLongPtrW,
+    SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_BOTTOM, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
-/// Locate the desktop shell window (`SHELLDLL_DefView`'s parent — either `Progman`
-/// or a top-level `WorkerW`). Setting the widget's owner (`GWLP_HWNDPARENT`) to this
-/// desktop host keeps the widget visible when the user presses `Win+D` (Show Desktop)
-/// while keeping it below all regular application windows.
 unsafe fn find_desktop_host_hwnd() -> HWND {
     let progman_cls = to_wide_null("Progman");
     let progman = FindWindowW(progman_cls.as_ptr(), null());
@@ -27,7 +23,6 @@ unsafe fn find_desktop_host_hwnd() -> HWND {
         }
     }
 
-    // Search top-level WorkerW windows for the one containing SHELLDLL_DefView
     struct SearchCtx {
         defview_cls: Vec<u16>,
         found: HWND,
@@ -38,7 +33,7 @@ unsafe fn find_desktop_host_hwnd() -> HWND {
         let child = FindWindowExW(hwnd, null_mut(), ctx.defview_cls.as_ptr(), null());
         if !child.is_null() {
             ctx.found = hwnd;
-            return 0; // stop enumeration
+            return 0;
         }
         1
     }
@@ -63,6 +58,8 @@ unsafe fn find_widget_hwnd(window_title: &str) -> HWND {
 
 /// Applies DeskCal-style Windows desktop widget styles:
 /// - Hides from Taskbar and Alt+Tab (`WS_EX_TOOLWINDOW`, removes `WS_EX_APPWINDOW`)
+/// - **Removes `WS_EX_NOACTIVATE`** so clicking inside the widget's task input box properly
+///   receives keyboard focus and Chinese IME input!
 /// - Rounded corners via DWM (`DWMWCP_ROUND`)
 /// - Optional click-through (`WS_EX_LAYERED | WS_EX_TRANSPARENT`)
 /// - Desktop layer pinning (`GWLP_HWNDPARENT` -> desktop host + `HWND_BOTTOM`)
@@ -77,10 +74,11 @@ pub fn apply_desktop_widget_window_style(
             return false;
         }
 
-        // 1. Update extended styles: tool window, hide from taskbar, optional click-through
         let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        ex_style |= (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize;
+        ex_style |= WS_EX_TOOLWINDOW as isize;
         ex_style &= !(WS_EX_APPWINDOW as isize);
+        // Critical: do NOT set WS_EX_NOACTIVATE, otherwise TextEdit cannot accept typing/IME!
+        ex_style &= !(WS_EX_NOACTIVATE as isize);
 
         if click_through {
             ex_style |= (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
@@ -89,7 +87,6 @@ pub fn apply_desktop_widget_window_style(
         }
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
 
-        // 2. Request Windows 11 rounded corners via DWM
         let pref = DWMWCP_ROUND as u32;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -98,7 +95,6 @@ pub fn apply_desktop_widget_window_style(
             std::mem::size_of::<u32>() as u32,
         );
 
-        // 3. Pin behind normal windows and survive Win+D
         if pin_to_desktop {
             let desktop_host = find_desktop_host_hwnd();
             if !desktop_host.is_null() {
@@ -130,8 +126,8 @@ pub fn apply_desktop_widget_window_style(
     }
 }
 
-/// Lightweight watchdog called periodically from the Win32 timer thread so the widget
-/// stays cleanly at the bottom of the Z-order and remains visible after `Win+D`.
+/// Keeps the widget at the bottom of the Z-order and visible after `Win+D`,
+/// while pausing Z-order pushing while the user is actively typing in the widget!
 pub fn ensure_widget_survives_show_desktop(window_title: &str, pin_to_desktop: bool) {
     if !pin_to_desktop {
         return;
@@ -139,6 +135,10 @@ pub fn ensure_widget_survives_show_desktop(window_title: &str, pin_to_desktop: b
     unsafe {
         let hwnd = find_widget_hwnd(window_title);
         if hwnd.is_null() {
+            return;
+        }
+        // Do not push behind while user has clicked the widget to type a task
+        if GetForegroundWindow() == hwnd {
             return;
         }
         SetWindowPos(
@@ -153,8 +153,6 @@ pub fn ensure_widget_survives_show_desktop(window_title: &str, pin_to_desktop: b
     }
 }
 
-/// Hints Windows to trim one-time startup/initialization pages (e.g. OpenGL shader compile
-/// and font parsing temporaries) from the process working set to keep Task Manager RAM tiny.
 pub fn trim_process_working_set() {
     unsafe {
         let proc = windows_sys::Win32::System::Threading::GetCurrentProcess();

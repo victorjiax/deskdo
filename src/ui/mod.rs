@@ -3,6 +3,7 @@ pub mod desktop_widget;
 pub mod icon;
 pub mod icons;
 pub mod main_window;
+pub mod quadrant_widget;
 pub mod quick_add;
 pub mod settings;
 
@@ -10,20 +11,19 @@ use crate::config::AppConfig;
 use crate::google::sync::{spawn_sync_worker, SyncCommand, SyncEvent, SyncRequestContext};
 use crate::i18n::I18n;
 use crate::model::{
-    sample_data, CachedData, MainTab, PendingUndo, SidebarFilter, SyncStatus, TaskPriority,
-    TaskStatus,
+    sample_data, CachedData, CalendarLayoutMode, MainTab, PendingUndo, PomodoroState,
+    SidebarFilter, SyncStatus, TaskPriority, TaskQuadrant, TaskStatus,
 };
-use crate::platform::{self, PlatformEvent, WIDGET_WINDOW_TITLE};
+use crate::platform::{self, PlatformEvent, QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW_TITLE};
 use crate::storage::LocalStore;
 use crate::theme::Palette;
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use eframe::egui;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
-/// Embedded 824 KB Noto Sans CJK SC subset (3,755 GB2312 Level-1 Hanzi + ASCII + Latin + Punctuation)
-/// mapped directly from read-only static binary memory (zero heap allocation, replaces 24 MB msyh.ttc).
 static NOTO_SC_SUBSET: &[u8] = include_bytes!("../../assets/noto_sc_subset.otf");
 
 pub struct TaskEditDraft {
@@ -33,6 +33,7 @@ pub struct TaskEditDraft {
     pub due_text: String,
     pub time_text: String,
     pub priority: TaskPriority,
+    pub quadrant: TaskQuadrant,
 }
 
 #[derive(Default)]
@@ -46,6 +47,7 @@ pub struct QuickAddState {
     pub manual_date: Option<NaiveDate>,
     pub manual_time: Option<NaiveTime>,
     pub manual_priority: Option<TaskPriority>,
+    pub manual_quadrant: Option<TaskQuadrant>,
     pub notes: String,
 }
 
@@ -61,6 +63,7 @@ pub struct DeskDoApp {
     // Navigation & UI state
     pub main_visible: bool,
     pub active_tab: MainTab,
+    pub calendar_mode: CalendarLayoutMode,
     pub sidebar_filter: SidebarFilter,
     pub search_query: String,
     pub focus_search_requested: bool,
@@ -69,23 +72,31 @@ pub struct DeskDoApp {
     pub oauth_json_paste: String,
     pub new_list_name: String,
     pub inline_list_quick_add: String,
+    pub matrix_quick_inputs: [String; 4],
 
-    // Calendar state
+    // Calendar & Desktop Widgets state
     pub main_calendar_month: NaiveDate,
     pub main_selected_date: NaiveDate,
     pub widget_calendar_month: NaiveDate,
     pub widget_selected_date: NaiveDate,
     pub widget_quick_task_input: String,
+    pub quadrant_widget_input: String,
+    pub quadrant_widget_target: TaskQuadrant,
 
-    // Editing & modals
+    // Editing, Pomodoro & Reminders
     pub quick_add: QuickAddState,
     pub edit_draft: Option<TaskEditDraft>,
     pub pending_undo: Option<PendingUndo>,
     pub status_banner: Option<(String, Instant)>,
+    pub pomodoro: PomodoroState,
+    pub last_pomodoro_tick: Instant,
+    pub last_reminder_check: Instant,
+    pub notified_reminders: HashSet<String>,
 
     // Timers & lightweight housekeeping
     pub last_auto_sync: Instant,
     pub widget_style_applied: bool,
+    pub quadrant_widget_style_applied: bool,
     pub initial_ram_trimmed: bool,
     pub frame_count: u32,
     pub should_quit: bool,
@@ -114,9 +125,24 @@ impl DeskDoApp {
         let platform_rx = platform::platform_services_receiver(repaint_cb);
 
         platform::set_widget_pin_watchdog(config.widget.enabled && config.widget.pin_to_desktop);
+        platform::set_quadrant_pin_watchdog(
+            config.quadrant_widget.enabled && config.quadrant_widget.pin_to_desktop,
+        );
 
         let today = Local::now().date_naive();
         let first_of_month = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
+
+        // Optional demo CLI tab override for automated screenshot testing
+        let initial_tab = match std::env::var("DESKDO_START_TAB").ok().as_deref() {
+            Some("matrix") => MainTab::Matrix,
+            Some("board") => MainTab::Board,
+            Some("calendar") => MainTab::Calendar,
+            _ => MainTab::List,
+        };
+        let initial_cal_mode = match std::env::var("DESKDO_CAL_MODE").ok().as_deref() {
+            Some("week") => CalendarLayoutMode::Week,
+            _ => CalendarLayoutMode::Month,
+        };
 
         let mut app = Self {
             store,
@@ -127,7 +153,8 @@ impl DeskDoApp {
             sync_rx,
             platform_rx,
             main_visible: !start_minimized,
-            active_tab: MainTab::List,
+            active_tab: initial_tab,
+            calendar_mode: initial_cal_mode,
             sidebar_filter: SidebarFilter::Today,
             search_query: String::new(),
             focus_search_requested: false,
@@ -136,17 +163,25 @@ impl DeskDoApp {
             oauth_json_paste: String::new(),
             new_list_name: String::new(),
             inline_list_quick_add: String::new(),
+            matrix_quick_inputs: Default::default(),
             main_calendar_month: first_of_month,
             main_selected_date: today,
             widget_calendar_month: first_of_month,
             widget_selected_date: today,
             widget_quick_task_input: String::new(),
+            quadrant_widget_input: String::new(),
+            quadrant_widget_target: TaskQuadrant::Q1UrgentImportant,
             quick_add: QuickAddState::default(),
             edit_draft: None,
             pending_undo: None,
             status_banner: None,
+            pomodoro: PomodoroState::default(),
+            last_pomodoro_tick: Instant::now(),
+            last_reminder_check: Instant::now(),
+            notified_reminders: HashSet::new(),
             last_auto_sync: Instant::now(),
             widget_style_applied: false,
+            quadrant_widget_style_applied: false,
             initial_ram_trimmed: false,
             frame_count: 0,
             should_quit: false,
@@ -177,6 +212,9 @@ impl DeskDoApp {
         platform::set_widget_pin_watchdog(
             self.config.widget.enabled && self.config.widget.pin_to_desktop,
         );
+        platform::set_quadrant_pin_watchdog(
+            self.config.quadrant_widget.enabled && self.config.quadrant_widget.pin_to_desktop,
+        );
         if let Err(e) = self.store.save_config(&self.config) {
             tracing::error!("Failed to save config: {e}");
         }
@@ -188,9 +226,16 @@ impl DeskDoApp {
         }
     }
 
-    /// Resolves OAuth credentials in priority order:
-    /// 1) User-configured Client ID/Secret in Settings (or auto-imported JSON)
-    /// 2) Build-time baked default Desktop OAuth Client ID/Secret (if compiled with CI secrets)
+    /// Clean, guaranteed exit: flushes config & cache, immediately removes the Windows
+    /// system tray icon & hotkeys (zero ghost tray icon), and terminates the process cleanly.
+    pub fn quit_cleanly(&mut self) -> ! {
+        self.should_quit = true;
+        self.save_config();
+        self.save_cache();
+        platform::cleanup_platform_services();
+        std::process::exit(0);
+    }
+
     pub fn effective_google_credentials(&self) -> (String, String) {
         let user_id = self.config.google_client_id.trim();
         if !user_id.is_empty() {
@@ -210,11 +255,6 @@ impl DeskDoApp {
         (String::new(), String::new())
     }
 
-    /// One-click "Connect Google Account" flow:
-    /// - If credentials exist (user or build-time default), immediately opens the browser for OAuth.
-    /// - Otherwise, automatically scans Downloads & DeskDo folder for `client_secret_*.json`; if found,
-    ///   imports it and launches the browser immediately!
-    /// - If not found yet, opens Settings with the 1-click browser setup wizard expanded.
     pub fn connect_google_one_click(&mut self) {
         let (cid, _) = self.effective_google_credentials();
         if !cid.is_empty() {
@@ -256,6 +296,7 @@ impl DeskDoApp {
             hidden_calendar_ids: self.config.hidden_calendar_ids.clone(),
             anchor_date: self.main_calendar_month,
             local_priorities: self.cache.local_priorities.clone(),
+            local_quadrants: self.cache.local_quadrants.clone(),
             local_reminder_times: self.cache.local_reminder_times.clone(),
             pending_ops: self.cache.pending_ops.clone(),
         }
@@ -351,6 +392,70 @@ impl DeskDoApp {
         self.status_banner = Some((msg.into(), Instant::now()));
     }
 
+    fn check_upcoming_reminders(&mut self) {
+        if !self.config.enable_desktop_reminders {
+            return;
+        }
+        let now = Local::now().naive_local();
+        let today = now.date();
+        let lead = self.config.reminder_lead_minutes.max(1);
+        let is_zh = self.i18n().is_zh();
+
+        let mut fired: Vec<(String, String, String)> = Vec::new();
+
+        for ev in &self.cache.events {
+            if ev.all_day || ev.start_date != today {
+                continue;
+            }
+            let Some(st) = ev.start_time else { continue };
+            let ev_dt = NaiveDateTime::new(today, st);
+            let mins = (ev_dt - now).num_minutes();
+            if (0..=lead).contains(&mins) {
+                let key = format!("ev:{}:{}", ev.id, today);
+                if !self.notified_reminders.contains(&key) {
+                    let title = if is_zh {
+                        "日程即将开始".to_string()
+                    } else {
+                        "Upcoming Event".to_string()
+                    };
+                    let body = if is_zh {
+                        format!("{}（{}，{} 分钟后）", ev.summary, st.format("%H:%M"), mins)
+                    } else {
+                        format!("{} ({}, in {}m)", ev.summary, st.format("%H:%M"), mins)
+                    };
+                    fired.push((key, title, body));
+                }
+            }
+        }
+
+        for t in &self.cache.tasks {
+            if !t.is_active() || t.due_date != Some(today) {
+                continue;
+            }
+            let Some(rt) = t.reminder_time else { continue };
+            let t_dt = NaiveDateTime::new(today, rt);
+            let mins = (t_dt - now).num_minutes();
+            if (-1..=lead).contains(&mins) {
+                let key = format!("task:{}:{}", t.id, today);
+                if !self.notified_reminders.contains(&key) {
+                    let title = if is_zh {
+                        "待办提醒".to_string()
+                    } else {
+                        "Task Reminder".to_string()
+                    };
+                    let body = format!("{} {} ({})", t.quadrant.tag(), t.title, rt.format("%H:%M"));
+                    fired.push((key, title, body));
+                }
+            }
+        }
+
+        for (key, title, body) in fired {
+            self.notified_reminders.insert(key);
+            platform::send_desktop_notification(&title, &body);
+            self.set_banner(format!("{title}: {body}"));
+        }
+    }
+
     fn poll_sync_events(&mut self) {
         while let Ok(ev) = self.sync_rx.try_recv() {
             match ev {
@@ -427,15 +532,22 @@ impl DeskDoApp {
                     self.widget_style_applied = false;
                     self.save_config();
                 }
+                PlatformEvent::TrayToggleQuadrantWidget => {
+                    self.config.quadrant_widget.enabled = !self.config.quadrant_widget.enabled;
+                    self.quadrant_widget_style_applied = false;
+                    self.save_config();
+                }
                 PlatformEvent::TrayToggleWidgetLock => {
-                    self.config.widget.locked = !self.config.widget.locked;
+                    let next = !self.config.widget.locked;
+                    self.config.widget.locked = next;
+                    self.config.quadrant_widget.locked = next;
                     self.widget_style_applied = false;
+                    self.quadrant_widget_style_applied = false;
                     self.save_config();
                 }
                 PlatformEvent::TraySyncNow => self.trigger_sync(),
                 PlatformEvent::TrayQuit => {
-                    self.should_quit = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.quit_cleanly();
                 }
             }
         }
@@ -470,13 +582,43 @@ impl eframe::App for DeskDoApp {
         self.poll_sync_events();
         self.poll_platform_events(ctx);
 
-        // Trim one-time startup/OpenGL initialization pages after first few rendered frames
         if !self.initial_ram_trimmed && self.frame_count >= 5 {
             self.initial_ram_trimmed = true;
             platform::trim_process_working_set();
         }
 
-        // Expire transient banners & undo countdowns (only schedule repaint while active!)
+        // Pomodoro 1-second timer tick (only schedules repaint while actively running!)
+        if self.pomodoro.running {
+            let secs = self.last_pomodoro_tick.elapsed().as_secs();
+            if secs >= 1 {
+                self.last_pomodoro_tick = Instant::now();
+                if let Some(finished_focus) = self.pomodoro.tick(secs) {
+                    let (title, body) = if finished_focus {
+                        (
+                            self.i18n().pick("专注番茄钟完成！", "Focus Session Complete!"),
+                            self.i18n().pick("休息 5 分钟吧～", "Time for a 5-minute break!"),
+                        )
+                    } else {
+                        (
+                            self.i18n().pick("休息结束", "Break Finished"),
+                            self.i18n().pick("准备好开始下一个专注番茄钟了吗？", "Ready for the next focus session?"),
+                        )
+                    };
+                    platform::send_desktop_notification(title, body);
+                    self.set_banner(format!("{title} {body}"));
+                }
+            }
+            ctx.request_repaint_after(StdDuration::from_secs(1));
+        } else {
+            self.last_pomodoro_tick = Instant::now();
+        }
+
+        // Periodic upcoming reminder check every 30s
+        if self.last_reminder_check.elapsed() >= StdDuration::from_secs(30) {
+            self.last_reminder_check = Instant::now();
+            self.check_upcoming_reminders();
+        }
+
         if let Some((_, ts)) = &self.status_banner {
             if ts.elapsed() > StdDuration::from_secs(6) {
                 self.status_banner = None;
@@ -492,7 +634,6 @@ impl eframe::App for DeskDoApp {
             }
         }
 
-        // Periodic auto-sync
         if self.config.auto_sync_interval_secs >= 30
             && platform::has_saved_tokens()
             && self.sync_status == SyncStatus::Idle
@@ -502,22 +643,21 @@ impl eframe::App for DeskDoApp {
             self.trigger_sync();
         }
 
-        // Minimize to tray cleanly on Windows and release working-set RAM
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.config.minimize_to_tray_on_close
-            && !self.should_quit
-            && cfg!(windows)
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.main_visible = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            platform::trim_process_working_set();
+        // Handle Window / Taskbar Close cleanly!
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.config.minimize_to_tray_on_close && !self.should_quit && cfg!(windows) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.main_visible = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                platform::trim_process_working_set();
+            } else {
+                self.quit_cleanly();
+            }
         }
 
         let palette = self.palette();
         palette.apply_to_ctx(ctx);
 
-        // Only tessellate & draw main workspace when main window is actually visible
         if self.main_visible {
             self.handle_global_shortcuts(ctx);
             main_window::render_main_workspace(self, ctx, palette);
@@ -530,7 +670,7 @@ impl eframe::App for DeskDoApp {
             }
         }
 
-        // DeskCal desktop widget viewport (Win+D watchdog runs on off-GPU Win32 timer thread)
+        // 1. Calendar + Tasks Desktop Widget viewport
         if self.config.widget.enabled {
             desktop_widget::render_desktop_widget_viewport(self, ctx, palette);
 
@@ -546,11 +686,32 @@ impl eframe::App for DeskDoApp {
                 }
             }
         }
+
+        // 2. Four-Quadrant (Eisenhower Matrix) Desktop Widget viewport
+        if self.config.quadrant_widget.enabled {
+            quadrant_widget::render_quadrant_widget_viewport(self, ctx, palette);
+
+            if !self.quadrant_widget_style_applied {
+                let click_through = self.config.quadrant_widget.locked
+                    && self.config.quadrant_widget.click_through_when_locked;
+                if platform::apply_desktop_widget_window_style(
+                    QUADRANT_WIDGET_WINDOW_TITLE,
+                    self.config.quadrant_widget.pin_to_desktop,
+                    click_through,
+                ) {
+                    self.quadrant_widget_style_applied = true;
+                }
+            }
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_config();
+        self.save_cache();
+        platform::cleanup_platform_services();
     }
 }
 
-/// Loads our embedded 824 KB static Noto Sans SC subset (zero heap copy!).
-/// Optionally appends the full OS CJK font only when explicitly enabled in Settings.
 pub fn install_lightweight_fonts(ctx: &egui::Context, use_full_system_font: bool) {
     let mut fonts = egui::FontDefinitions::empty();
     fonts.font_data.insert(

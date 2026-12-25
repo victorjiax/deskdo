@@ -55,7 +55,7 @@ impl AccentPreset {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WidgetConfig {
-    /// Whether the DeskCal-style desktop widget window is visible.
+    /// Whether the DeskCal-style Calendar+Tasks desktop widget window is visible.
     pub enabled: bool,
     /// Lock widget position and size to prevent accidental dragging.
     pub locked: bool,
@@ -88,8 +88,39 @@ impl Default for WidgetConfig {
             show_tasks: true,
             opacity: 0.92,
             font_scale: 1.0,
-            pos: [1080.0, 60.0],
-            size: [360.0, 560.0],
+            pos: [1080.0, 50.0],
+            size: [360.0, 610.0],
+        }
+    }
+}
+
+/// Independent configuration for the Four-Quadrant (Eisenhower Matrix) desktop widget.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuadrantWidgetConfig {
+    pub enabled: bool,
+    pub locked: bool,
+    pub pin_to_desktop: bool,
+    pub click_through_when_locked: bool,
+    pub hide_top_bar: bool,
+    pub opacity: f32,
+    pub font_scale: f32,
+    pub pos: [f32; 2],
+    pub size: [f32; 2],
+}
+
+impl Default for QuadrantWidgetConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            locked: false,
+            pin_to_desktop: true,
+            click_through_when_locked: false,
+            hide_top_bar: false,
+            opacity: 0.92,
+            font_scale: 1.0,
+            pos: [630.0, 50.0],
+            size: [430.0, 480.0],
         }
     }
 }
@@ -121,18 +152,23 @@ pub struct AppConfig {
     pub theme: ThemePreset,
     pub accent: AccentPreset,
     pub start_with_windows: bool,
+    /// When false (default), clicking Close on taskbar or window cleanly quits the entire app.
+    /// Users can opt in to hide to system tray instead.
     pub minimize_to_tray_on_close: bool,
     pub auto_sync_interval_secs: u64,
+    pub enable_desktop_reminders: bool,
+    pub reminder_lead_minutes: i64,
     pub show_completed_tasks: bool,
     pub week_starts_monday: bool,
     /// Load full Windows system CJK font (msyh.ttc, +24MB RAM) for rare characters;
-    /// when false, uses embedded lightweight Noto Sans SC subset (~1 MB).
+    /// when false, uses embedded lightweight Noto Sans SC subset (824 KB).
     pub use_full_system_font: bool,
     pub google_client_id: String,
     pub google_client_secret: String,
     pub calendar_read_only: bool,
     pub hidden_calendar_ids: HashSet<String>,
     pub widget: WidgetConfig,
+    pub quadrant_widget: QuadrantWidgetConfig,
     pub shortcuts: ShortcutConfig,
 }
 
@@ -143,8 +179,10 @@ impl Default for AppConfig {
             theme: ThemePreset::Dark,
             accent: AccentPreset::Emerald,
             start_with_windows: false,
-            minimize_to_tray_on_close: true,
+            minimize_to_tray_on_close: false,
             auto_sync_interval_secs: 300,
+            enable_desktop_reminders: true,
+            reminder_lead_minutes: 10,
             show_completed_tasks: false,
             week_starts_monday: true,
             use_full_system_font: false,
@@ -153,6 +191,7 @@ impl Default for AppConfig {
             calendar_read_only: false,
             hidden_calendar_ids: HashSet::new(),
             widget: WidgetConfig::default(),
+            quadrant_widget: QuadrantWidgetConfig::default(),
             shortcuts: ShortcutConfig::default(),
         }
     }

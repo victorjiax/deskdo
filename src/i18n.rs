@@ -51,15 +51,39 @@ impl I18n {
     }
 
     pub fn tab_list(&self) -> &'static str {
-        self.pick("清单视图", "List")
+        self.pick("清单", "List")
+    }
+
+    pub fn tab_matrix(&self) -> &'static str {
+        self.pick("四象限", "Matrix")
     }
 
     pub fn tab_board(&self) -> &'static str {
-        self.pick("优先级看板", "Priority Board")
+        self.pick("看板", "Board")
     }
 
     pub fn tab_calendar(&self) -> &'static str {
-        self.pick("日历视图", "Calendar")
+        self.pick("日历", "Calendar")
+    }
+
+    pub fn quadrant_title(&self, q: crate::model::TaskQuadrant) -> &'static str {
+        use crate::model::TaskQuadrant::*;
+        match q {
+            Q1UrgentImportant => self.pick("Q1 重要且紧急", "Q1 Urgent & Important"),
+            Q2NotUrgentImportant => self.pick("Q2 重要不紧急", "Q2 Important"),
+            Q3UrgentNotImportant => self.pick("Q3 紧急不重要", "Q3 Urgent"),
+            Q4Neither => self.pick("Q4 不重要不紧急", "Q4 Later"),
+        }
+    }
+
+    pub fn quadrant_subtitle(&self, q: crate::model::TaskQuadrant) -> &'static str {
+        use crate::model::TaskQuadrant::*;
+        match q {
+            Q1UrgentImportant => self.pick("立即去做", "Do First"),
+            Q2NotUrgentImportant => self.pick("计划专注", "Schedule"),
+            Q3UrgentNotImportant => self.pick("快速处理", "Delegate"),
+            Q4Neither => self.pick("稍后安排", "Eliminate"),
+        }
     }
 
     pub fn quick_add(&self) -> &'static str {
@@ -75,7 +99,11 @@ impl I18n {
     }
 
     pub fn desktop_widget(&self) -> &'static str {
-        self.pick("桌面插件", "Desktop Widget")
+        self.pick("日历插件", "Calendar Widget")
+    }
+
+    pub fn quadrant_widget(&self) -> &'static str {
+        self.pick("四象限插件", "Quadrant Widget")
     }
 
     pub fn search_placeholder(&self) -> &'static str {

@@ -57,6 +57,8 @@ pub fn spawn_platform_services(
     rx
 }
 
+pub fn cleanup_platform_services() {}
+
 pub fn apply_desktop_widget_window_style(
     _window_title: &str,
     _pin_to_desktop: bool,
@@ -68,5 +70,11 @@ pub fn apply_desktop_widget_window_style(
 pub fn ensure_widget_survives_show_desktop(_window_title: &str, _pin_to_desktop: bool) {}
 
 pub fn set_widget_pin_watchdog(_enabled: bool) {}
+
+pub fn set_quadrant_pin_watchdog(_enabled: bool) {}
+
+pub fn send_desktop_notification(title: &str, body: &str) {
+    tracing::info!("[DeskDo Reminder] {title}: {body}");
+}
 
 pub fn trim_process_working_set() {}

@@ -495,10 +495,89 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     });
                 });
 
+                // ── Section 3b: Four-Quadrant Desktop Widget ──
+                ui.add_space(10.0);
+                section_card(
+                    ui,
+                    p,
+                    i18n.pick("四象限待办桌面插件（同步 Google Tasks）", "Quadrant Desktop Widget"),
+                    |ui| {
+                        if ui
+                            .checkbox(
+                                &mut app.config.quadrant_widget.enabled,
+                                i18n.pick("启用四象限待办桌面插件", "Enable Quadrant Desktop Widget"),
+                            )
+                            .changed()
+                        {
+                            app.quadrant_widget_style_applied = false;
+                            app.save_config();
+                        }
+                        if ui
+                            .checkbox(
+                                &mut app.config.quadrant_widget.pin_to_desktop,
+                                i18n.pick(
+                                    "贴附在桌面底层（Win+D 保持可见，点击输入框可直接打字添加）",
+                                    "Pin to desktop layer (survives Win+D)",
+                                ),
+                            )
+                            .changed()
+                        {
+                            app.quadrant_widget_style_applied = false;
+                            app.save_config();
+                        }
+                        if ui
+                            .checkbox(
+                                &mut app.config.quadrant_widget.locked,
+                                i18n.pick("锁定位置与大小", "Lock position & size"),
+                            )
+                            .changed()
+                        {
+                            app.quadrant_widget_style_applied = false;
+                            app.save_config();
+                        }
+                        if ui
+                            .checkbox(
+                                &mut app.config.quadrant_widget.hide_top_bar,
+                                i18n.pick("隐藏顶栏", "Hide top bar"),
+                            )
+                            .changed()
+                        {
+                            app.save_config();
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(i18n.pick("背景不透明度：", "Opacity:"));
+                            if ui
+                                .add(
+                                    egui::Slider::new(
+                                        &mut app.config.quadrant_widget.opacity,
+                                        0.45..=1.0,
+                                    )
+                                    .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                                )
+                                .changed()
+                            {
+                                app.save_config();
+                            }
+                        });
+                    },
+                );
+
                 ui.add_space(10.0);
 
-                // ── Section 4: System & Shortcuts ──
-                section_card(ui, p, i18n.pick("系统与快捷键", "System & Shortcuts"), |ui| {
+                // ── Section 4: System, Reminders & Shortcuts ──
+                section_card(ui, p, i18n.pick("系统、提醒与快捷键", "System, Reminders & Shortcuts"), |ui| {
+                    if ui
+                        .checkbox(
+                            &mut app.config.enable_desktop_reminders,
+                            i18n.pick(
+                                "开启 Windows 原生气泡提醒（日程开始前 10 分钟 & 任务提醒时间）",
+                                "Enable native Windows desktop reminders (10m before events & task times)",
+                            ),
+                        )
+                        .changed()
+                    {
+                        app.save_config();
+                    }
                     if ui
                         .checkbox(
                             &mut app.config.start_with_windows,
@@ -521,8 +600,8 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                         .checkbox(
                             &mut app.config.minimize_to_tray_on_close,
                             i18n.pick(
-                                "关闭主窗口时最小化到托盘并释放内存（桌面插件继续运行）",
-                                "Minimize to tray on close & trim RAM (keep widget running)",
+                                "点击关闭按钮时最小化到托盘而非直接退出（关闭此项则点击任务栏/窗口关闭立即退出）",
+                                "Minimize to tray on close instead of quitting",
                             ),
                         )
                         .changed()

@@ -4,8 +4,7 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Priority stored locally (Go2Do-style priority board metadata, since Google Tasks API
-/// does not have a native priority field).
+/// Priority stored locally (Go2Do-style priority board metadata).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
 pub enum TaskPriority {
     High,
@@ -20,6 +19,70 @@ impl TaskPriority {
         TaskPriority::Medium,
         TaskPriority::Low,
     ];
+}
+
+/// Eisenhower Matrix quadrant synced to Google Tasks via compact `[Q1]`..`[Q4]` tags in `notes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+pub enum TaskQuadrant {
+    /// Important & Urgent — Do First
+    Q1UrgentImportant,
+    /// Important & Not Urgent — Schedule
+    #[default]
+    Q2NotUrgentImportant,
+    /// Urgent & Not Important — Delegate / Quick Win
+    Q3UrgentNotImportant,
+    /// Neither — Later / Eliminate
+    Q4Neither,
+}
+
+impl TaskQuadrant {
+    pub const ALL: &'static [TaskQuadrant] = &[
+        TaskQuadrant::Q1UrgentImportant,
+        TaskQuadrant::Q2NotUrgentImportant,
+        TaskQuadrant::Q3UrgentNotImportant,
+        TaskQuadrant::Q4Neither,
+    ];
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            TaskQuadrant::Q1UrgentImportant => "[Q1]",
+            TaskQuadrant::Q2NotUrgentImportant => "[Q2]",
+            TaskQuadrant::Q3UrgentNotImportant => "[Q3]",
+            TaskQuadrant::Q4Neither => "[Q4]",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            TaskQuadrant::Q1UrgentImportant => "Q1",
+            TaskQuadrant::Q2NotUrgentImportant => "Q2",
+            TaskQuadrant::Q3UrgentNotImportant => "Q3",
+            TaskQuadrant::Q4Neither => "Q4",
+        }
+    }
+
+    pub fn from_tag(s: &str) -> Option<Self> {
+        let up = s.trim().to_ascii_uppercase();
+        match up.as_str() {
+            "[Q1]" | "Q1" => Some(TaskQuadrant::Q1UrgentImportant),
+            "[Q2]" | "Q2" => Some(TaskQuadrant::Q2NotUrgentImportant),
+            "[Q3]" | "Q3" => Some(TaskQuadrant::Q3UrgentNotImportant),
+            "[Q4]" | "Q4" => Some(TaskQuadrant::Q4Neither),
+            _ => None,
+        }
+    }
+
+    pub fn infer(priority: TaskPriority, due_date: Option<NaiveDate>, today: NaiveDate) -> Self {
+        let urgent = due_date.is_some_and(|d| d <= today);
+        match (priority, urgent) {
+            (TaskPriority::High, true) => TaskQuadrant::Q1UrgentImportant,
+            (TaskPriority::High, false) => TaskQuadrant::Q2NotUrgentImportant,
+            (TaskPriority::Medium, true) => TaskQuadrant::Q1UrgentImportant,
+            (TaskPriority::Medium, false) => TaskQuadrant::Q2NotUrgentImportant,
+            (TaskPriority::Low, true) => TaskQuadrant::Q3UrgentNotImportant,
+            (TaskPriority::Low, false) => TaskQuadrant::Q4Neither,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -59,9 +122,7 @@ pub struct TaskItem {
     pub list_id: String,
     pub title: String,
     pub notes: Option<String>,
-    /// Date-only due date (matches Google Tasks API semantics).
     pub due_date: Option<NaiveDate>,
-    /// Optional reminder time captured via Quick Add (persisted locally + in notes tag).
     pub reminder_time: Option<NaiveTime>,
     pub status: TaskStatus,
     pub completed_at: Option<DateTime<Utc>>,
@@ -69,11 +130,10 @@ pub struct TaskItem {
     pub parent_id: Option<String>,
     pub position: Option<String>,
     pub priority: TaskPriority,
-    /// Origin label if assigned from Google Chat Spaces or Google Docs (DeskCal feature).
+    #[serde(default)]
+    pub quadrant: TaskQuadrant,
     pub assignment_source: Option<String>,
-    /// Soft-delete flag so Archive/Trash can restore local/completed tasks.
     pub deleted: bool,
-    /// True if created offline and not yet assigned a Google Tasks server ID.
     pub is_local_only: bool,
 }
 
@@ -114,15 +174,10 @@ pub struct CalendarEvent {
     pub html_link: Option<String>,
     pub color_hex: String,
     pub all_day: bool,
-    /// Start date in local calendar date (for fast month-grid dot lookup).
     pub start_date: NaiveDate,
-    /// End date inclusive in local calendar date.
     pub end_date: NaiveDate,
-    /// Optional local start time (None for all-day events).
     pub start_time: Option<NaiveTime>,
-    /// Optional local end time (None for all-day events).
     pub end_time: Option<NaiveTime>,
-    /// Raw RFC3339 timestamps if timed event.
     pub start_rfc3339: Option<String>,
     pub end_rfc3339: Option<String>,
 }
@@ -145,7 +200,6 @@ impl CalendarEvent {
     }
 }
 
-/// Offline mutation queued when the user edits tasks without internet or before sync completes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PendingOp {
     CreateList {
@@ -194,13 +248,14 @@ pub struct PendingOpRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct CachedData {
     pub task_lists: Vec<TaskList>,
     pub tasks: Vec<TaskItem>,
     pub calendars: Vec<CalendarInfo>,
     pub events: Vec<CalendarEvent>,
-    /// Preserves local-only metadata (priority, reminder time) across full Google Tasks refreshes.
     pub local_priorities: HashMap<String, TaskPriority>,
+    pub local_quadrants: HashMap<String, TaskQuadrant>,
     pub local_reminder_times: HashMap<String, NaiveTime>,
     pub pending_ops: Vec<PendingOpRecord>,
     pub last_sync_utc: Option<DateTime<Utc>>,
@@ -222,8 +277,16 @@ pub enum SyncStatus {
 pub enum MainTab {
     #[default]
     List,
+    Matrix,
     Board,
     Calendar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CalendarLayoutMode {
+    #[default]
+    Month,
+    Week,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -237,11 +300,86 @@ pub enum SidebarFilter {
     List(String),
 }
 
-/// Active undo entry (supports both Go2Do toast undo and DeskCal 3-second desktop widget undo).
 #[derive(Debug, Clone)]
 pub struct PendingUndo {
     pub task_id: String,
     pub task_title: String,
     pub previous_status: TaskStatus,
     pub expires_at: DateTime<Utc>,
+}
+
+/// Built-in zero-overhead Pomodoro focus timer.
+#[derive(Debug, Clone)]
+pub struct PomodoroState {
+    pub running: bool,
+    pub is_break: bool,
+    pub remaining_secs: u64,
+    pub focus_minutes: u64,
+    pub break_minutes: u64,
+    pub completed_sessions: u32,
+    pub task_title: Option<String>,
+}
+
+impl Default for PomodoroState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            is_break: false,
+            remaining_secs: 25 * 60,
+            focus_minutes: 25,
+            break_minutes: 5,
+            completed_sessions: 0,
+            task_title: None,
+        }
+    }
+}
+
+impl PomodoroState {
+    pub fn toggle(&mut self) {
+        self.running = !self.running;
+    }
+
+    pub fn reset(&mut self) {
+        self.running = false;
+        self.remaining_secs = if self.is_break {
+            self.break_minutes * 60
+        } else {
+            self.focus_minutes * 60
+        };
+    }
+
+    pub fn focus_on_task(&mut self, title: String) {
+        self.task_title = Some(title);
+        self.is_break = false;
+        self.remaining_secs = self.focus_minutes * 60;
+        self.running = true;
+    }
+
+    /// Advances by `elapsed_secs`. Returns `Some(finished_focus)` when a timer finishes.
+    pub fn tick(&mut self, elapsed_secs: u64) -> Option<bool> {
+        if !self.running || elapsed_secs == 0 {
+            return None;
+        }
+        if elapsed_secs >= self.remaining_secs {
+            let finished_focus = !self.is_break;
+            if finished_focus {
+                self.completed_sessions += 1;
+            }
+            self.is_break = !self.is_break;
+            self.remaining_secs = if self.is_break {
+                self.break_minutes * 60
+            } else {
+                self.focus_minutes * 60
+            };
+            self.running = false;
+            Some(finished_focus)
+        } else {
+            self.remaining_secs -= elapsed_secs;
+            None
+        }
+    }
+
+    pub fn formatted(&self) -> String {
+        format!("{:02}:{:02}", self.remaining_secs / 60, self.remaining_secs % 60)
+    }
 }

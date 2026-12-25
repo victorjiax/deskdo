@@ -1,8 +1,8 @@
 use super::desktop_pin::{ensure_widget_survives_show_desktop, trim_process_working_set};
 use super::to_wide_null;
-use crate::platform::{PlatformEvent, WIDGET_WINDOW_TITLE};
+use crate::platform::{PlatformEvent, QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW_TITLE};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -10,14 +10,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, KillTimer, LoadIconW, RegisterClassW, SetForegroundWindow, SetTimer,
-    TrackPopupMenu, TranslateMessage, HWND_MESSAGE, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    GetCursorPos, GetMessageW, KillTimer, LoadIconW, PostMessageW, RegisterClassW,
+    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, HWND_MESSAGE, IDI_APPLICATION,
+    MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
 const WM_TRAYICON: u32 = WM_APP + 10;
@@ -28,10 +29,11 @@ const TIMER_MEMORY_TRIM: usize = 3002;
 
 const MENU_OPEN_MAIN: usize = 2001;
 const MENU_TOGGLE_WIDGET: usize = 2002;
-const MENU_TOGGLE_LOCK: usize = 2003;
-const MENU_QUICK_ADD: usize = 2004;
-const MENU_SYNC_NOW: usize = 2005;
-const MENU_QUIT: usize = 2006;
+const MENU_TOGGLE_QUADRANT: usize = 2003;
+const MENU_TOGGLE_LOCK: usize = 2004;
+const MENU_QUICK_ADD: usize = 2005;
+const MENU_SYNC_NOW: usize = 2006;
+const MENU_QUIT: usize = 2007;
 
 struct TrayDispatch {
     tx: mpsc::Sender<PlatformEvent>,
@@ -39,10 +41,63 @@ struct TrayDispatch {
 }
 
 static TRAY_DISPATCH: OnceLock<TrayDispatch> = OnceLock::new();
+static TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
 static WIDGET_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
+static QUADRANT_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
 
 pub fn set_widget_pin_watchdog(enabled: bool) {
     WIDGET_PIN_ACTIVE.store(enabled, Ordering::Relaxed);
+}
+
+pub fn set_quadrant_pin_watchdog(enabled: bool) {
+    QUADRANT_PIN_ACTIVE.store(enabled, Ordering::Relaxed);
+}
+
+/// Immediately removes the Windows system tray icon & unregisters global hotkeys so
+/// exiting DeskDo never leaves a ghost tray icon behind.
+pub fn cleanup_platform_services() {
+    let raw = TRAY_HWND.swap(0, Ordering::SeqCst);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = raw as HWND;
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        let _ = UnregisterHotKey(hwnd, HOTKEY_QUICK_ADD);
+        let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_MAIN);
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+}
+
+/// Sends a native Windows notification balloon through our existing system tray icon
+/// (zero extra crates or COM overhead).
+pub fn send_desktop_notification(title: &str, body: &str) {
+    let raw = TRAY_HWND.load(Ordering::SeqCst);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = raw as HWND;
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = NIIF_INFO;
+        let title_w = to_wide_null(title);
+        for (dst, src) in nid.szInfoTitle.iter_mut().zip(title_w.iter()) {
+            *dst = *src;
+        }
+        let body_w = to_wide_null(body);
+        for (dst, src) in nid.szInfo.iter_mut().zip(body_w.iter()) {
+            *dst = *src;
+        }
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
 }
 
 fn emit_event(ev: PlatformEvent) {
@@ -52,10 +107,6 @@ fn emit_event(ev: PlatformEvent) {
     }
 }
 
-/// Spawns a dedicated ultra-light Win32 message-only window thread providing:
-/// 1. Native Windows System Tray icon (`Shell_NotifyIconW`) loaded from embedded PE resource ID 1.
-/// 2. Global hotkeys (`Ctrl+Alt+N` Quick Add, `Ctrl+Alt+D` Toggle Main Window).
-/// 3. Off-GPU `WM_TIMER` watchdog keeping the desktop widget pinned after `Win+D` without waking OpenGL.
 pub fn spawn_platform_services(
     repaint_cb: Arc<dyn Fn() + Send + Sync>,
 ) -> mpsc::Receiver<PlatformEvent> {
@@ -112,7 +163,8 @@ unsafe fn run_win32_message_loop() {
         return;
     }
 
-    // Register global hotkeys: Ctrl+Alt+N (Quick Add) & Ctrl+Alt+D (Toggle Main)
+    TRAY_HWND.store(hwnd as usize, Ordering::SeqCst);
+
     let _ = RegisterHotKey(
         hwnd,
         HOTKEY_QUICK_ADD,
@@ -126,17 +178,14 @@ unsafe fn run_win32_message_loop() {
         0x44, // 'D'
     );
 
-    // Lightweight Win32 timers: keep widget pinned after Win+D & trim idle RAM without waking GPU
     SetTimer(hwnd, TIMER_DESKTOP_PIN, 1200, None);
     SetTimer(hwnd, TIMER_MEMORY_TRIM, 45_000, None);
 
-    // Load custom embedded DeskDo icon (resource ID 1 from assets/deskdo.rc), fallback to default
     let mut hicon = LoadIconW(hinstance, 1usize as *const u16);
     if hicon.is_null() {
         hicon = LoadIconW(null_mut(), IDI_APPLICATION);
     }
 
-    // Add system tray icon
     let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.hWnd = hwnd;
@@ -158,9 +207,7 @@ unsafe fn run_win32_message_loop() {
 
     KillTimer(hwnd, TIMER_DESKTOP_PIN);
     KillTimer(hwnd, TIMER_MEMORY_TRIM);
-    let _ = UnregisterHotKey(hwnd, HOTKEY_QUICK_ADD);
-    let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_MAIN);
-    Shell_NotifyIconW(NIM_DELETE, &nid);
+    cleanup_platform_services();
 }
 
 unsafe fn show_tray_context_menu(hwnd: HWND) {
@@ -177,11 +224,12 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     add_item(MENU_OPEN_MAIN, "打开主窗口 / Open DeskDo");
     add_item(MENU_QUICK_ADD, "快速添加任务 / Quick Add (Ctrl+Alt+N)");
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    add_item(MENU_TOGGLE_WIDGET, "显示/隐藏桌面插件 / Toggle Widget");
-    add_item(MENU_TOGGLE_LOCK, "锁定/解锁插件位置 / Lock Widget");
+    add_item(MENU_TOGGLE_WIDGET, "显示/隐藏日历桌面插件 / Calendar Widget");
+    add_item(MENU_TOGGLE_QUADRANT, "显示/隐藏四象限桌面插件 / Quadrant Widget");
+    add_item(MENU_TOGGLE_LOCK, "锁定/解锁全部插件 / Lock Widgets");
     add_item(MENU_SYNC_NOW, "立即同步 Google / Sync Now");
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    add_item(MENU_QUIT, "退出 / Quit");
+    add_item(MENU_QUIT, "退出 DeskDo / Quit");
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -206,8 +254,13 @@ unsafe extern "system" fn tray_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_TIMER => {
-            if wparam == TIMER_DESKTOP_PIN && WIDGET_PIN_ACTIVE.load(Ordering::Relaxed) {
-                ensure_widget_survives_show_desktop(WIDGET_WINDOW_TITLE, true);
+            if wparam == TIMER_DESKTOP_PIN {
+                if WIDGET_PIN_ACTIVE.load(Ordering::Relaxed) {
+                    ensure_widget_survives_show_desktop(WIDGET_WINDOW_TITLE, true);
+                }
+                if QUADRANT_PIN_ACTIVE.load(Ordering::Relaxed) {
+                    ensure_widget_survives_show_desktop(QUADRANT_WIDGET_WINDOW_TITLE, true);
+                }
             } else if wparam == TIMER_MEMORY_TRIM {
                 trim_process_working_set();
             }
@@ -235,10 +288,13 @@ unsafe extern "system" fn tray_wnd_proc(
             match cmd {
                 MENU_OPEN_MAIN => emit_event(PlatformEvent::TrayOpenMain),
                 MENU_TOGGLE_WIDGET => emit_event(PlatformEvent::TrayToggleWidget),
+                MENU_TOGGLE_QUADRANT => emit_event(PlatformEvent::TrayToggleQuadrantWidget),
                 MENU_TOGGLE_LOCK => emit_event(PlatformEvent::TrayToggleWidgetLock),
                 MENU_QUICK_ADD => emit_event(PlatformEvent::TrayQuickAdd),
                 MENU_SYNC_NOW => emit_event(PlatformEvent::TraySyncNow),
-                MENU_QUIT => emit_event(PlatformEvent::TrayQuit),
+                MENU_QUIT => {
+                    emit_event(PlatformEvent::TrayQuit);
+                }
                 _ => {}
             }
             0

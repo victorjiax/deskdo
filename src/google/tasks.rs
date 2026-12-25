@@ -158,10 +158,12 @@ impl<'a> GoogleTasksClient<'a> {
         &self,
         list_id: &str,
         local_priorities: &HashMap<String, TaskPriority>,
+        local_quadrants: &HashMap<String, crate::model::TaskQuadrant>,
         local_reminder_times: &HashMap<String, NaiveTime>,
     ) -> Result<Vec<TaskItem>, TasksApiError> {
         let mut tasks = Vec::new();
         let mut page_token: Option<String> = None;
+        let today = chrono::Local::now().date_naive();
 
         loop {
             let mut req = self
@@ -200,6 +202,11 @@ impl<'a> GoogleTasksClient<'a> {
                     .get(&item.id)
                     .copied()
                     .unwrap_or(TaskPriority::Medium);
+                let quadrant = crate::storage::extract_quadrant_from_notes(item.notes.as_deref())
+                    .or_else(|| local_quadrants.get(&item.id).copied())
+                    .unwrap_or_else(|| {
+                        crate::model::TaskQuadrant::infer(priority, due_date, today)
+                    });
                 let assignment_source = item
                     .assignment_info
                     .and_then(|a| a.surface_type)
@@ -233,6 +240,7 @@ impl<'a> GoogleTasksClient<'a> {
                     parent_id: item.parent,
                     position: item.position,
                     priority,
+                    quadrant,
                     assignment_source,
                     deleted: false,
                     is_local_only: false,

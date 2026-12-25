@@ -1,9 +1,9 @@
 use crate::config::AppConfig;
 use crate::model::{
     sample_data, CachedData, CalendarEvent, PendingOp, PendingOpRecord, TaskItem, TaskList,
-    TaskPriority, TaskStatus,
+    TaskPriority, TaskQuadrant, TaskStatus,
 };
-use chrono::{NaiveDate, NaiveTime, Utc};
+use chrono::{Local, NaiveDate, NaiveTime, Utc};
 use directories::ProjectDirs;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,8 +18,7 @@ pub enum StorageError {
     Json(#[from] serde_json::Error),
 }
 
-/// Pure-Rust atomic local persistence engine (inspired by DeskCal's .bak safety
-/// and Go2Do's offline-first cached task store).
+/// Pure-Rust atomic local persistence engine with `.bak` backup rotation.
 #[derive(Debug, Clone)]
 pub struct LocalStore {
     data_dir: PathBuf,
@@ -73,10 +72,7 @@ impl LocalStore {
     }
 
     pub fn clear_cache(&self) -> Result<(), StorageError> {
-        for p in [
-            self.cache_path(),
-            Self::backup_path(&self.cache_path()),
-        ] {
+        for p in [self.cache_path(), Self::backup_path(&self.cache_path())] {
             if p.exists() {
                 let _ = fs::remove_file(p);
             }
@@ -121,11 +117,9 @@ impl LocalStore {
         let payload = serde_json::to_vec_pretty(value)?;
         fs::write(&tmp, payload)?;
 
-        // Rotate previous good file into .bak before replacing
         if path.exists() {
             let _ = fs::copy(path, &bak);
         }
-        // On Windows, fs::rename fails if target exists; remove target only after .bak is safe.
         #[cfg(windows)]
         if path.exists() {
             let _ = fs::remove_file(path);
@@ -135,8 +129,6 @@ impl LocalStore {
     }
 }
 
-/// High-level local state mutators that immediately update CachedData (for 0ms offline UX)
-/// and enqueue a PendingOp for Google API sync when connected.
 impl CachedData {
     pub fn ensure_default_list(&mut self) -> String {
         if let Some(first) = self.task_lists.first() {
@@ -179,13 +171,41 @@ impl CachedData {
         parent_id: Option<String>,
         enqueue_sync: bool,
     ) -> TaskItem {
+        let today = Local::now().date_naive();
+        let quadrant = TaskQuadrant::infer(priority, due_date, today);
+        self.add_task_in_quadrant(
+            list_id,
+            title,
+            notes,
+            due_date,
+            reminder_time,
+            priority,
+            quadrant,
+            parent_id,
+            enqueue_sync,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_task_in_quadrant(
+        &mut self,
+        list_id: String,
+        title: String,
+        notes: Option<String>,
+        due_date: Option<NaiveDate>,
+        reminder_time: Option<NaiveTime>,
+        priority: TaskPriority,
+        quadrant: TaskQuadrant,
+        parent_id: Option<String>,
+        enqueue_sync: bool,
+    ) -> TaskItem {
         let local_id = format!("local-task-{}", Uuid::new_v4());
-        let notes_with_time = merge_reminder_time_into_notes(notes, reminder_time);
+        let notes_with_meta = merge_metadata_into_notes(notes, reminder_time, Some(quadrant));
         let task = TaskItem {
             id: local_id.clone(),
             list_id: list_id.clone(),
             title: title.clone(),
-            notes: notes_with_time.clone(),
+            notes: notes_with_meta.clone(),
             due_date,
             reminder_time,
             status: TaskStatus::NeedsAction,
@@ -194,11 +214,13 @@ impl CachedData {
             parent_id: parent_id.clone(),
             position: None,
             priority,
+            quadrant,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
         };
         self.local_priorities.insert(local_id.clone(), priority);
+        self.local_quadrants.insert(local_id.clone(), quadrant);
         if let Some(t) = reminder_time {
             self.local_reminder_times.insert(local_id.clone(), t);
         }
@@ -208,7 +230,7 @@ impl CachedData {
                 local_id,
                 list_id,
                 title,
-                notes: notes_with_time,
+                notes: notes_with_meta,
                 due_date,
                 parent_id,
             });
@@ -245,6 +267,7 @@ impl CachedData {
         Some((title, prev))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_task(
         &mut self,
         task_id: &str,
@@ -253,20 +276,23 @@ impl CachedData {
         due_date: Option<NaiveDate>,
         reminder_time: Option<NaiveTime>,
         priority: TaskPriority,
+        quadrant: TaskQuadrant,
         enqueue_sync: bool,
     ) -> bool {
         let Some(idx) = self.tasks.iter().position(|t| t.id == task_id) else {
             return false;
         };
-        let merged_notes = merge_reminder_time_into_notes(notes, reminder_time);
+        let merged_notes = merge_metadata_into_notes(notes, reminder_time, Some(quadrant));
         self.tasks[idx].title = title.clone();
         self.tasks[idx].notes = merged_notes.clone();
         self.tasks[idx].due_date = due_date;
         self.tasks[idx].reminder_time = reminder_time;
         self.tasks[idx].priority = priority;
+        self.tasks[idx].quadrant = quadrant;
         self.tasks[idx].updated_at = Utc::now();
 
         self.local_priorities.insert(task_id.to_string(), priority);
+        self.local_quadrants.insert(task_id.to_string(), quadrant);
         if let Some(rt) = reminder_time {
             self.local_reminder_times.insert(task_id.to_string(), rt);
         } else {
@@ -293,6 +319,46 @@ impl CachedData {
             t.updated_at = Utc::now();
         }
         self.local_priorities.insert(task_id.to_string(), priority);
+    }
+
+    /// Updates a task's Eisenhower quadrant AND syncs the `[Q1]`–`[Q4]` tag to Google Tasks `notes`.
+    pub fn set_task_quadrant(
+        &mut self,
+        task_id: &str,
+        quadrant: TaskQuadrant,
+        enqueue_sync: bool,
+    ) {
+        let Some(idx) = self.tasks.iter().position(|t| t.id == task_id) else {
+            return;
+        };
+        let clean_notes = strip_metadata_from_notes(self.tasks[idx].notes.as_deref());
+        let rt = self.tasks[idx].reminder_time;
+        let merged = merge_metadata_into_notes(clean_notes, rt, Some(quadrant));
+        self.tasks[idx].quadrant = quadrant;
+        self.tasks[idx].notes = merged;
+        self.tasks[idx].priority = match quadrant {
+            TaskQuadrant::Q1UrgentImportant => TaskPriority::High,
+            TaskQuadrant::Q2NotUrgentImportant | TaskQuadrant::Q3UrgentNotImportant => {
+                TaskPriority::Medium
+            }
+            TaskQuadrant::Q4Neither => TaskPriority::Low,
+        };
+        self.tasks[idx].updated_at = Utc::now();
+        self.local_quadrants.insert(task_id.to_string(), quadrant);
+        self.local_priorities
+            .insert(task_id.to_string(), self.tasks[idx].priority);
+
+        if enqueue_sync && !self.is_demo_data {
+            let t = self.tasks[idx].clone();
+            self.enqueue(PendingOp::UpdateTask {
+                list_id: t.list_id,
+                task_id: t.id,
+                title: t.title,
+                notes: t.notes,
+                due_date: t.due_date,
+                status: t.status,
+            });
+        }
     }
 
     pub fn delete_task(&mut self, task_id: &str, enqueue_sync: bool) -> bool {
@@ -386,8 +452,6 @@ impl CachedData {
         ev
     }
 
-    /// Sort tasks using Go2Do's date-first ordering: earlier due dates first,
-    /// undated tasks after dated tasks, ties broken by priority then title.
     pub fn sorted_tasks<'a>(&'a self, filter: impl Fn(&TaskItem) -> bool) -> Vec<&'a TaskItem> {
         let mut out: Vec<&TaskItem> = self.tasks.iter().filter(|t| filter(t)).collect();
         out.sort_by(|a, b| {
@@ -397,10 +461,66 @@ impl CachedData {
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,
             }
+            .then_with(|| a.quadrant.cmp(&b.quadrant))
             .then_with(|| a.priority.cmp(&b.priority))
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         });
         out
+    }
+
+    /// Generates a clean Markdown Daily Standup / Summary for clipboard export.
+    pub fn export_today_markdown(&self, today: NaiveDate, is_zh: bool) -> String {
+        let mut md = String::new();
+        if is_zh {
+            md.push_str(&format!("# {} 日报汇总\n\n", today.format("%Y-%m-%d")));
+        } else {
+            md.push_str(&format!("# Daily Summary ({})\n\n", today.format("%Y-%m-%d")));
+        }
+
+        let today_events: Vec<_> = self.events.iter().filter(|e| e.occurs_on(today)).collect();
+        md.push_str(if is_zh { "## 今日日程\n" } else { "## Schedule\n" });
+        if today_events.is_empty() {
+            md.push_str(if is_zh { "- 暂无日程\n" } else { "- No events\n" });
+        } else {
+            for ev in today_events {
+                md.push_str(&format!("- **{}** {}\n", ev.time_label(), ev.summary));
+            }
+        }
+        md.push('\n');
+
+        let active: Vec<_> = self
+            .sorted_tasks(|t| t.is_active() && (t.due_date == Some(today) || t.is_overdue(today)));
+        md.push_str(if is_zh { "## 进行中待办\n" } else { "## Active Tasks\n" });
+        if active.is_empty() {
+            md.push_str(if is_zh { "- 今日待办已清空\n" } else { "- All clear\n" });
+        } else {
+            for t in active {
+                md.push_str(&format!("- [ ] {} {}\n", t.quadrant.tag(), t.title));
+            }
+        }
+        md.push('\n');
+
+        let done: Vec<_> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                !t.deleted
+                    && t.is_completed()
+                    && (t.due_date == Some(today)
+                        || t.completed_at
+                            .is_some_and(|c| c.with_timezone(&Local).date_naive() == today))
+            })
+            .collect();
+        md.push_str(if is_zh { "## 今日已完成\n" } else { "## Completed Today\n" });
+        if done.is_empty() {
+            md.push_str(if is_zh { "- 暂无\n" } else { "- None yet\n" });
+        } else {
+            for t in done {
+                md.push_str(&format!("- [x] {} {}\n", t.quadrant.tag(), t.title));
+            }
+        }
+
+        md
     }
 
     fn enqueue(&mut self, op: PendingOp) {
@@ -414,28 +534,25 @@ impl CachedData {
     }
 }
 
-/// Go2Do stores Quick Add reminder times in task notes because Google Tasks API
-/// only persists date precision in `due`.
-pub fn merge_reminder_time_into_notes(
-    notes: Option<String>,
-    reminder_time: Option<NaiveTime>,
-) -> Option<String> {
-    let cleaned = notes.unwrap_or_default();
-    let mut lines: Vec<&str> = cleaned
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("[DeskDo Time:") && !l.trim_start().starts_with("⏰ "))
-        .collect();
-    if let Some(t) = reminder_time {
-        let tag = format!("⏰ {}", t.format("%H:%M"));
-        let mut out = String::new();
-        out.push_str(&tag);
-        if !lines.is_empty() {
-            out.push('\n');
-            out.push_str(&lines.join("\n"));
-        }
-        return Some(out);
+/// Checks if a line is a DeskDo metadata header line (`[Q1]`..`[Q4]` and/or `⏰ HH:MM`).
+fn is_metadata_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
     }
-    let joined = lines.drain(..).collect::<Vec<_>>().join("\n");
+    trimmed.starts_with("[Q1]")
+        || trimmed.starts_with("[Q2]")
+        || trimmed.starts_with("[Q3]")
+        || trimmed.starts_with("[Q4]")
+        || trimmed.starts_with("⏰ ")
+        || trimmed.starts_with("[DeskDo Time:")
+}
+
+/// Removes DeskDo's synced metadata header (`[Q1]`–`[Q4]`, `⏰ HH:MM`) so the UI displays clean user notes.
+pub fn strip_metadata_from_notes(notes: Option<&str>) -> Option<String> {
+    let notes = notes?;
+    let body: Vec<&str> = notes.lines().filter(|l| !is_metadata_line(l)).collect();
+    let joined = body.join("\n");
     let trimmed = joined.trim();
     if trimmed.is_empty() {
         None
@@ -444,14 +561,50 @@ pub fn merge_reminder_time_into_notes(
     }
 }
 
-/// Extract reminder time back out of a synced Google Task's notes.
+/// Embeds Eisenhower quadrant (`[Q1]`..`[Q4]`) and optional reminder time (`⏰ HH:MM`)
+/// into Google Tasks `notes` so both sync natively across all devices!
+pub fn merge_metadata_into_notes(
+    notes: Option<String>,
+    reminder_time: Option<NaiveTime>,
+    quadrant: Option<TaskQuadrant>,
+) -> Option<String> {
+    let clean_body = strip_metadata_from_notes(notes.as_deref());
+    let mut header_parts = Vec::new();
+    if let Some(q) = quadrant {
+        header_parts.push(q.tag().to_string());
+    }
+    if let Some(t) = reminder_time {
+        header_parts.push(format!("⏰ {}", t.format("%H:%M")));
+    }
+
+    match (header_parts.is_empty(), clean_body) {
+        (true, None) => None,
+        (true, Some(b)) => Some(b),
+        (false, None) => Some(header_parts.join(" ")),
+        (false, Some(b)) => Some(format!("{}\n{}", header_parts.join(" "), b)),
+    }
+}
+
 pub fn extract_reminder_time_from_notes(notes: Option<&str>) -> Option<NaiveTime> {
     let notes = notes?;
     for line in notes.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("⏰ ") {
-            if let Ok(t) = NaiveTime::parse_from_str(rest.trim(), "%H:%M") {
+        if let Some(pos) = line.find("⏰ ") {
+            let after = &line[pos + "⏰ ".len()..];
+            let token = after.split_whitespace().next()?;
+            if let Ok(t) = NaiveTime::parse_from_str(token.trim(), "%H:%M") {
                 return Some(t);
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_quadrant_from_notes(notes: Option<&str>) -> Option<TaskQuadrant> {
+    let notes = notes?;
+    for line in notes.lines() {
+        for tok in line.split_whitespace() {
+            if let Some(q) = TaskQuadrant::from_tag(tok) {
+                return Some(q);
             }
         }
     }
@@ -468,36 +621,72 @@ mod tests {
         let store = LocalStore::new(dir.clone()).unwrap();
         let mut cache = sample_data::build_demo_data();
         cache.is_demo_data = false;
-        cache.add_task(
+        cache.add_task_in_quadrant(
             "demo-list-work".into(),
             "Verify atomic write".into(),
             Some("note".into()),
             NaiveDate::from_ymd_opt(2026, 12, 25),
             NaiveTime::from_hms_opt(14, 30, 0),
             TaskPriority::High,
+            TaskQuadrant::Q1UrgentImportant,
             None,
             true,
         );
         store.save_cache(&cache).unwrap();
-        // Save a second time so .bak exists
         store.save_cache(&cache).unwrap();
 
-        // Corrupt primary file and ensure .bak recovery works
         fs::write(store.cache_path(), b"{corrupted json").unwrap();
         let loaded = store.load_cache();
-        assert!(loaded.tasks.iter().any(|t| t.title == "Verify atomic write"));
+        let t = loaded
+            .tasks
+            .iter()
+            .find(|t| t.title == "Verify atomic write")
+            .unwrap();
+        assert_eq!(t.quadrant, TaskQuadrant::Q1UrgentImportant);
         assert_eq!(loaded.pending_ops.len(), 1);
 
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn reminder_time_roundtrip_in_notes() {
+    fn quadrant_and_reminder_metadata_roundtrip_for_google_tasks_sync() {
         let t = NaiveTime::from_hms_opt(9, 15, 0);
-        let merged = merge_reminder_time_into_notes(Some("Bring slides".into()), t);
-        assert_eq!(
-            extract_reminder_time_from_notes(merged.as_deref()),
-            t
+        let merged = merge_metadata_into_notes(
+            Some("Bring slides".into()),
+            t,
+            Some(TaskQuadrant::Q3UrgentNotImportant),
         );
+        assert_eq!(
+            extract_quadrant_from_notes(merged.as_deref()),
+            Some(TaskQuadrant::Q3UrgentNotImportant)
+        );
+        assert_eq!(extract_reminder_time_from_notes(merged.as_deref()), t);
+        assert_eq!(
+            strip_metadata_from_notes(merged.as_deref()).as_deref(),
+            Some("Bring slides")
+        );
+    }
+
+    #[test]
+    fn moving_quadrant_enqueues_google_tasks_update() {
+        let mut cache = sample_data::build_demo_data();
+        cache.is_demo_data = false;
+        let id = cache.tasks[0].id.clone();
+        cache.set_task_quadrant(&id, TaskQuadrant::Q4Neither, true);
+        assert_eq!(cache.tasks[0].quadrant, TaskQuadrant::Q4Neither);
+        assert_eq!(
+            extract_quadrant_from_notes(cache.tasks[0].notes.as_deref()),
+            Some(TaskQuadrant::Q4Neither)
+        );
+        assert_eq!(cache.pending_ops.len(), 1);
+    }
+
+    #[test]
+    fn exports_daily_markdown_summary() {
+        let cache = sample_data::build_demo_data();
+        let today = Local::now().date_naive();
+        let md = cache.export_today_markdown(today, true);
+        assert!(md.contains("日报汇总"));
+        assert!(md.contains("[Q1]"));
     }
 }

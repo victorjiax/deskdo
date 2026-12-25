@@ -87,6 +87,13 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 .manual_priority
                 .or(parsed.priority)
                 .unwrap_or(TaskPriority::Medium);
+            let effective_quadrant = app
+                .quick_add
+                .manual_quadrant
+                .or(parsed.quadrant)
+                .unwrap_or_else(|| {
+                    crate::model::TaskQuadrant::infer(effective_priority, effective_date, today)
+                });
 
             ui.add_space(8.0);
             egui::Frame::NONE
@@ -121,7 +128,12 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             );
                         }
                         if !app.quick_add.create_as_event {
-                            soft_badge(ui, None, i18n.priority_label(effective_priority), p.muted);
+                            soft_badge(
+                                ui,
+                                None,
+                                effective_quadrant.code(),
+                                crate::ui::quadrant_widget::quadrant_color(effective_quadrant, p),
+                            );
                         }
                     });
                 });
@@ -140,6 +152,18 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 }
                 if ui.small_button(i18n.pick("清除", "Clear")).clicked() {
                     app.quick_add.manual_date = None;
+                }
+                if !app.quick_add.create_as_event {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(i18n.pick("象限：", "Quad:")).size(12.0).color(p.muted));
+                    for q in crate::model::TaskQuadrant::ALL.iter().copied() {
+                        if ui
+                            .selectable_label(effective_quadrant == q, q.code())
+                            .clicked()
+                        {
+                            app.quick_add.manual_quadrant = Some(q);
+                        }
+                    }
                 }
             });
 
@@ -213,8 +237,8 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(i18n.pick(
-                        "支持 #清单 与 !高/!中/!低 · Ctrl+Enter 保存",
-                        "Supports #list & !high/!med/!low · Ctrl+Enter to save",
+                        "支持 #清单、!q1~q4 与 !高/!中/!低 · Ctrl+Enter 保存",
+                        "Supports #list, !q1~q4 & !high/!med/!low · Ctrl+Enter to save",
                     ))
                     .size(11.0)
                     .color(p.muted),
@@ -258,13 +282,14 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         .selected_list_id
                         .clone()
                         .unwrap_or_else(|| app.cache.ensure_default_list());
-                    app.cache.add_task(
+                    app.cache.add_task_in_quadrant(
                         list_id,
                         parsed.clean_title,
                         notes,
                         effective_date,
                         effective_time,
                         effective_priority,
+                        effective_quadrant,
                         None,
                         true,
                     );
@@ -276,6 +301,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 app.quick_add.manual_date = None;
                 app.quick_add.manual_time = None;
                 app.quick_add.manual_priority = None;
+                app.quick_add.manual_quadrant = None;
                 should_close = true;
             }
         });

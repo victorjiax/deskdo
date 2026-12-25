@@ -543,7 +543,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                         "Add task, press Enter...",
                                                     )),
                                                 );
-                                                let enter = resp.lost_focus()
+                                                let enter = (resp.lost_focus() || resp.has_focus())
                                                     && ui
                                                         .input(|i| i.key_pressed(egui::Key::Enter));
                                                 let add = icon_button(

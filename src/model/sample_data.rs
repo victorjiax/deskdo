@@ -1,12 +1,10 @@
 use crate::model::{
-    CachedData, CalendarEvent, CalendarInfo, TaskItem, TaskList, TaskPriority, TaskStatus,
+    CachedData, CalendarEvent, CalendarInfo, TaskItem, TaskList, TaskPriority, TaskQuadrant,
+    TaskStatus,
 };
 use chrono::{Duration, Local, NaiveTime, Utc};
 use std::collections::HashMap;
 
-/// Generates realistic sample Google Calendar events and Google Tasks so users can
-/// immediately explore the main workspace and DeskCal-style desktop widget offline
-/// before signing in with a Google account.
 pub fn build_demo_data() -> CachedData {
     let today = Local::now().date_naive();
     let tomorrow = today + Duration::days(1);
@@ -41,7 +39,7 @@ pub fn build_demo_data() -> CachedData {
             id: "demo-task-1".to_string(),
             list_id: "demo-list-work".to_string(),
             title: "发送 Q1 架构方案给 Alex / Send proposal to Alex".to_string(),
-            notes: Some("补充纯 Rust 桌面插件与 OAuth PKCE 说明".to_string()),
+            notes: Some("[Q1] ⏰ 15:00\n补充纯 Rust 桌面插件与 OAuth PKCE 说明".to_string()),
             due_date: Some(today),
             reminder_time: NaiveTime::from_hms_opt(15, 0, 0),
             status: TaskStatus::NeedsAction,
@@ -50,6 +48,7 @@ pub fn build_demo_data() -> CachedData {
             parent_id: None,
             position: Some("00001".to_string()),
             priority: TaskPriority::High,
+            quadrant: TaskQuadrant::Q1UrgentImportant,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -58,7 +57,7 @@ pub fn build_demo_data() -> CachedData {
             id: "demo-task-2".to_string(),
             list_id: "demo-list-work".to_string(),
             title: "Review Windows desktop pinning PR".to_string(),
-            notes: Some("Assigned in Google Docs".to_string()),
+            notes: Some("[Q1] ⏰ 17:30\nAssigned in Google Docs".to_string()),
             due_date: Some(today),
             reminder_time: NaiveTime::from_hms_opt(17, 30, 0),
             status: TaskStatus::NeedsAction,
@@ -67,6 +66,7 @@ pub fn build_demo_data() -> CachedData {
             parent_id: None,
             position: Some("00002".to_string()),
             priority: TaskPriority::High,
+            quadrant: TaskQuadrant::Q1UrgentImportant,
             assignment_source: Some("Google Docs".to_string()),
             deleted: false,
             is_local_only: true,
@@ -75,7 +75,7 @@ pub fn build_demo_data() -> CachedData {
             id: "demo-task-3".to_string(),
             list_id: "demo-list-learning".to_string(),
             title: "阅读 Rust 异步与 Win32 API 章节".to_string(),
-            notes: Some("重点看 WorkerW 与 DwmSetWindowAttribute".to_string()),
+            notes: Some("[Q2]\n重点看 WorkerW 与 DwmSetWindowAttribute".to_string()),
             due_date: Some(today),
             reminder_time: None,
             status: TaskStatus::NeedsAction,
@@ -84,6 +84,7 @@ pub fn build_demo_data() -> CachedData {
             parent_id: None,
             position: Some("00003".to_string()),
             priority: TaskPriority::Medium,
+            quadrant: TaskQuadrant::Q2NotUrgentImportant,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -92,7 +93,7 @@ pub fn build_demo_data() -> CachedData {
             id: "demo-task-4".to_string(),
             list_id: "demo-list-personal".to_string(),
             title: "买咖啡豆和鲜花 / Pick up coffee and flowers".to_string(),
-            notes: None,
+            notes: Some("[Q4] ⏰ 18:00".to_string()),
             due_date: Some(tomorrow),
             reminder_time: NaiveTime::from_hms_opt(18, 0, 0),
             status: TaskStatus::NeedsAction,
@@ -101,6 +102,7 @@ pub fn build_demo_data() -> CachedData {
             parent_id: None,
             position: Some("00004".to_string()),
             priority: TaskPriority::Low,
+            quadrant: TaskQuadrant::Q4Neither,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -108,16 +110,17 @@ pub fn build_demo_data() -> CachedData {
         TaskItem {
             id: "demo-task-5".to_string(),
             list_id: "demo-list-work".to_string(),
-            title: "整理上周同步异常日志 (Overdue)".to_string(),
-            notes: Some("检查断网重试队列".to_string()),
-            due_date: Some(yesterday),
+            title: "回复行政报销确认邮件".to_string(),
+            notes: Some("[Q3]\n快速处理即可".to_string()),
+            due_date: Some(today),
             reminder_time: None,
             status: TaskStatus::NeedsAction,
             completed_at: None,
             updated_at: now,
             parent_id: None,
             position: Some("00005".to_string()),
-            priority: TaskPriority::High,
+            priority: TaskPriority::Medium,
+            quadrant: TaskQuadrant::Q3UrgentNotImportant,
             assignment_source: Some("Google Chat".to_string()),
             deleted: false,
             is_local_only: true,
@@ -125,8 +128,8 @@ pub fn build_demo_data() -> CachedData {
         TaskItem {
             id: "demo-task-6".to_string(),
             list_id: "demo-list-personal".to_string(),
-            title: "预约牙科检查".to_string(),
-            notes: None,
+            title: "规划 Q1 健身与读书目标".to_string(),
+            notes: Some("[Q2]".to_string()),
             due_date: Some(in_two_days),
             reminder_time: None,
             status: TaskStatus::NeedsAction,
@@ -135,6 +138,7 @@ pub fn build_demo_data() -> CachedData {
             parent_id: None,
             position: Some("00006".to_string()),
             priority: TaskPriority::Medium,
+            quadrant: TaskQuadrant::Q2NotUrgentImportant,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -143,7 +147,7 @@ pub fn build_demo_data() -> CachedData {
             id: "demo-task-7".to_string(),
             list_id: "demo-list-work".to_string(),
             title: "完成项目脚手架初始化".to_string(),
-            notes: Some("已完成，可在归档中恢复".to_string()),
+            notes: Some("[Q2]\n已完成，可在归档中恢复".to_string()),
             due_date: Some(yesterday),
             reminder_time: None,
             status: TaskStatus::Completed,
@@ -152,6 +156,7 @@ pub fn build_demo_data() -> CachedData {
             parent_id: None,
             position: Some("00007".to_string()),
             priority: TaskPriority::Low,
+            quadrant: TaskQuadrant::Q2NotUrgentImportant,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -203,7 +208,7 @@ pub fn build_demo_data() -> CachedData {
             id: "demo-ev-2".to_string(),
             calendar_id: "demo-cal-primary".to_string(),
             summary: "深度专注时间 / Deep Work: Rust UI".to_string(),
-            description: Some("桌面插件透明层与热键调试".to_string()),
+            description: Some("桌面插件与四象限同步调试".to_string()),
             location: None,
             html_link: None,
             color_hex: "#10B981".to_string(),
@@ -235,7 +240,7 @@ pub fn build_demo_data() -> CachedData {
             id: "demo-ev-4".to_string(),
             calendar_id: "demo-cal-work".to_string(),
             summary: "产品评审 / Design Review".to_string(),
-            description: Some("讨论日历与待办桌面插件交互".to_string()),
+            description: Some("讨论日历与四象限桌面插件交互".to_string()),
             location: Some("Room 4B".to_string()),
             html_link: None,
             color_hex: "#3B82F6".to_string(),
@@ -282,9 +287,11 @@ pub fn build_demo_data() -> CachedData {
     ];
 
     let mut local_priorities = HashMap::new();
+    let mut local_quadrants = HashMap::new();
     let mut local_reminder_times = HashMap::new();
     for t in &tasks {
         local_priorities.insert(t.id.clone(), t.priority);
+        local_quadrants.insert(t.id.clone(), t.quadrant);
         if let Some(rt) = t.reminder_time {
             local_reminder_times.insert(t.id.clone(), rt);
         }
@@ -296,6 +303,7 @@ pub fn build_demo_data() -> CachedData {
         calendars,
         events,
         local_priorities,
+        local_quadrants,
         local_reminder_times,
         pending_ops: Vec::new(),
         last_sync_utc: None,

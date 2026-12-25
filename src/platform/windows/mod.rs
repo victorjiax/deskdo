@@ -9,7 +9,10 @@ pub use desktop_pin::{
     apply_desktop_widget_window_style, ensure_widget_survives_show_desktop,
     trim_process_working_set,
 };
-pub use tray::{set_widget_pin_watchdog, spawn_platform_services};
+pub use tray::{
+    cleanup_platform_services, send_desktop_notification, set_quadrant_pin_watchdog,
+    set_widget_pin_watchdog, spawn_platform_services,
+};
 
 pub(crate) fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

@@ -1,4 +1,4 @@
-use crate::model::TaskPriority;
+use crate::model::{TaskPriority, TaskQuadrant};
 use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Weekday};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8,36 +8,38 @@ pub struct ParsedQuickAdd {
     pub time: Option<NaiveTime>,
     pub list_hint: Option<String>,
     pub priority: Option<TaskPriority>,
+    pub quadrant: Option<TaskQuadrant>,
 }
 
 /// Go2Do-inspired natural language parser supporting Chinese, English, and numeric
-/// dates/times, `#list` selection, and `!priority` tags.
-///
-/// Examples:
-/// - `"明天下午三点开会 #工作 !高"`
-/// - `"Send proposal tomorrow at 9 am #Work"`
-/// - `"2026-12-30 14:30 提交报告"`
-/// - `"下周二 晚上8点半 跑步 #个人"`
+/// dates/times, `#list` selection, `!priority` and `!q1..q4` quadrant tags.
 pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
     let mut text = input.trim().to_string();
     let mut due_date: Option<NaiveDate> = None;
     let mut time: Option<NaiveTime> = None;
     let mut list_hint: Option<String> = None;
     let mut priority: Option<TaskPriority> = None;
+    let mut quadrant: Option<TaskQuadrant> = None;
 
-    // 1. Extract #list tag (last or first token beginning with #)
+    // 1. Extract #list tag
     if let Some((cleaned, tag)) = extract_hash_tag(&text) {
         text = cleaned;
         list_hint = Some(tag);
     }
 
-    // 2. Extract !priority tag
+    // 2. Extract !q1..q4 quadrant tag
+    if let Some((cleaned, q)) = extract_quadrant(&text) {
+        text = cleaned;
+        quadrant = Some(q);
+    }
+
+    // 3. Extract !priority tag
     if let Some((cleaned, prio)) = extract_priority(&text) {
         text = cleaned;
         priority = Some(prio);
     }
 
-    // 3. Extract explicit ISO / slash dates (YYYY-MM-DD, YYYY/MM/DD)
+    // 4. Extract explicit ISO / slash dates (YYYY-MM-DD, YYYY/MM/DD)
     if due_date.is_none() {
         if let Some((cleaned, d)) = extract_ymd_date(&text) {
             text = cleaned;
@@ -45,7 +47,7 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         }
     }
 
-    // 4. Extract Chinese month-day (e.g., 12月28日 / 12月28号)
+    // 5. Extract Chinese month-day (e.g., 12月28日 / 12月28号)
     if due_date.is_none() {
         if let Some((cleaned, d)) = extract_cn_month_day(&text, today) {
             text = cleaned;
@@ -53,7 +55,7 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         }
     }
 
-    // 5. Extract Chinese relative & weekday dates
+    // 6. Extract Chinese relative & weekday dates
     if due_date.is_none() {
         if let Some((cleaned, d)) = extract_cn_relative_date(&text, today) {
             text = cleaned;
@@ -61,7 +63,7 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         }
     }
 
-    // 6. Extract English relative & weekday dates
+    // 7. Extract English relative & weekday dates
     if due_date.is_none() {
         if let Some((cleaned, d)) = extract_en_relative_date(&text, today) {
             text = cleaned;
@@ -69,7 +71,7 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         }
     }
 
-    // 7. Extract Chinese time expressions (下午三点半, 上午9点, 晚上8点15, 14点30分)
+    // 8. Extract Chinese time expressions
     if time.is_none() {
         if let Some((cleaned, t)) = extract_cn_time(&text) {
             text = cleaned;
@@ -77,7 +79,7 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         }
     }
 
-    // 8. Extract English / 24h time expressions (at 3 pm, 9:30am, 14:30)
+    // 9. Extract English / 24h time expressions
     if time.is_none() {
         if let Some((cleaned, t)) = extract_en_or_24h_time(&text) {
             text = cleaned;
@@ -85,7 +87,6 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         }
     }
 
-    // If a time was mentioned without an explicit date, default to today.
     if time.is_some() && due_date.is_none() {
         due_date = Some(today);
     }
@@ -103,6 +104,7 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         time,
         list_hint,
         priority,
+        quadrant,
     }
 }
 
@@ -125,6 +127,31 @@ fn extract_hash_tag(input: &str) -> Option<(String, String)> {
         kept.push(tok);
     }
     found.map(|tag| (kept.join(" "), tag))
+}
+
+fn extract_quadrant(input: &str) -> Option<(String, TaskQuadrant)> {
+    let mut kept = Vec::new();
+    let mut found = None;
+    for tok in input.split_whitespace() {
+        if found.is_none() {
+            if let Some(rest) = tok.strip_prefix('!').or_else(|| tok.strip_prefix('！')) {
+                let lower = rest.to_lowercase();
+                let q = match lower.as_str() {
+                    "q1" | "一象限" => Some(TaskQuadrant::Q1UrgentImportant),
+                    "q2" | "二象限" => Some(TaskQuadrant::Q2NotUrgentImportant),
+                    "q3" | "三象限" => Some(TaskQuadrant::Q3UrgentNotImportant),
+                    "q4" | "四象限" => Some(TaskQuadrant::Q4Neither),
+                    _ => None,
+                };
+                if let Some(quad) = q {
+                    found = Some(quad);
+                    continue;
+                }
+            }
+        }
+        kept.push(tok);
+    }
+    found.map(|q| (kept.join(" "), q))
 }
 
 fn extract_priority(input: &str) -> Option<(String, TaskPriority)> {
