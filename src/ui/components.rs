@@ -213,6 +213,21 @@ pub fn sidebar_row(
     badge_color: Color32,
     p: Palette,
 ) -> bool {
+    sidebar_row_resp(ui, icon, label, count, selected, icon_color, badge_color, p).clicked()
+}
+
+/// Same as `sidebar_row`, returning the `Response` for attaching leaf context menus.
+#[allow(clippy::too_many_arguments)]
+pub fn sidebar_row_resp(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    count: usize,
+    selected: bool,
+    icon_color: Color32,
+    badge_color: Color32,
+    p: Palette,
+) -> Response {
     let desired = Vec2::new(ui.available_width(), 34.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
@@ -272,7 +287,7 @@ pub fn sidebar_row(
         );
     }
 
-    resp.clicked()
+    resp
 }
 
 /// Compact soft tinted metadata chip (date, time, list, priority, source).
@@ -366,4 +381,68 @@ pub fn handle_borderless_window_resize(
         }
     }
 }
+
+/// Snaps scaled font sizes onto clean 1px integer buckets to keep the egui GPU glyph atlas
+/// compact and prevent memory growth when adjusting widget font scales.
+#[inline]
+pub fn discrete_font_size(raw: f32) -> f32 {
+    raw.round().clamp(10.0, 22.0)
+}
+
+/// Refined Linear / Things 3 empty state card with centered vector icon badge.
+pub fn empty_state_card(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    subtitle: &str,
+    p: Palette,
+) {
+    ui.add_space(18.0);
+    egui::Frame::NONE
+        .fill(Palette::with_alpha(p.card_bg, 0.65))
+        .stroke(Stroke::new(1.0_f32, p.hairline))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(24, 26))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                ui.painter()
+                    .circle_filled(badge_rect.center(), 20.0, p.accent_soft);
+                let icon_rect = Rect::from_center_size(badge_rect.center(), Vec2::splat(18.0));
+                paint_icon(ui.painter(), icon_rect, icon, p.accent);
+                ui.add_space(8.0);
+                ui.label(RichText::new(title).size(14.5).strong().color(p.text));
+                ui.add_space(3.0);
+                ui.label(RichText::new(subtitle).size(12.0).color(p.muted));
+            });
+        });
+}
+
+/// Crisp Linear-style section divider with colored indicator dot and count pill.
+pub fn section_group_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    count: usize,
+    color: Color32,
+    p: Palette,
+) {
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+        ui.painter().circle_filled(dot.center(), 3.2, color);
+        ui.label(RichText::new(title).size(12.0).strong().color(color));
+        egui::Frame::NONE
+            .fill(Palette::with_alpha(color, 0.14))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(6, 1))
+            .show(ui, |ui| {
+                ui.label(RichText::new(count.to_string()).size(10.5).strong().color(color));
+            });
+        ui.add_space(4.0);
+        let avail = ui.available_width().max(12.0);
+        let (line, _) = ui.allocate_exact_size(Vec2::new(avail, 1.0), Sense::hover());
+        ui.painter().rect_filled(line, CornerRadius::ZERO, p.hairline);
+    });
+}
+
 

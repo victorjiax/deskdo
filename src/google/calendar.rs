@@ -272,6 +272,118 @@ impl<'a> GoogleCalendarClient<'a> {
         let created: ApiEvent = resp.json().await?;
         Ok(created.id)
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_event(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+        summary: &str,
+        description: Option<&str>,
+        start_date: NaiveDate,
+        start_time: Option<NaiveTime>,
+        end_time: Option<NaiveTime>,
+        all_day: bool,
+    ) -> Result<(), CalendarApiError> {
+        let encoded_cal_id =
+            url::form_urlencoded::byte_serialize(calendar_id.as_bytes()).collect::<String>();
+        let encoded_ev_id =
+            url::form_urlencoded::byte_serialize(event_id.as_bytes()).collect::<String>();
+
+        let (start, end) = if all_day || start_time.is_none() {
+            let end_exclusive = start_date + Duration::days(1);
+            (
+                CreateEventDateTime {
+                    date: Some(start_date.format("%Y-%m-%d").to_string()),
+                    date_time: None,
+                },
+                CreateEventDateTime {
+                    date: Some(end_exclusive.format("%Y-%m-%d").to_string()),
+                    date_time: None,
+                },
+            )
+        } else {
+            let st = start_time.unwrap();
+            let et = end_time.unwrap_or_else(|| {
+                let dt = NaiveDateTime::new(start_date, st) + Duration::hours(1);
+                dt.time()
+            });
+            let start_local = Local
+                .from_local_datetime(&NaiveDateTime::new(start_date, st))
+                .single()
+                .unwrap_or_else(Local::now);
+            let end_date = if et <= st {
+                start_date + Duration::days(1)
+            } else {
+                start_date
+            };
+            let end_local = Local
+                .from_local_datetime(&NaiveDateTime::new(end_date, et))
+                .single()
+                .unwrap_or(start_local + Duration::hours(1));
+            (
+                CreateEventDateTime {
+                    date: None,
+                    date_time: Some(start_local.to_rfc3339()),
+                },
+                CreateEventDateTime {
+                    date: None,
+                    date_time: Some(end_local.to_rfc3339()),
+                },
+            )
+        };
+
+        let resp = self
+            .http
+            .patch(format!(
+                "{CALENDAR_API_BASE}/calendars/{encoded_cal_id}/events/{encoded_ev_id}"
+            ))
+            .bearer_auth(self.access_token)
+            .json(&CreateEventBody {
+                summary,
+                description,
+                start,
+                end,
+            })
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(CalendarApiError::Api {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn delete_event(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+    ) -> Result<(), CalendarApiError> {
+        let encoded_cal_id =
+            url::form_urlencoded::byte_serialize(calendar_id.as_bytes()).collect::<String>();
+        let encoded_ev_id =
+            url::form_urlencoded::byte_serialize(event_id.as_bytes()).collect::<String>();
+
+        let resp = self
+            .http
+            .delete(format!(
+                "{CALENDAR_API_BASE}/calendars/{encoded_cal_id}/events/{encoded_ev_id}"
+            ))
+            .bearer_auth(self.access_token)
+            .send()
+            .await?;
+
+        if !resp.status().is_success() && resp.status().as_u16() != 404 && resp.status().as_u16() != 410 {
+            return Err(CalendarApiError::Api {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(())
+    }
 }
 
 fn convert_api_event(item: ApiEvent, calendar: &CalendarInfo) -> Option<CalendarEvent> {

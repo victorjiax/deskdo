@@ -26,6 +26,15 @@ use tokio::sync::mpsc::UnboundedSender;
 
 static NOTO_SC_SUBSET: &[u8] = include_bytes!("../../assets/noto_sc_subset.otf");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SettingsTab {
+    #[default]
+    Account,
+    Appearance,
+    Widgets,
+    Data,
+}
+
 pub struct TaskEditDraft {
     pub task_id: String,
     pub title: String,
@@ -34,6 +43,16 @@ pub struct TaskEditDraft {
     pub time_text: String,
     pub priority: TaskPriority,
     pub quadrant: TaskQuadrant,
+}
+
+pub struct EventEditDraft {
+    pub event_id: String,
+    pub summary: String,
+    pub description: String,
+    pub date_text: String,
+    pub start_time_text: String,
+    pub end_time_text: String,
+    pub all_day: bool,
 }
 
 #[derive(Default)]
@@ -68,10 +87,12 @@ pub struct DeskDoApp {
     pub search_query: String,
     pub focus_search_requested: bool,
     pub show_settings: bool,
+    pub settings_tab: SettingsTab,
     pub show_oauth_wizard: bool,
     pub oauth_json_paste: String,
     pub data_dir_input: String,
     pub new_list_name: String,
+    pub rename_list_target: Option<(String, String)>,
     pub inline_list_quick_add: String,
     pub matrix_quick_inputs: [String; 4],
     pub matrix_show_all_active: bool,
@@ -88,15 +109,19 @@ pub struct DeskDoApp {
     pub quadrant_widget_add_open: bool,
     pub quadrant_widget_due_mode: u8,
 
-    // Editing, Pomodoro & Reminders
+    // Editing, Subtasks, Pomodoro & Reminders
     pub quick_add: QuickAddState,
     pub edit_draft: Option<TaskEditDraft>,
+    pub event_edit_draft: Option<EventEditDraft>,
+    pub subtask_input: String,
     pub pending_undo: Option<PendingUndo>,
     pub status_banner: Option<(String, Instant)>,
     pub pomodoro: PomodoroState,
     pub last_pomodoro_tick: Instant,
     pub last_reminder_check: Instant,
+    pub last_reminder_day: NaiveDate,
     pub notified_reminders: HashSet<String>,
+    pub last_tray_tooltip: String,
 
     // Timers & lightweight housekeeping
     pub last_auto_sync: Instant,
@@ -182,10 +207,12 @@ impl DeskDoApp {
             search_query: String::new(),
             focus_search_requested: false,
             show_settings: false,
+            settings_tab: SettingsTab::Account,
             show_oauth_wizard: false,
             oauth_json_paste: String::new(),
             data_dir_input,
             new_list_name: String::new(),
+            rename_list_target: None,
             inline_list_quick_add: String::new(),
             matrix_quick_inputs: Default::default(),
             matrix_show_all_active: true,
@@ -201,12 +228,16 @@ impl DeskDoApp {
             quadrant_widget_due_mode: 0,
             quick_add: QuickAddState::default(),
             edit_draft: None,
+            event_edit_draft: None,
+            subtask_input: String::new(),
             pending_undo: None,
             status_banner: None,
             pomodoro: PomodoroState::default(),
             last_pomodoro_tick: Instant::now(),
             last_reminder_check: Instant::now(),
+            last_reminder_day: today,
             notified_reminders: HashSet::new(),
+            last_tray_tooltip: String::new(),
             last_auto_sync: Instant::now(),
             widget_style_applied: false,
             quadrant_widget_style_applied: false,
@@ -668,11 +699,40 @@ impl DeskDoApp {
                     self.quadrant_widget_style_applied = false;
                     self.save_config();
                 }
+                PlatformEvent::TrayTogglePomodoro => {
+                    self.pomodoro.toggle();
+                    self.sync_tray_tooltip();
+                }
                 PlatformEvent::TraySyncNow => self.trigger_sync(),
                 PlatformEvent::TrayQuit => {
                     self.quit_cleanly();
                 }
             }
+        }
+    }
+
+    fn sync_tray_tooltip(&mut self) {
+        let today = Local::now().date_naive();
+        let today_cnt = self
+            .cache
+            .tasks
+            .iter()
+            .filter(|t| t.is_active() && (t.due_date == Some(today) || t.is_overdue(today)))
+            .count();
+        let tip = if self.pomodoro.running {
+            let phase = if self.pomodoro.is_break { "休息" } else { "专注" };
+            format!(
+                "DeskDo — {phase} {} · 今日 {today_cnt} 项待办",
+                self.pomodoro.formatted()
+            )
+        } else if today_cnt > 0 {
+            format!("DeskDo — 今日 {today_cnt} 项待办")
+        } else {
+            "DeskDo — 今日待办已清空".to_string()
+        };
+        if tip != self.last_tray_tooltip {
+            self.last_tray_tooltip = tip.clone();
+            platform::update_tray_tooltip(&tip);
         }
     }
 
@@ -694,6 +754,10 @@ impl DeskDoApp {
                 self.quick_add.open = false;
             } else if self.show_settings {
                 self.show_settings = false;
+            } else if self.event_edit_draft.is_some() {
+                self.event_edit_draft = None;
+            } else if self.edit_draft.is_some() {
+                self.edit_draft = None;
             }
         }
     }
@@ -707,7 +771,15 @@ impl eframe::App for DeskDoApp {
 
         if !self.initial_ram_trimmed && self.frame_count >= 5 {
             self.initial_ram_trimmed = true;
+            self.sync_tray_tooltip();
             platform::trim_process_working_set();
+        }
+
+        // Daily midnight rollover cleanup so `notified_reminders` never grows across weeks
+        let cur_day = Local::now().date_naive();
+        if cur_day != self.last_reminder_day {
+            self.last_reminder_day = cur_day;
+            self.notified_reminders.clear();
         }
 
         // Pomodoro 1-second timer tick (only schedules repaint while actively running!)
@@ -730,16 +802,18 @@ impl eframe::App for DeskDoApp {
                     platform::send_desktop_notification(title, body);
                     self.set_banner(format!("{title} {body}"));
                 }
+                self.sync_tray_tooltip();
             }
             ctx.request_repaint_after(StdDuration::from_secs(1));
         } else {
             self.last_pomodoro_tick = Instant::now();
         }
 
-        // Periodic upcoming reminder check every 30s
+        // Periodic upcoming reminder & tray tooltip refresh every 30s
         if self.last_reminder_check.elapsed() >= StdDuration::from_secs(30) {
             self.last_reminder_check = Instant::now();
             self.check_upcoming_reminders();
+            self.sync_tray_tooltip();
         }
 
         if let Some((_, ts)) = &self.status_banner {

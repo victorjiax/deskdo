@@ -257,6 +257,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 } else {
                     Some(app.quick_add.notes.trim().to_string())
                 };
+                let enqueue = crate::platform::has_saved_tokens();
                 if app.quick_add.create_as_event {
                     let cal_id = app
                         .quick_add
@@ -274,7 +275,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         effective_time,
                         None,
                         all_day,
-                        true,
+                        enqueue,
                     );
                 } else {
                     let list_id = app
@@ -291,7 +292,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         effective_priority,
                         effective_quadrant,
                         None,
-                        true,
+                        enqueue,
                     );
                 }
                 app.save_cache();

@@ -154,6 +154,41 @@ impl<'a> GoogleTasksClient<'a> {
         })
     }
 
+    pub async fn rename_task_list(&self, list_id: &str, title: &str) -> Result<(), TasksApiError> {
+        let resp = self
+            .http
+            .patch(format!("{TASKS_API_BASE}/users/@me/lists/{list_id}"))
+            .bearer_auth(self.access_token)
+            .json(&CreateListBody { title })
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(TasksApiError::Api {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn delete_task_list(&self, list_id: &str) -> Result<(), TasksApiError> {
+        let resp = self
+            .http
+            .delete(format!("{TASKS_API_BASE}/users/@me/lists/{list_id}"))
+            .bearer_auth(self.access_token)
+            .send()
+            .await?;
+
+        if !resp.status().is_success() && resp.status().as_u16() != 404 {
+            return Err(TasksApiError::Api {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(())
+    }
+
     pub async fn list_tasks(
         &self,
         list_id: &str,

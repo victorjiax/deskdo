@@ -176,10 +176,129 @@ fn e2e_local_mode_demo_cleanup_and_portable_data_dir() {
     let mut reloaded = store.load_cache();
     assert!(!reloaded.is_demo_data);
     assert!(reloaded.tasks.iter().any(|t| t.id == user_task.id));
-    assert!(reloaded.delete_calendar_event(&ev.id));
+    assert!(reloaded.delete_calendar_event(&ev.id, false));
     assert!(reloaded.events.is_empty());
+    // Pure local offline mode must NEVER accumulate dead PendingOps
+    assert!(reloaded.pending_ops.is_empty());
 
     let _ = std::fs::remove_dir_all(dir_a);
     let _ = std::fs::remove_dir_all(dir_b);
 }
 
+#[test]
+fn e2e_subtasks_list_crud_and_calendar_event_edit_delete() {
+    let mut cache = sample_data::build_demo_data();
+    cache.clear_demo_data();
+    assert!(cache.pending_ops.is_empty());
+
+    // 1. Task list CRUD (add, rename, delete, last-list guard)
+    let work = cache.add_task_list("工作清单".into(), true);
+    assert!(cache.rename_task_list(&work.id, "核心项目".into(), true));
+    assert_eq!(
+        cache
+            .task_lists
+            .iter()
+            .find(|l| l.id == work.id)
+            .unwrap()
+            .title,
+        "核心项目"
+    );
+    assert!(cache
+        .pending_ops
+        .iter()
+        .any(|q| matches!(&q.op, PendingOp::RenameList { title, .. } if title == "核心项目")));
+
+    // 2. Parent task + Subtasks
+    let today = Local::now().date_naive();
+    let parent = cache.add_task_in_quadrant(
+        work.id.clone(),
+        "发布 DeskDo v0.1.0".into(),
+        None,
+        Some(today),
+        None,
+        TaskPriority::High,
+        TaskQuadrant::Q1UrgentImportant,
+        None,
+        true,
+    );
+    let sub1 = cache.add_task_in_quadrant(
+        work.id.clone(),
+        "编译 Windows x64".into(),
+        None,
+        None,
+        None,
+        TaskPriority::Medium,
+        TaskQuadrant::Q1UrgentImportant,
+        Some(parent.id.clone()),
+        true,
+    );
+    let sub2 = cache.add_task_in_quadrant(
+        work.id.clone(),
+        "验证内存占用".into(),
+        None,
+        None,
+        None,
+        TaskPriority::Medium,
+        TaskQuadrant::Q1UrgentImportant,
+        Some(parent.id.clone()),
+        true,
+    );
+    assert_eq!(cache.subtasks_of(&parent.id).len(), 2);
+    cache.set_task_status(&sub1.id, TaskStatus::Completed, true);
+    assert_eq!(
+        cache
+            .subtasks_of(&parent.id)
+            .iter()
+            .filter(|s| s.is_completed())
+            .count(),
+        1
+    );
+    cache.delete_task(&sub2.id, true);
+    assert_eq!(cache.subtasks_of(&parent.id).len(), 1);
+
+    // Deleting the list removes it and queues DeleteList; last remaining list cannot be deleted
+    assert!(cache.delete_task_list(&work.id, true));
+    assert!(cache
+        .pending_ops
+        .iter()
+        .any(|q| matches!(&q.op, PendingOp::DeleteList { list_id } if list_id == &work.id)));
+    let last_id = cache.task_lists[0].id.clone();
+    assert!(!cache.delete_task_list(&last_id, true));
+
+    // 3. Calendar event update & delete with Google sync ops
+    let cal_id = cache.calendars[0].id.clone();
+    let ev = cache.add_calendar_event(
+        cal_id,
+        "架构评审".into(),
+        Some("初始议程".into()),
+        today,
+        NaiveTime::from_hms_opt(14, 0, 0),
+        NaiveTime::from_hms_opt(15, 0, 0),
+        false,
+        true,
+    );
+    assert!(cache.update_calendar_event(
+        &ev.id,
+        "架构终审".into(),
+        Some("已更新议程".into()),
+        today + Duration::days(1),
+        NaiveTime::from_hms_opt(10, 30, 0),
+        NaiveTime::from_hms_opt(11, 30, 0),
+        false,
+        true,
+    ));
+    let updated = cache.events.iter().find(|e| e.id == ev.id).unwrap();
+    assert_eq!(updated.summary, "架构终审");
+    assert_eq!(updated.start_date, today + Duration::days(1));
+    assert!(cache
+        .pending_ops
+        .iter()
+        .any(|q| matches!(&q.op, PendingOp::UpdateCalendarEvent { summary, .. } if summary == "架构终审")));
+
+    assert!(cache.delete_calendar_event(&ev.id, true));
+    assert!(cache.events.is_empty());
+    assert!(cache
+        .pending_ops
+        .iter()
+        .any(|q| matches!(&q.op, PendingOp::DeleteCalendarEvent { event_id, .. } if event_id == &ev.id)));
+}

@@ -3,7 +3,9 @@ use crate::model::{TaskPriority, TaskQuadrant};
 use crate::nlp::parse_quick_add;
 use crate::platform::QUADRANT_WIDGET_WINDOW_TITLE;
 use crate::theme::Palette;
-use crate::ui::components::{circular_checkbox, handle_borderless_window_resize, icon_button};
+use crate::ui::components::{
+    circular_checkbox, discrete_font_size, handle_borderless_window_resize, icon_button,
+};
 use crate::ui::icon::app_icon_data;
 use crate::ui::icons::Icon;
 use crate::ui::DeskDoApp;
@@ -176,7 +178,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                 .horizontal(|ui| {
                                     ui.label(
                                         RichText::new(i18n.pick("四象限待办", "Eisenhower Matrix"))
-                                            .size(15.0 * scale)
+                                            .size(discrete_font_size(15.0 * scale))
                                             .strong()
                                             .color(p.text),
                                     );
@@ -184,7 +186,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                         app.cache.tasks.iter().filter(|t| t.is_active()).count();
                                     ui.label(
                                         RichText::new(format!("· {active_total}"))
-                                            .size(11.5 * scale)
+                                            .size(discrete_font_size(11.5 * scale))
                                             .color(p.muted),
                                     );
 
@@ -293,7 +295,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                 undo.task_title,
                                                 secs
                                             ))
-                                            .size(11.0 * scale)
+                                            .size(discrete_font_size(11.0 * scale))
                                             .color(p.text),
                                         );
                                         if ui
@@ -377,7 +379,9 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                     .add(
                                                         egui::Label::new(
                                                             RichText::new(title)
-                                                                .size(11.5 * scale)
+                                                                .size(discrete_font_size(
+                                                                    11.5 * scale,
+                                                                ))
                                                                 .strong()
                                                                 .color(q_col),
                                                         )
@@ -412,7 +416,9 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                         }
                                                         ui.label(
                                                             RichText::new(tasks.len().to_string())
-                                                                .size(10.5 * scale)
+                                                                .size(discrete_font_size(
+                                                                    10.5 * scale,
+                                                                ))
                                                                 .color(p.muted),
                                                         );
                                                     },
@@ -428,7 +434,9 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                     if tasks.is_empty() {
                                                         ui.label(
                                                             RichText::new(i18n.pick("暂无待办", "Empty"))
-                                                                .size(10.5 * scale)
+                                                                .size(discrete_font_size(
+                                                                    10.5 * scale,
+                                                                ))
                                                                 .color(Palette::with_alpha(
                                                                     p.muted, 0.55,
                                                                 )),
@@ -452,7 +460,9 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                     let mut rt = RichText::new(
                                                                         &t.title,
                                                                     )
-                                                                    .size(11.5 * scale)
+                                                                    .size(discrete_font_size(
+                                                                        11.5 * scale,
+                                                                    ))
                                                                     .color(p.text);
                                                                     if t.is_overdue(today) {
                                                                         rt = rt.color(p.danger);

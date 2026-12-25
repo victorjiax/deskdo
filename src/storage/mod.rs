@@ -318,6 +318,9 @@ impl CachedData {
         self.local_reminder_times.retain(|k, _| !is_demo_id(k));
         self.pending_ops.retain(|r| match &r.op {
             PendingOp::CreateList { local_id, .. } => !is_demo_id(local_id),
+            PendingOp::RenameList { list_id, .. } | PendingOp::DeleteList { list_id } => {
+                !is_demo_id(list_id)
+            }
             PendingOp::CreateTask { local_id, .. } => !is_demo_id(local_id),
             PendingOp::UpdateTask { task_id, list_id, .. } => {
                 !is_demo_id(task_id) && !is_demo_id(list_id)
@@ -326,6 +329,8 @@ impl CachedData {
                 !is_demo_id(task_id) && !is_demo_id(list_id)
             }
             PendingOp::CreateCalendarEvent { local_id, .. } => !is_demo_id(local_id),
+            PendingOp::UpdateCalendarEvent { event_id, .. }
+            | PendingOp::DeleteCalendarEvent { event_id, .. } => !is_demo_id(event_id),
         });
     }
 
@@ -356,6 +361,50 @@ impl CachedData {
             self.enqueue(PendingOp::CreateList { local_id, title });
         }
         list
+    }
+
+    pub fn rename_task_list(&mut self, list_id: &str, new_title: String, enqueue_sync: bool) -> bool {
+        let trimmed = new_title.trim().to_string();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Some(list) = self.task_lists.iter_mut().find(|l| l.id == list_id) else {
+            return false;
+        };
+        list.title = trimmed.clone();
+        list.updated = Some(Utc::now());
+        if enqueue_sync && !self.is_demo_data && !is_demo_id(list_id) {
+            self.enqueue(PendingOp::RenameList {
+                list_id: list_id.to_string(),
+                title: trimmed,
+            });
+        }
+        true
+    }
+
+    pub fn delete_task_list(&mut self, list_id: &str, enqueue_sync: bool) -> bool {
+        if self.task_lists.len() <= 1 {
+            return false;
+        }
+        let before = self.task_lists.len();
+        self.task_lists.retain(|l| l.id != list_id);
+        if self.task_lists.len() == before {
+            return false;
+        }
+        self.tasks.retain(|t| t.list_id != list_id);
+        if enqueue_sync && !self.is_demo_data && !is_demo_id(list_id) {
+            self.enqueue(PendingOp::DeleteList {
+                list_id: list_id.to_string(),
+            });
+        }
+        true
+    }
+
+    pub fn subtasks_of<'a>(&'a self, parent_id: &str) -> Vec<&'a TaskItem> {
+        self.tasks
+            .iter()
+            .filter(|t| !t.deleted && t.parent_id.as_deref() == Some(parent_id))
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -651,10 +700,57 @@ impl CachedData {
         ev
     }
 
-    pub fn delete_calendar_event(&mut self, event_id: &str) -> bool {
-        let before = self.events.len();
-        self.events.retain(|e| e.id != event_id);
-        self.events.len() != before
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_calendar_event(
+        &mut self,
+        event_id: &str,
+        summary: String,
+        description: Option<String>,
+        start_date: NaiveDate,
+        start_time: Option<NaiveTime>,
+        end_time: Option<NaiveTime>,
+        all_day: bool,
+        enqueue_sync: bool,
+    ) -> bool {
+        let Some(ev) = self.events.iter_mut().find(|e| e.id == event_id) else {
+            return false;
+        };
+        ev.summary = summary.clone();
+        ev.description = description.clone();
+        ev.start_date = start_date;
+        ev.end_date = start_date;
+        ev.all_day = all_day;
+        ev.start_time = if all_day { None } else { start_time };
+        ev.end_time = if all_day { None } else { end_time };
+        let calendar_id = ev.calendar_id.clone();
+
+        if enqueue_sync && !self.is_demo_data && !is_demo_id(event_id) {
+            self.enqueue(PendingOp::UpdateCalendarEvent {
+                event_id: event_id.to_string(),
+                calendar_id,
+                summary,
+                description,
+                start_date,
+                start_time,
+                end_time,
+                all_day,
+            });
+        }
+        true
+    }
+
+    pub fn delete_calendar_event(&mut self, event_id: &str, enqueue_sync: bool) -> bool {
+        let Some(pos) = self.events.iter().position(|e| e.id == event_id) else {
+            return false;
+        };
+        let removed = self.events.remove(pos);
+        if enqueue_sync && !self.is_demo_data && !is_demo_id(event_id) {
+            self.enqueue(PendingOp::DeleteCalendarEvent {
+                calendar_id: removed.calendar_id,
+                event_id: removed.id,
+            });
+        }
+        true
     }
 
     pub fn sorted_tasks<'a>(&'a self, filter: impl Fn(&TaskItem) -> bool) -> Vec<&'a TaskItem> {

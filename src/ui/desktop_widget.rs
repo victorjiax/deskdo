@@ -3,7 +3,9 @@ use crate::model::TaskPriority;
 use crate::nlp::parse_quick_add;
 use crate::platform::WIDGET_WINDOW_TITLE;
 use crate::theme::{parse_hex_color, Palette};
-use crate::ui::components::{circular_checkbox, handle_borderless_window_resize, icon_button};
+use crate::ui::components::{
+    circular_checkbox, discrete_font_size, handle_borderless_window_resize, icon_button,
+};
 use crate::ui::icon::app_icon_data;
 use crate::ui::icons::Icon;
 use crate::ui::main_window::{month_grid_days, priority_color, shift_month};
@@ -173,7 +175,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     };
                                     ui.label(
                                         RichText::new(title)
-                                            .size(16.0 * scale)
+                                            .size(discrete_font_size(16.0 * scale))
                                             .strong()
                                             .color(p.text),
                                     );
@@ -194,7 +196,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         .add(
                                             egui::Button::new(
                                                 RichText::new(i18n.pick("今", "T"))
-                                                    .size(11.0 * scale)
+                                                    .size(discrete_font_size(11.0 * scale))
                                                     .color(p.accent),
                                             )
                                             .fill(p.accent_soft)
@@ -327,7 +329,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         r.center(),
                                         egui::Align2::CENTER_CENTER,
                                         *wd,
-                                        egui::FontId::proportional(10.5 * scale),
+                                        egui::FontId::proportional(discrete_font_size(10.5 * scale)),
                                         if is_weekend { p.accent } else { p.muted },
                                     );
                                 }
@@ -386,7 +388,9 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             num_center,
                                             egui::Align2::CENTER_CENTER,
                                             day.day().to_string(),
-                                            egui::FontId::proportional(11.5 * scale),
+                                            egui::FontId::proportional(discrete_font_size(
+                                                11.5 * scale,
+                                            )),
                                             if is_today {
                                                 Color32::WHITE
                                             } else if in_month {
@@ -471,7 +475,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         sel.format("%m/%d"),
                                         i18n.pick("日程安排", "Schedule")
                                     ))
-                                    .size(11.5 * scale)
+                                    .size(discrete_font_size(11.5 * scale))
                                     .strong()
                                     .color(p.muted),
                                 );
@@ -494,7 +498,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                 if day_events.is_empty() {
                                     ui.label(
                                         RichText::new(i18n.pick("当天暂无日程", "No events"))
-                                            .size(11.5 * scale)
+                                            .size(discrete_font_size(11.5 * scale))
                                             .color(p.muted),
                                     );
                                 } else {
@@ -523,7 +527,9 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                         ui.add(
                                                             egui::Label::new(
                                                                 RichText::new(&ev.summary)
-                                                                    .size(12.0 * scale)
+                                                                    .size(discrete_font_size(
+                                                                        12.0 * scale,
+                                                                    ))
                                                                     .strong()
                                                                     .color(p.text),
                                                             )
@@ -532,7 +538,9 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                         ui.add(
                                                             egui::Label::new(
                                                                 RichText::new(ev.time_label())
-                                                                    .size(10.5 * scale)
+                                                                    .size(discrete_font_size(
+                                                                        10.5 * scale,
+                                                                    ))
                                                                     .color(p.muted),
                                                             )
                                                             .wrap(),
@@ -548,7 +556,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     ui.add_space(7.0);
                                     ui.label(
                                         RichText::new(i18n.pick("待办事项", "Tasks"))
-                                            .size(11.5 * scale)
+                                            .size(discrete_font_size(11.5 * scale))
                                             .strong()
                                             .color(p.muted),
                                     );
@@ -569,7 +577,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                             i18n.pick("已完成", "Done"),
                                                             secs
                                                         ))
-                                                        .size(11.0 * scale)
+                                                        .size(discrete_font_size(11.0 * scale))
                                                         .color(p.text),
                                                     );
                                                     if ui
@@ -601,7 +609,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     if widget_tasks.is_empty() {
                                         ui.label(
                                             RichText::new(i18n.pick("暂无待办", "All clear"))
-                                                .size(11.5 * scale)
+                                                .size(discrete_font_size(11.5 * scale))
                                                 .color(p.muted),
                                         );
                                     } else {
@@ -620,7 +628,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                         app.toggle_task_complete(&t.id, 3);
                                                     }
                                                     let mut rt = RichText::new(&t.title)
-                                                        .size(12.0 * scale)
+                                                        .size(discrete_font_size(12.0 * scale))
                                                         .color(p.text);
                                                     if t.is_overdue(today) {
                                                         rt = rt.color(p.danger);
@@ -639,6 +647,8 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                 {
                                                     app.edit_draft =
                                                         Some(TaskEditDraft::from_task(&t));
+                                                    app.event_edit_draft = None;
+                                                    app.subtask_input.clear();
                                                     app.main_visible = true;
                                                     ctx.send_viewport_cmd(ViewportCommand::Visible(
                                                         true,
@@ -653,7 +663,10 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                     )
                                                     .clicked()
                                                 {
-                                                    app.cache.delete_task(&t.id, true);
+                                                    app.cache.delete_task(
+                                                        &t.id,
+                                                        crate::platform::has_saved_tokens(),
+                                                    );
                                                     app.save_cache();
                                                     app.trigger_sync();
                                                     ui.close_menu();
@@ -715,7 +728,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                 parsed.time,
                                                 parsed.priority.unwrap_or(TaskPriority::Medium),
                                                 None,
-                                                true,
+                                                crate::platform::has_saved_tokens(),
                                             );
                                             app.save_cache();
                                             app.trigger_sync();

@@ -131,8 +131,30 @@ pub fn spawn_sync_worker(
                     repaint_cb();
                 };
 
-                while let Some(cmd) = cmd_rx.recv().await {
-                    match cmd {
+                loop {
+                    let next_cmd = if http_slot.is_some() {
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(120),
+                            cmd_rx.recv(),
+                        )
+                        .await
+                        {
+                            Ok(Some(c)) => c,
+                            Ok(None) => break,
+                            Err(_) => {
+                                // Idle for 2 minutes: release rustls root store & TLS buffers!
+                                http_slot = None;
+                                platform::trim_process_working_set();
+                                continue;
+                            }
+                        }
+                    } else {
+                        match cmd_rx.recv().await {
+                            Some(c) => c,
+                            None => break,
+                        }
+                    };
+                    match next_cmd {
                         SyncCommand::SignIn(ctx) => {
                             emit(SyncEvent::StatusAuthenticating);
                             let http = get_http(&mut http_slot, &ctx.proxy_url);
@@ -297,6 +319,34 @@ async fn perform_full_sync(
                     }
                 }
             }
+            PendingOp::RenameList { list_id, title } => {
+                if is_demo_id(list_id) {
+                    Ok(())
+                } else {
+                    let real_list = list_id_map
+                        .get(list_id)
+                        .map(String::as_str)
+                        .unwrap_or(list_id);
+                    tasks_api
+                        .rename_task_list(real_list, title)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            }
+            PendingOp::DeleteList { list_id } => {
+                if is_demo_id(list_id) {
+                    Ok(())
+                } else {
+                    let real_list = list_id_map
+                        .get(list_id)
+                        .map(String::as_str)
+                        .unwrap_or(list_id);
+                    tasks_api
+                        .delete_task_list(real_list)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            }
             PendingOp::CreateTask {
                 local_id,
                 list_id,
@@ -416,6 +466,61 @@ async fn perform_full_sync(
                         )
                         .await
                         .map(|_| ())
+                        .map_err(|e| e.to_string())
+                }
+            }
+            PendingOp::UpdateCalendarEvent {
+                event_id,
+                calendar_id,
+                summary,
+                description,
+                start_date,
+                start_time,
+                end_time,
+                all_day,
+            } => {
+                if is_demo_id(event_id) {
+                    Ok(())
+                } else if ctx.calendar_read_only {
+                    Err("Calendar is in read-only scope mode".to_string())
+                } else {
+                    let target_cal = if is_demo_id(calendar_id) || calendar_id == "local_calendar" {
+                        "primary"
+                    } else {
+                        calendar_id.as_str()
+                    };
+                    cal_api
+                        .update_event(
+                            target_cal,
+                            event_id,
+                            summary,
+                            description.as_deref(),
+                            *start_date,
+                            *start_time,
+                            *end_time,
+                            *all_day,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            }
+            PendingOp::DeleteCalendarEvent {
+                calendar_id,
+                event_id,
+            } => {
+                if is_demo_id(event_id) {
+                    Ok(())
+                } else if ctx.calendar_read_only {
+                    Err("Calendar is in read-only scope mode".to_string())
+                } else {
+                    let target_cal = if is_demo_id(calendar_id) || calendar_id == "local_calendar" {
+                        "primary"
+                    } else {
+                        calendar_id.as_str()
+                    };
+                    cal_api
+                        .delete_event(target_cal, event_id)
+                        .await
                         .map_err(|e| e.to_string())
                 }
             }

@@ -4,8 +4,11 @@ use crate::platform::{PlatformEvent, QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
@@ -15,10 +18,11 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, KillTimer, LoadIconW, PostMessageW, RegisterClassW,
-    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, HWND_MESSAGE, IDI_APPLICATION,
-    MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    FindWindowW, GetCursorPos, GetMessageW, KillTimer, LoadIconW, PostMessageW, RegisterClassW,
+    SetForegroundWindow, SetTimer, ShowWindow, TrackPopupMenu, TranslateMessage, HWND_MESSAGE,
+    IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
 const WM_TRAYICON: u32 = WM_APP + 10;
@@ -34,6 +38,7 @@ const MENU_TOGGLE_LOCK: usize = 2004;
 const MENU_QUICK_ADD: usize = 2005;
 const MENU_SYNC_NOW: usize = 2006;
 const MENU_QUIT: usize = 2007;
+const MENU_TOGGLE_POMODORO: usize = 2008;
 
 struct TrayDispatch {
     tx: mpsc::Sender<PlatformEvent>,
@@ -42,8 +47,33 @@ struct TrayDispatch {
 
 static TRAY_DISPATCH: OnceLock<TrayDispatch> = OnceLock::new();
 static TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
+static SINGLE_INSTANCE_MUTEX: AtomicUsize = AtomicUsize::new(0);
 static WIDGET_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
 static QUADRANT_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
+
+/// Ensures only one DeskDo instance runs per Windows user session.
+/// If an instance is already running, restores & focuses its main window and returns `false`.
+pub fn acquire_single_instance_or_activate() -> bool {
+    unsafe {
+        let name = to_wide_null("Local\\DeskDoSingleInstanceMutex");
+        let handle = CreateMutexW(null(), 0, name.as_ptr());
+        if handle.is_null() {
+            return true;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let main_title = to_wide_null("DeskDo — Google Calendar & Tasks");
+            let hwnd = FindWindowW(null(), main_title.as_ptr());
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_SHOW);
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+            return false;
+        }
+        SINGLE_INSTANCE_MUTEX.store(handle as usize, Ordering::SeqCst);
+        true
+    }
+}
 
 pub fn set_widget_pin_watchdog(enabled: bool) {
     WIDGET_PIN_ACTIVE.store(enabled, Ordering::Relaxed);
@@ -70,6 +100,30 @@ pub fn cleanup_platform_services() {
         let _ = UnregisterHotKey(hwnd, HOTKEY_QUICK_ADD);
         let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_MAIN);
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+}
+
+/// Dynamically updates the Windows system tray hover tooltip (e.g. today's task count & Pomodoro).
+pub fn update_tray_tooltip(tip: &str) {
+    let raw = TRAY_HWND.load(Ordering::SeqCst);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = raw as HWND;
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_TIP;
+        let tip_w = to_wide_null(tip);
+        for (dst, src) in nid.szTip.iter_mut().zip(tip_w.iter()) {
+            *dst = *src;
+        }
+        if let Some(last) = nid.szTip.last_mut() {
+            *last = 0;
+        }
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
 
@@ -223,6 +277,7 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
 
     add_item(MENU_OPEN_MAIN, "打开主窗口 / Open DeskDo");
     add_item(MENU_QUICK_ADD, "快速添加任务 / Quick Add (Ctrl+Alt+N)");
+    add_item(MENU_TOGGLE_POMODORO, "开始/暂停番茄专注 / Toggle Pomodoro");
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     add_item(MENU_TOGGLE_WIDGET, "显示/隐藏日历桌面插件 / Calendar Widget");
     add_item(MENU_TOGGLE_QUADRANT, "显示/隐藏四象限桌面插件 / Quadrant Widget");
@@ -290,6 +345,7 @@ unsafe extern "system" fn tray_wnd_proc(
                 MENU_TOGGLE_WIDGET => emit_event(PlatformEvent::TrayToggleWidget),
                 MENU_TOGGLE_QUADRANT => emit_event(PlatformEvent::TrayToggleQuadrantWidget),
                 MENU_TOGGLE_LOCK => emit_event(PlatformEvent::TrayToggleWidgetLock),
+                MENU_TOGGLE_POMODORO => emit_event(PlatformEvent::TrayTogglePomodoro),
                 MENU_QUICK_ADD => emit_event(PlatformEvent::TrayQuickAdd),
                 MENU_SYNC_NOW => emit_event(PlatformEvent::TraySyncNow),
                 MENU_QUIT => {

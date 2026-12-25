@@ -206,6 +206,13 @@ pub enum PendingOp {
         local_id: String,
         title: String,
     },
+    RenameList {
+        list_id: String,
+        title: String,
+    },
+    DeleteList {
+        list_id: String,
+    },
     CreateTask {
         local_id: String,
         list_id: String,
@@ -235,6 +242,20 @@ pub enum PendingOp {
         start_time: Option<NaiveTime>,
         end_time: Option<NaiveTime>,
         all_day: bool,
+    },
+    UpdateCalendarEvent {
+        event_id: String,
+        calendar_id: String,
+        summary: String,
+        description: Option<String>,
+        start_date: NaiveDate,
+        start_time: Option<NaiveTime>,
+        end_time: Option<NaiveTime>,
+        all_day: bool,
+    },
+    DeleteCalendarEvent {
+        calendar_id: String,
+        event_id: String,
     },
 }
 

@@ -12,6 +12,10 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
+    if !deskdo::platform::acquire_single_instance_or_activate() {
+        return Ok(());
+    }
+
     let args: Vec<String> = std::env::args().collect();
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let mut data_dir_override: Option<std::path::PathBuf> = None;
@@ -35,8 +39,9 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("DeskDo — Google Calendar & Tasks")
             .with_icon(app_icon_data())
-            .with_inner_size([1120.0, 720.0])
-            .with_min_inner_size([820.0, 520.0])
+            .with_inner_size([1140.0, 740.0])
+            .with_min_inner_size([840.0, 540.0])
+            .with_visible(!start_minimized)
             .with_transparent(false),
         // Zero MSAA / depth / stencil buffers: egui already feather-antialiases in 2D,
         // slashing GPU/driver RAM across viewports.

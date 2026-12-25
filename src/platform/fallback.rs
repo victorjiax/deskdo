@@ -80,6 +80,12 @@ pub fn send_desktop_notification(title: &str, body: &str) {
 
 pub fn trim_process_working_set() {}
 
+pub fn acquire_single_instance_or_activate() -> bool {
+    true
+}
+
+pub fn update_tray_tooltip(_tip: &str) {}
+
 pub fn detect_system_proxy() -> Option<String> {
     for key in [
         "HTTPS_PROXY",
