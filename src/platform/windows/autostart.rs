@@ -82,3 +82,122 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
         res
     }
 }
+
+/// Automatically detects the Windows System Proxy from
+/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` (`ProxyEnable` & `ProxyServer`),
+/// or falls back to standard `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` env vars.
+/// Supports Clash/v2ray/Shadowsocks/corporate HTTP proxies with zero extra crates!
+pub fn detect_system_proxy() -> Option<String> {
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            if let Some(norm) = normalize_proxy_string(&val) {
+                return Some(norm);
+            }
+        }
+    }
+
+    unsafe {
+        let subkey = to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+        let mut hkey: HKEY = null_mut();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            return None;
+        }
+
+        // Check ProxyEnable (REG_DWORD)
+        let enable_name = to_wide_null("ProxyEnable");
+        let mut enable_val: u32 = 0;
+        let mut enable_len: u32 = std::mem::size_of::<u32>() as u32;
+        let ok_enable = RegQueryValueExW(
+            hkey,
+            enable_name.as_ptr(),
+            null(),
+            null_mut(),
+            (&mut enable_val as *mut u32).cast(),
+            &mut enable_len,
+        );
+        if ok_enable != ERROR_SUCCESS || enable_val == 0 {
+            RegCloseKey(hkey);
+            return None;
+        }
+
+        // Read ProxyServer (REG_SZ)
+        let srv_name = to_wide_null("ProxyServer");
+        let mut srv_bytes: u32 = 0;
+        let ok_sz = RegQueryValueExW(
+            hkey,
+            srv_name.as_ptr(),
+            null(),
+            null_mut(),
+            null_mut(),
+            &mut srv_bytes,
+        );
+        if ok_sz != ERROR_SUCCESS || srv_bytes == 0 || srv_bytes > 4096 {
+            RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u16; (srv_bytes as usize + 1) / 2];
+        let ok_read = RegQueryValueExW(
+            hkey,
+            srv_name.as_ptr(),
+            null(),
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut srv_bytes,
+        );
+        RegCloseKey(hkey);
+        if ok_read != ERROR_SUCCESS {
+            return None;
+        }
+        let nul_pos = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let raw = String::from_utf16_lossy(&buf[..nul_pos]);
+        normalize_proxy_string(&raw)
+    }
+}
+
+fn normalize_proxy_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Windows ProxyServer can be "http=127.0.0.1:7890;https=127.0.0.1:7890" or "127.0.0.1:7890"
+    let chosen = if trimmed.contains('=') {
+        let mut https_val = None;
+        let mut http_val = None;
+        for part in trimmed.split(';') {
+            let mut kv = part.splitn(2, '=');
+            let k = kv.next().unwrap_or("").trim().to_ascii_lowercase();
+            let v = kv.next().unwrap_or("").trim();
+            if v.is_empty() {
+                continue;
+            }
+            if k == "https" {
+                https_val = Some(v);
+            } else if k == "http" {
+                http_val = Some(v);
+            }
+        }
+        https_val.or(http_val)?
+    } else {
+        trimmed
+    };
+
+    if chosen.contains("://") {
+        Some(chosen.to_string())
+    } else {
+        Some(format!("http://{chosen}"))
+    }
+}

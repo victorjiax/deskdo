@@ -24,8 +24,8 @@ pub enum PlatformEvent {
 #[cfg(windows)]
 pub use self::windows::{
     apply_desktop_widget_window_style, cleanup_platform_services, delete_oauth_tokens,
-    ensure_widget_survives_show_desktop, is_autostart_enabled, load_oauth_tokens,
-    save_oauth_tokens, send_desktop_notification, set_autostart_enabled,
+    detect_system_proxy, ensure_widget_survives_show_desktop, is_autostart_enabled,
+    load_oauth_tokens, save_oauth_tokens, send_desktop_notification, set_autostart_enabled,
     set_quadrant_pin_watchdog, set_widget_pin_watchdog, spawn_platform_services,
     trim_process_working_set,
 };
@@ -33,8 +33,8 @@ pub use self::windows::{
 #[cfg(not(windows))]
 pub use self::fallback::{
     apply_desktop_widget_window_style, cleanup_platform_services, delete_oauth_tokens,
-    ensure_widget_survives_show_desktop, is_autostart_enabled, load_oauth_tokens,
-    save_oauth_tokens, send_desktop_notification, set_autostart_enabled,
+    detect_system_proxy, ensure_widget_survives_show_desktop, is_autostart_enabled,
+    load_oauth_tokens, save_oauth_tokens, send_desktop_notification, set_autostart_enabled,
     set_quadrant_pin_watchdog, set_widget_pin_watchdog, spawn_platform_services,
     trim_process_working_set,
 };

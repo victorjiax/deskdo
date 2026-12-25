@@ -3,7 +3,7 @@ mod credentials;
 mod desktop_pin;
 mod tray;
 
-pub use autostart::{is_autostart_enabled, set_autostart_enabled};
+pub use autostart::{detect_system_proxy, is_autostart_enabled, set_autostart_enabled};
 pub use credentials::{delete_oauth_tokens, load_oauth_tokens, save_oauth_tokens};
 pub use desktop_pin::{
     apply_desktop_widget_window_style, ensure_widget_survives_show_desktop,

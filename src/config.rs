@@ -165,6 +165,9 @@ pub struct AppConfig {
     pub use_full_system_font: bool,
     pub google_client_id: String,
     pub google_client_secret: String,
+    /// Optional HTTP/HTTPS proxy URL (e.g. "http://127.0.0.1:7890").
+    /// When empty, DeskDo automatically reads the Windows System Proxy (WinINET) and env vars.
+    pub proxy_url: String,
     pub calendar_read_only: bool,
     pub hidden_calendar_ids: HashSet<String>,
     pub widget: WidgetConfig,
@@ -188,6 +191,7 @@ impl Default for AppConfig {
             use_full_system_font: false,
             google_client_id: std::env::var("DESKDO_GOOGLE_CLIENT_ID").unwrap_or_default(),
             google_client_secret: std::env::var("DESKDO_GOOGLE_CLIENT_SECRET").unwrap_or_default(),
+            proxy_url: String::new(),
             calendar_read_only: false,
             hidden_calendar_ids: HashSet::new(),
             widget: WidgetConfig::default(),

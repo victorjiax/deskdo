@@ -12,7 +12,24 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
-    let start_minimized = std::env::args().any(|a| a == "--minimized");
+    let args: Vec<String> = std::env::args().collect();
+    let start_minimized = args.iter().any(|a| a == "--minimized");
+    let mut data_dir_override: Option<std::path::PathBuf> = None;
+    let mut idx = 1;
+    while idx < args.len() {
+        if args[idx] == "--data-dir" {
+            if let Some(next) = args.get(idx + 1) {
+                data_dir_override = Some(std::path::PathBuf::from(next));
+                idx += 2;
+                continue;
+            }
+        } else if let Some(val) = args[idx].strip_prefix("--data-dir=") {
+            if !val.trim().is_empty() {
+                data_dir_override = Some(std::path::PathBuf::from(val.trim()));
+            }
+        }
+        idx += 1;
+    }
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -33,6 +50,12 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "DeskDo",
         native_options,
-        Box::new(move |cc| Ok(Box::new(DeskDoApp::new(cc, start_minimized)))),
+        Box::new(move |cc| {
+            Ok(Box::new(DeskDoApp::new(
+                cc,
+                start_minimized,
+                data_dir_override,
+            )))
+        }),
     )
 }

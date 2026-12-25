@@ -44,8 +44,8 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     ui.add(
                         egui::Label::new(
                             RichText::new(i18n.pick(
-                                "纯本地直连 Google API（无任何中转服务器），登录令牌加密保存在 Windows 凭据管理器中。",
-                                "Connects directly to Google APIs with zero backend servers. Tokens are stored encrypted in Windows Credential Manager.",
+                                "支持纯本地离线使用（无需登录），也可直连 Google API 双向同步（无任何中转服务器，令牌加密存于 Windows 凭据管理器）。",
+                                "Works 100% locally without sign-in, or syncs directly with Google APIs (zero backend servers, encrypted in Windows Credential Manager).",
                             ))
                             .size(12.0)
                             .color(p.muted),
@@ -54,7 +54,7 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     );
                     ui.add_space(8.0);
 
-                    // Primary Action Row: Always-clickable 1-click Google Sign-in!
+                    // Primary Action Row: Always-clickable 1-click Google Sign-in + Local Mode!
                     ui.horizontal_wrapped(|ui| {
                         if !has_tokens {
                             if accent_button(
@@ -111,6 +111,19 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                     app.set_banner(msg);
                                 }
                             }
+
+                            if app.cache.is_demo_data
+                                && surface_button(
+                                    ui,
+                                    None,
+                                    i18n.pick("清空示例，纯本地使用", "Use Locally (Clear Demo)"),
+                                    true,
+                                    p,
+                                )
+                                .clicked()
+                            {
+                                app.switch_to_local_mode();
+                            }
                         } else {
                             if surface_button(
                                 ui,
@@ -125,7 +138,7 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                             }
                             if ui
                                 .button(
-                                    RichText::new(i18n.pick("退出并清除令牌", "Sign Out & Revoke"))
+                                    RichText::new(i18n.pick("退出并切换本地模式", "Sign Out (Keep Local)"))
                                         .color(p.danger),
                                 )
                                 .clicked()
@@ -134,6 +147,71 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                             }
                         }
                     });
+
+                    // Show last sync error persistently inside Settings for easy debugging
+                    if let SyncStatus::Error(err) | SyncStatus::Offline(err) = &app.sync_status {
+                        ui.add_space(6.0);
+                        egui::Frame::NONE
+                            .fill(Palette::with_alpha(p.danger, 0.12))
+                            .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.danger, 0.45)))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "{}: {err}",
+                                            i18n.pick("最近同步异常", "Last Sync Error")
+                                        ))
+                                        .size(11.5)
+                                        .color(p.danger),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    }
+
+                    // HTTP Proxy configuration (auto-detects Windows System Proxy + optional manual override)
+                    ui.add_space(8.0);
+                    let detected_proxy = platform::detect_system_proxy();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(i18n.pick("网络代理（留空自动读取系统代理）：", "HTTP Proxy (blank = auto system proxy):"))
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut app.config.proxy_url)
+                                    .desired_width(220.0)
+                                    .hint_text("http://127.0.0.1:7890"),
+                            )
+                            .changed()
+                        {
+                            app.save_config();
+                        }
+                    });
+                    let proxy_hint = match &detected_proxy {
+                        Some(pr) if app.config.proxy_url.trim().is_empty() => {
+                            if i18n.is_zh() {
+                                format!("✓ 已自动检测到 Windows 系统代理：{pr}")
+                            } else {
+                                format!("✓ Auto-detected system proxy: {pr}")
+                            }
+                        }
+                        None if app.config.proxy_url.trim().is_empty() => i18n
+                            .pick(
+                                "当前未检测到系统代理（将直连 Google API；如用 Clash/v2ray 请开启系统代理或在此填入端口）",
+                                "No system proxy detected (direct connection).",
+                            )
+                            .to_string(),
+                        _ => format!(
+                            "{}: {}",
+                            i18n.pick("当前使用手动代理", "Using manual proxy"),
+                            app.config.proxy_url.trim()
+                        ),
+                    };
+                    ui.label(RichText::new(proxy_hint).size(11.0).color(p.muted));
 
                     // Guided Browser OAuth Setup Wizard (shown when no Client ID is set yet or expanded)
                     if !has_tokens && (eff_id.is_empty() || app.show_oauth_wizard) {
@@ -652,14 +730,60 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                         )
                         .wrap(),
                     );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(i18n.pick(
+                            "便携数据目录（默认保存在 exe 同级 deskdo_data 目录，支持命令行 --data-dir 指定）：",
+                            "Portable Data Directory (defaults to deskdo_data next to exe; supports --data-dir):",
+                        ))
+                        .size(12.0)
+                        .strong()
+                        .color(p.text),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.data_dir_input)
+                                .desired_width(340.0)
+                                .hint_text(r"D:\DeskDo\data"),
+                        );
+                        if surface_button(
+                            ui,
+                            None,
+                            i18n.pick("应用并迁移", "Apply & Migrate"),
+                            !app.data_dir_input.trim().is_empty(),
+                            p,
+                        )
+                        .clicked()
+                        {
+                            let target = std::path::PathBuf::from(app.data_dir_input.trim());
+                            app.apply_custom_data_dir(target, true);
+                        }
+                        if surface_button(
+                            ui,
+                            None,
+                            i18n.pick("恢复 exe 目录", "Reset to Exe Dir"),
+                            true,
+                            p,
+                        )
+                        .clicked()
+                        {
+                            if let Some(def_dir) = crate::storage::LocalStore::default_exe_data_dir()
+                            {
+                                app.apply_custom_data_dir(def_dir, false);
+                            }
+                        }
+                        if ui.button(i18n.pick("打开目录", "Open")).clicked() {
+                            let _ = open::that(app.store.data_dir());
+                        }
+                    });
                     ui.add(
                         egui::Label::new(
                             RichText::new(format!(
                                 "{}: {}",
-                                i18n.pick("本地数据目录", "Data Directory"),
+                                i18n.pick("当前生效目录", "Active Directory"),
                                 app.store.data_dir().display()
                             ))
-                            .size(11.5)
+                            .size(11.0)
                             .color(p.muted),
                         )
                         .wrap(),

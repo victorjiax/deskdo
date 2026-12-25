@@ -79,3 +79,26 @@ pub fn send_desktop_notification(title: &str, body: &str) {
 }
 
 pub fn trim_process_working_set() {}
+
+pub fn detect_system_proxy() -> Option<String> {
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            let t = val.trim();
+            if !t.is_empty() {
+                if t.contains("://") {
+                    return Some(t.to_string());
+                } else {
+                    return Some(format!("http://{t}"));
+                }
+            }
+        }
+    }
+    None
+}

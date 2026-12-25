@@ -165,22 +165,34 @@ impl<'a> GoogleTasksClient<'a> {
         let mut page_token: Option<String> = None;
         let today = chrono::Local::now().date_naive();
 
+        let mut include_assigned = true;
+
         loop {
-            let mut req = self
+            let mut query_params: Vec<(&str, &str)> = vec![
+                ("maxResults", "100"),
+                ("showCompleted", "true"),
+                ("showHidden", "true"),
+            ];
+            if include_assigned {
+                query_params.push(("showAssigned", "true"));
+            }
+            if let Some(ref pt) = page_token {
+                query_params.push(("pageToken", pt.as_str()));
+            }
+
+            let resp = self
                 .http
                 .get(format!("{TASKS_API_BASE}/lists/{list_id}/tasks"))
                 .bearer_auth(self.access_token)
-                .query(&[
-                    ("maxResults", "100"),
-                    ("showCompleted", "true"),
-                    ("showHidden", "true"),
-                    ("showAssigned", "true"),
-                ]);
-            if let Some(ref pt) = page_token {
-                req = req.query(&[("pageToken", pt.as_str())]);
+                .query(&query_params)
+                .send()
+                .await?;
+            if resp.status().as_u16() == 400 && include_assigned {
+                // Some personal Google accounts / API configurations reject `showAssigned=true`;
+                // gracefully fall back to standard parameters.
+                include_assigned = false;
+                continue;
             }
-
-            let resp = req.send().await?;
             if !resp.status().is_success() {
                 return Err(TasksApiError::Api {
                     status: resp.status().as_u16(),

@@ -11,8 +11,8 @@ use crate::config::AppConfig;
 use crate::google::sync::{spawn_sync_worker, SyncCommand, SyncEvent, SyncRequestContext};
 use crate::i18n::I18n;
 use crate::model::{
-    sample_data, CachedData, CalendarLayoutMode, MainTab, PendingUndo, PomodoroState,
-    SidebarFilter, SyncStatus, TaskPriority, TaskQuadrant, TaskStatus,
+    CachedData, CalendarLayoutMode, MainTab, PendingUndo, PomodoroState, SidebarFilter, SyncStatus,
+    TaskPriority, TaskQuadrant, TaskStatus,
 };
 use crate::platform::{self, PlatformEvent, QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW_TITLE};
 use crate::storage::LocalStore;
@@ -70,6 +70,7 @@ pub struct DeskDoApp {
     pub show_settings: bool,
     pub show_oauth_wizard: bool,
     pub oauth_json_paste: String,
+    pub data_dir_input: String,
     pub new_list_name: String,
     pub inline_list_quick_add: String,
     pub matrix_quick_inputs: [String; 4],
@@ -112,9 +113,15 @@ pub struct DeskDoApp {
 }
 
 impl DeskDoApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, start_minimized: bool) -> Self {
-        let store = LocalStore::new(LocalStore::default_dir())
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        start_minimized: bool,
+        data_dir_override: Option<std::path::PathBuf>,
+    ) -> Self {
+        let resolved_dir = LocalStore::resolve_data_dir(data_dir_override.as_deref());
+        let store = LocalStore::new(resolved_dir)
             .expect("failed to initialize DeskDo local data directory");
+        let data_dir_input = store.data_dir().to_string_lossy().to_string();
         #[allow(unused_mut)]
         let mut config = store.load_config();
         #[cfg(windows)]
@@ -175,6 +182,7 @@ impl DeskDoApp {
             show_settings: false,
             show_oauth_wizard: false,
             oauth_json_paste: String::new(),
+            data_dir_input,
             new_list_name: String::new(),
             inline_list_quick_add: String::new(),
             matrix_quick_inputs: Default::default(),
@@ -310,11 +318,55 @@ impl DeskDoApp {
         self.show_oauth_wizard = true;
     }
 
+    pub fn switch_to_local_mode(&mut self) {
+        self.cache.clear_demo_data();
+        if let SidebarFilter::List(id) = &self.sidebar_filter {
+            if !self.cache.task_lists.iter().any(|l| &l.id == id) {
+                self.sidebar_filter = SidebarFilter::Today;
+            }
+        }
+        if let Some(draft) = &self.edit_draft {
+            if !self.cache.tasks.iter().any(|t| t.id == draft.task_id) {
+                self.edit_draft = None;
+            }
+        }
+        self.pending_undo = None;
+        self.save_cache();
+        let msg = self
+            .i18n()
+            .pick(
+                "已清除示例数据，已切换到纯本地离线模式（无需登录 Google 即可完整使用）",
+                "Cleared sample data — now running in Local Offline Mode.",
+            )
+            .to_string();
+        self.set_banner(msg);
+    }
+
+    pub fn apply_custom_data_dir(&mut self, new_dir: std::path::PathBuf, persist_pointer: bool) {
+        match self.store.migrate_to(new_dir, persist_pointer) {
+            Ok(()) => {
+                self.data_dir_input = self.store.data_dir().to_string_lossy().to_string();
+                self.save_config();
+                self.save_cache();
+                let msg = if self.i18n().is_zh() {
+                    format!("数据目录已切换并迁移至：{}", self.store.data_dir().display())
+                } else {
+                    format!("Data directory switched to: {}", self.store.data_dir().display())
+                };
+                self.set_banner(msg);
+            }
+            Err(e) => {
+                self.set_banner(format!("切换数据目录失败：{e}"));
+            }
+        }
+    }
+
     pub fn build_sync_context(&self) -> SyncRequestContext {
         let (client_id, client_secret) = self.effective_google_credentials();
         SyncRequestContext {
             client_id,
             client_secret,
+            proxy_url: self.config.proxy_url.clone(),
             calendar_read_only: self.config.calendar_read_only,
             hidden_calendar_ids: self.config.hidden_calendar_ids.clone(),
             anchor_date: self.main_calendar_month,
@@ -377,7 +429,8 @@ impl DeskDoApp {
             TaskStatus::NeedsAction => TaskStatus::Completed,
             TaskStatus::Completed => TaskStatus::NeedsAction,
         };
-        if let Some((title, prev)) = self.cache.set_task_status(task_id, next, true) {
+        let enqueue = platform::has_saved_tokens();
+        if let Some((title, prev)) = self.cache.set_task_status(task_id, next, enqueue) {
             self.save_cache();
             if next == TaskStatus::Completed {
                 self.pending_undo = Some(PendingUndo {
@@ -393,7 +446,7 @@ impl DeskDoApp {
             {
                 self.pending_undo = None;
             }
-            if platform::has_saved_tokens() {
+            if enqueue {
                 self.trigger_sync();
             }
         }
@@ -401,11 +454,12 @@ impl DeskDoApp {
 
     pub fn apply_undo(&mut self) {
         if let Some(undo) = self.pending_undo.take() {
+            let enqueue = platform::has_saved_tokens();
             let _ = self
                 .cache
-                .set_task_status(&undo.task_id, undo.previous_status, true);
+                .set_task_status(&undo.task_id, undo.previous_status, enqueue);
             self.save_cache();
-            if platform::has_saved_tokens() {
+            if enqueue {
                 self.trigger_sync();
             }
         }
@@ -494,20 +548,28 @@ impl DeskDoApp {
                 SyncEvent::SignedOut => {
                     self.sync_status = SyncStatus::Idle;
                     let _ = self.store.clear_cache();
-                    self.cache = sample_data::build_demo_data();
+                    self.cache = CachedData::new_local_empty();
+                    self.sidebar_filter = SidebarFilter::Today;
                     self.edit_draft = None;
+                    self.pending_undo = None;
+                    self.save_cache();
                     let msg = self
                         .i18n()
                         .pick(
-                            "已退出 Google 账号并清除本地令牌与缓存",
-                            "Signed out and cleared local tokens & cache",
+                            "已退出 Google 账号并切换到纯本地离线模式",
+                            "Signed out and switched to Local Offline Mode",
                         )
                         .to_string();
                     self.set_banner(msg);
                     platform::trim_process_working_set();
                 }
                 SyncEvent::SyncSucceeded(snap) => {
-                    self.sync_status = SyncStatus::Idle;
+                    let was_demo = self.cache.is_demo_data;
+                    let n_lists = snap.task_lists.len();
+                    let n_tasks = snap.tasks.len();
+                    let n_events = snap.events.len();
+
+                    // Completely replace demo/local cache with real Google data & wipe all demo_* metadata
                     self.cache.account_email = snap.account_email;
                     self.cache.task_lists = snap.task_lists;
                     self.cache.tasks = snap.tasks;
@@ -516,9 +578,43 @@ impl DeskDoApp {
                     self.cache.pending_ops = snap.remaining_pending_ops;
                     self.cache.last_sync_utc = Some(snap.synced_at);
                     self.cache.is_demo_data = false;
+                    self.cache.purge_demo_metadata();
+
+                    if let SidebarFilter::List(id) = &self.sidebar_filter {
+                        if !self.cache.task_lists.iter().any(|l| &l.id == id) {
+                            self.sidebar_filter = SidebarFilter::Today;
+                        }
+                    }
+                    if let Some(draft) = &self.edit_draft {
+                        if !self.cache.tasks.iter().any(|t| t.id == draft.task_id) {
+                            self.edit_draft = None;
+                        }
+                    }
+                    if let Some(undo) = &self.pending_undo {
+                        if !self.cache.tasks.iter().any(|t| t.id == undo.task_id) {
+                            self.pending_undo = None;
+                        }
+                    }
                     self.save_cache();
+
+                    if let Some(warn) = snap.warning {
+                        self.sync_status = SyncStatus::Error(warn.clone());
+                        self.set_banner(format!(
+                            "部分同步成功（{n_lists} 个清单、{n_tasks} 项待办、{n_events} 条日程）— {warn}"
+                        ));
+                    } else {
+                        self.sync_status = SyncStatus::Idle;
+                        if was_demo {
+                            self.set_banner(format!(
+                                "Google 同步成功：已同步 {n_lists} 个清单、{n_tasks} 项待办、{n_events} 条日程，示例数据已自动清除。"
+                            ));
+                        }
+                    }
                 }
-                SyncEvent::Offline(msg) => self.sync_status = SyncStatus::Offline(msg),
+                SyncEvent::Offline(msg) => {
+                    self.sync_status = SyncStatus::Offline(msg.clone());
+                    self.set_banner(msg);
+                }
                 SyncEvent::SyncFailed(msg) => {
                     self.sync_status = SyncStatus::Error(msg.clone());
                     self.set_banner(msg);

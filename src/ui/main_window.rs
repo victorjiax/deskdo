@@ -48,7 +48,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     } else if app.cache.is_demo_data {
                         i18n.pick("本地演示模式", "Demo Workspace")
                     } else {
-                        i18n.pick("未连接 Google", "Offline")
+                        i18n.pick("本地离线模式", "Local Offline Mode")
                     };
                     ui.add(egui::Label::new(RichText::new(sub).size(11.0).color(p.muted)).truncate());
                 });
@@ -489,7 +489,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
 
             ui.add_space(12.0);
 
-            // Compact Demo Banner with 1-Click Connect Google
+            // Compact Demo Banner with 1-Click Local Mode OR Connect Google
             if app.cache.is_demo_data {
                 egui::Frame::NONE
                     .fill(p.accent_soft)
@@ -497,12 +497,15 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::symmetric(14, 7))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(i18n.demo_banner())
-                                        .size(12.0)
-                                        .color(p.text_secondary),
+                                    RichText::new(i18n.pick(
+                                        "当前展示示例数据：可直接清空示例在本地离线使用，或连接 Google 同步。",
+                                        "Showing sample data: clear samples for Local Offline Mode, or connect Google.",
+                                    ))
+                                    .size(12.0)
+                                    .color(p.text_secondary),
                                 )
                                 .wrap(),
                             );
@@ -519,11 +522,93 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                     {
                                         app.connect_google_one_click();
                                     }
+                                    if surface_button(
+                                        ui,
+                                        None,
+                                        i18n.pick("清空示例，纯本地使用", "Use Locally (Clear Demo)"),
+                                        true,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.switch_to_local_mode();
+                                    }
                                 },
                             );
                         });
                     });
                 ui.add_space(10.0);
+            }
+
+            // Persistent Sync Error / Offline diagnostic banner (never silently disappears!)
+            let sync_err_opt = match &app.sync_status {
+                SyncStatus::Error(m) => Some((true, m.clone())),
+                SyncStatus::Offline(m) => Some((false, m.clone())),
+                _ => None,
+            };
+            if let Some((is_err, err_msg)) = sync_err_opt {
+                let border_col = if is_err { p.danger } else { p.warning };
+                egui::Frame::NONE
+                    .fill(Palette::with_alpha(border_col, 0.12))
+                    .stroke(Stroke::new(1.0_f32, Palette::with_alpha(border_col, 0.55)))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(14, 8))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 5.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{}：{}",
+                                        if is_err {
+                                            i18n.pick("同步失败", "Sync Failed")
+                                        } else {
+                                            i18n.pick("网络连接异常", "Network Offline")
+                                        },
+                                        err_msg
+                                    ))
+                                    .size(12.0)
+                                    .color(p.text),
+                                )
+                                .wrap(),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                if surface_button(
+                                    ui,
+                                    Some(Icon::Sync),
+                                    i18n.pick("重试同步", "Retry Sync"),
+                                    true,
+                                    p,
+                                )
+                                .clicked()
+                                {
+                                    app.trigger_sync();
+                                }
+                                if surface_button(
+                                    ui,
+                                    Some(Icon::Settings),
+                                    i18n.pick("代理与账号设置", "Proxy & Account Settings"),
+                                    true,
+                                    p,
+                                )
+                                .clicked()
+                                {
+                                    app.show_settings = true;
+                                }
+                                if ui
+                                    .small_button(i18n.pick("复制错误详情", "Copy Error"))
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(err_msg.clone());
+                                    app.set_banner(i18n.pick("已复制错误详情", "Error copied"));
+                                }
+                                if ui.small_button(i18n.pick("关闭提示", "Dismiss")).clicked() {
+                                    app.sync_status = SyncStatus::Idle;
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(8.0);
             }
 
             if let Some((banner, _)) = &app.status_banner.clone() {

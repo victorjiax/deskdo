@@ -119,3 +119,67 @@ fn e2e_pomodoro_and_calendar_and_markdown_summary() {
     let md = cache.export_today_markdown(today, true);
     assert!(md.contains("上线前复盘会"));
 }
+
+#[test]
+fn e2e_local_mode_demo_cleanup_and_portable_data_dir() {
+    let dir_a = std::env::temp_dir().join(format!("deskdo-port-a-{}", Uuid::new_v4()));
+    let dir_b = std::env::temp_dir().join(format!("deskdo-port-b-{}", Uuid::new_v4()));
+
+    // 1. CLI override resolves to specified custom directory
+    assert_eq!(LocalStore::resolve_data_dir(Some(&dir_a)), dir_a);
+
+    let mut store = LocalStore::new(dir_a.clone()).unwrap();
+    let mut cache = sample_data::build_demo_data();
+    assert!(cache.is_demo_data);
+    assert!(cache.tasks.iter().any(|t| deskdo::storage::is_demo_id(&t.id)));
+
+    // 2. Add a real local task while in demo mode, then clear demo data
+    let today = Local::now().date_naive();
+    let user_task = cache.add_task_in_quadrant(
+        "demo-list-work".into(),
+        "保留我的本地真实任务".into(),
+        None,
+        Some(today),
+        None,
+        TaskPriority::High,
+        TaskQuadrant::Q1UrgentImportant,
+        None,
+        false,
+    );
+    cache.clear_demo_data();
+    assert!(!cache.is_demo_data);
+    assert!(!cache.tasks.iter().any(|t| deskdo::storage::is_demo_id(&t.id)));
+    assert!(!cache.events.iter().any(|e| deskdo::storage::is_demo_id(&e.id)));
+    assert!(!cache.task_lists.iter().any(|l| deskdo::storage::is_demo_id(&l.id)));
+    // Real user task was preserved and remapped off the removed demo list!
+    let kept = cache.tasks.iter().find(|t| t.id == user_task.id).unwrap();
+    assert!(!deskdo::storage::is_demo_id(&kept.list_id));
+
+    // 3. Create & delete a local calendar event without Google sign-in
+    let cal_id = cache.calendars[0].id.clone();
+    let ev = cache.add_calendar_event(
+        cal_id,
+        "纯本地日程".into(),
+        None,
+        today,
+        NaiveTime::from_hms_opt(10, 0, 0),
+        NaiveTime::from_hms_opt(11, 0, 0),
+        false,
+        false,
+    );
+    assert_eq!(cache.events.len(), 1);
+    store.save_cache(&cache).unwrap();
+
+    // 4. Migrate portable data directory from dir_a -> dir_b and verify persistence
+    store.migrate_to(dir_b.clone(), false).unwrap();
+    assert_eq!(store.data_dir(), dir_b.as_path());
+    let mut reloaded = store.load_cache();
+    assert!(!reloaded.is_demo_data);
+    assert!(reloaded.tasks.iter().any(|t| t.id == user_task.id));
+    assert!(reloaded.delete_calendar_event(&ev.id));
+    assert!(reloaded.events.is_empty());
+
+    let _ = std::fs::remove_dir_all(dir_a);
+    let _ = std::fs::remove_dir_all(dir_b);
+}
+

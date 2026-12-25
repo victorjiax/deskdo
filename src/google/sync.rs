@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 pub struct SyncRequestContext {
     pub client_id: String,
     pub client_secret: String,
+    pub proxy_url: String,
     pub calendar_read_only: bool,
     pub hidden_calendar_ids: HashSet<String>,
     pub anchor_date: NaiveDate,
@@ -39,6 +40,8 @@ pub struct SyncSnapshot {
     pub events: Vec<CalendarEvent>,
     pub remaining_pending_ops: Vec<PendingOpRecord>,
     pub synced_at: chrono::DateTime<Utc>,
+    /// Non-fatal partial warning (e.g. Tasks synced OK, Calendar API not enabled yet).
+    pub warning: Option<String>,
 }
 
 #[derive(Debug)]
@@ -50,6 +53,39 @@ pub enum SyncEvent {
     SyncSucceeded(SyncSnapshot),
     SyncFailed(String),
     Offline(String),
+}
+
+fn resolve_effective_proxy(manual_proxy: &str) -> Option<String> {
+    let trimmed = manual_proxy.trim();
+    if !trimmed.is_empty() {
+        if trimmed.contains("://") {
+            return Some(trimmed.to_string());
+        } else {
+            return Some(format!("http://{trimmed}"));
+        }
+    }
+    platform::detect_system_proxy()
+}
+
+fn build_http_client(proxy: Option<&str>) -> Client {
+    let mut builder = Client::builder()
+        .user_agent("DeskDo/0.1 (Pure-Rust Windows Google Calendar & Tasks Client)")
+        .timeout(std::time::Duration::from_secs(25))
+        .pool_max_idle_per_host(1);
+
+    if let Some(proxy_url) = proxy {
+        match reqwest::Proxy::all(proxy_url) {
+            Ok(p) => {
+                tracing::info!("Using HTTP proxy for Google APIs: {proxy_url}");
+                builder = builder.proxy(p);
+            }
+            Err(e) => {
+                tracing::warn!("Invalid proxy URL '{proxy_url}': {e}");
+            }
+        }
+    }
+
+    builder.build().expect("failed to build reqwest client")
 }
 
 /// Spawns the background Tokio sync worker and returns the command sender + event receiver.
@@ -72,17 +108,22 @@ pub fn spawn_sync_worker(
                 .expect("failed to start tokio runtime");
 
             rt.block_on(async move {
-                // Lazy HTTP/TLS client so idle/demo mode allocates zero rustls root-store memory
-                let mut http_slot: Option<Client> = None;
-                fn get_http(slot: &mut Option<Client>) -> &Client {
-                    slot.get_or_insert_with(|| {
-                        Client::builder()
-                            .user_agent("DeskDo/0.1 (Pure-Rust Windows Google Calendar & Tasks Client)")
-                            .timeout(std::time::Duration::from_secs(20))
-                            .pool_max_idle_per_host(1)
-                            .build()
-                            .expect("failed to build reqwest client")
-                    })
+                // Lazy HTTP/TLS client that dynamically tracks Windows System Proxy / manual proxy
+                let mut http_slot: Option<(Option<String>, Client)> = None;
+                fn get_http<'a>(
+                    slot: &'a mut Option<(Option<String>, Client)>,
+                    manual_proxy: &str,
+                ) -> &'a Client {
+                    let effective = resolve_effective_proxy(manual_proxy);
+                    let needs_rebuild = match slot {
+                        Some((prev, _)) => *prev != effective,
+                        None => true,
+                    };
+                    if needs_rebuild {
+                        let client = build_http_client(effective.as_deref());
+                        *slot = Some((effective, client));
+                    }
+                    &slot.as_ref().unwrap().1
                 }
 
                 let emit = |ev: SyncEvent| {
@@ -94,7 +135,7 @@ pub fn spawn_sync_worker(
                     match cmd {
                         SyncCommand::SignIn(ctx) => {
                             emit(SyncEvent::StatusAuthenticating);
-                            let http = get_http(&mut http_slot);
+                            let http = get_http(&mut http_slot, &ctx.proxy_url);
                             match auth::sign_in_interactive(
                                 http,
                                 &ctx.client_id,
@@ -106,7 +147,7 @@ pub fn spawn_sync_worker(
                                 Ok(tokens) => {
                                     if let Err(e) = platform::save_oauth_tokens(&tokens) {
                                         emit(SyncEvent::SyncFailed(format!(
-                                            "Failed to save token to credential store: {e}"
+                                            "保存登录凭据失败：{e}"
                                         )));
                                         continue;
                                     }
@@ -117,12 +158,12 @@ pub fn spawn_sync_worker(
                                         Err(e) => emit(classify_error(e)),
                                     }
                                 }
-                                Err(e) => emit(SyncEvent::SyncFailed(e.to_string())),
+                                Err(e) => emit(classify_error(e.to_string())),
                             }
                         }
                         SyncCommand::SignOut => {
                             if let Ok(Some(tokens)) = platform::load_oauth_tokens() {
-                                let http = get_http(&mut http_slot);
+                                let http = get_http(&mut http_slot, "");
                                 if let Some(rt) = tokens.refresh_token.as_deref() {
                                     auth::revoke_token(http, rt).await;
                                 } else {
@@ -138,19 +179,19 @@ pub fn spawn_sync_worker(
                                 Ok(Some(t)) => t,
                                 Ok(None) => {
                                     emit(SyncEvent::SyncFailed(
-                                        "Not signed in to Google yet.".to_string(),
+                                        "尚未登录 Google 账号。".to_string(),
                                     ));
                                     continue;
                                 }
                                 Err(e) => {
                                     emit(SyncEvent::SyncFailed(format!(
-                                        "Credential read error: {e}"
+                                        "读取登录凭据失败：{e}"
                                     )));
                                     continue;
                                 }
                             };
                             emit(SyncEvent::StatusSyncing);
-                            let http = get_http(&mut http_slot);
+                            let http = get_http(&mut http_slot, &ctx.proxy_url);
                             match perform_full_sync(http, &ctx, tokens).await {
                                 Ok(snap) => emit(SyncEvent::SyncSucceeded(snap)),
                                 Err(e) => emit(classify_error(e)),
@@ -165,12 +206,40 @@ pub fn spawn_sync_worker(
     (cmd_tx, ev_rx)
 }
 
+fn friendly_google_error(service: &str, raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    if lower.contains("service_disabled")
+        || lower.contains("has not been used in project")
+        || lower.contains("is disabled")
+    {
+        return format!(
+            "{service} 未在你的 Google Cloud 项目中启用（403）— 请打开「设置 → Google 账号与同步」点击 ①/② 一键启用该 API 后等待 1 分钟重试。"
+        );
+    }
+    if lower.contains("401") || lower.contains("invalid_grant") || lower.contains("unauthenticated") {
+        return format!("{service} 授权已失效（401），请退出后重新连接 Google 账号。");
+    }
+    if lower.contains("timed out")
+        || lower.contains("connect")
+        || lower.contains("dns")
+        || lower.contains("error sending request")
+    {
+        return format!(
+            "连接 {service} 超时或网络不可达 — 如使用代理（Clash/v2ray），请确认系统代理已开启或在「设置 → 代理地址」中填写如 http://127.0.0.1:7890。详情：{raw}"
+        );
+    }
+    // Trim very long JSON error bodies for clean UI display
+    let short: String = raw.chars().take(260).collect();
+    format!("{service} 失败：{short}")
+}
+
 fn classify_error(err: String) -> SyncEvent {
     let lower = err.to_lowercase();
     if lower.contains("dns")
         || lower.contains("connect")
         || lower.contains("timed out")
         || lower.contains("network")
+        || lower.contains("超时")
     {
         SyncEvent::Offline(err)
     } else {
@@ -189,9 +258,13 @@ async fn ensure_fresh_tokens(
     let refreshed =
         auth::refresh_access_token(http, &ctx.client_id, &ctx.client_secret, &tokens)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| friendly_google_error("Google OAuth Token 刷新", &e.to_string()))?;
     let _ = platform::save_oauth_tokens(&refreshed);
     Ok(refreshed)
+}
+
+fn is_demo_id(id: &str) -> bool {
+    crate::storage::is_demo_id(id)
 }
 
 async fn perform_full_sync(
@@ -203,7 +276,8 @@ async fn perform_full_sync(
     let tasks_api = GoogleTasksClient::new(http, &tokens.access_token);
     let cal_api = GoogleCalendarClient::new(http, &tokens.access_token);
 
-    // 1. Flush offline pending operations in FIFO order, remapping temporary local IDs.
+    // 1. Flush offline pending operations in FIFO order, skipping any demo_* ops
+    //    and remapping unknown local-list-* IDs to Google's built-in "@default" list.
     let mut list_id_map: HashMap<String, String> = HashMap::new();
     let mut task_id_map: HashMap<String, String> = HashMap::new();
     let mut remaining_pending_ops = Vec::new();
@@ -211,12 +285,16 @@ async fn perform_full_sync(
     for mut rec in ctx.pending_ops.clone() {
         let res: Result<(), String> = match &rec.op {
             PendingOp::CreateList { local_id, title } => {
-                match tasks_api.create_task_list(title).await {
-                    Ok(created) => {
-                        list_id_map.insert(local_id.clone(), created.id);
-                        Ok(())
+                if is_demo_id(local_id) {
+                    Ok(())
+                } else {
+                    match tasks_api.create_task_list(title).await {
+                        Ok(created) => {
+                            list_id_map.insert(local_id.clone(), created.id);
+                            Ok(())
+                        }
+                        Err(e) => Err(e.to_string()),
                     }
-                    Err(e) => Err(e.to_string()),
                 }
             }
             PendingOp::CreateTask {
@@ -227,22 +305,33 @@ async fn perform_full_sync(
                 due_date,
                 parent_id,
             } => {
-                let real_list = list_id_map
-                    .get(list_id)
-                    .map(String::as_str)
-                    .unwrap_or(list_id);
-                let real_parent = parent_id
-                    .as_ref()
-                    .map(|p| task_id_map.get(p).map(String::as_str).unwrap_or(p));
-                match tasks_api
-                    .create_task(real_list, title, notes.as_deref(), *due_date, real_parent)
-                    .await
-                {
-                    Ok(real_id) => {
-                        task_id_map.insert(local_id.clone(), real_id);
-                        Ok(())
+                if is_demo_id(local_id) {
+                    Ok(())
+                } else {
+                    let real_list = list_id_map
+                        .get(list_id)
+                        .map(String::as_str)
+                        .unwrap_or_else(|| {
+                            if is_demo_id(list_id) || list_id.starts_with("local-list-") {
+                                "@default"
+                            } else {
+                                list_id.as_str()
+                            }
+                        });
+                    let real_parent = parent_id
+                        .as_ref()
+                        .filter(|p| !is_demo_id(p))
+                        .map(|p| task_id_map.get(p).map(String::as_str).unwrap_or(p));
+                    match tasks_api
+                        .create_task(real_list, title, notes.as_deref(), *due_date, real_parent)
+                        .await
+                    {
+                        Ok(real_id) => {
+                            task_id_map.insert(local_id.clone(), real_id);
+                            Ok(())
+                        }
+                        Err(e) => Err(e.to_string()),
                     }
-                    Err(e) => Err(e.to_string()),
                 }
             }
             PendingOp::UpdateTask {
@@ -253,42 +342,50 @@ async fn perform_full_sync(
                 due_date,
                 status,
             } => {
-                let real_list = list_id_map
-                    .get(list_id)
-                    .map(String::as_str)
-                    .unwrap_or(list_id);
-                let real_task = task_id_map
-                    .get(task_id)
-                    .map(String::as_str)
-                    .unwrap_or(task_id);
-                tasks_api
-                    .update_task(
-                        real_list,
-                        real_task,
-                        title,
-                        notes.as_deref(),
-                        *due_date,
-                        *status,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())
+                if is_demo_id(task_id) || is_demo_id(list_id) {
+                    Ok(())
+                } else {
+                    let real_list = list_id_map
+                        .get(list_id)
+                        .map(String::as_str)
+                        .unwrap_or(list_id);
+                    let real_task = task_id_map
+                        .get(task_id)
+                        .map(String::as_str)
+                        .unwrap_or(task_id);
+                    tasks_api
+                        .update_task(
+                            real_list,
+                            real_task,
+                            title,
+                            notes.as_deref(),
+                            *due_date,
+                            *status,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())
+                }
             }
             PendingOp::DeleteTask { list_id, task_id } => {
-                let real_list = list_id_map
-                    .get(list_id)
-                    .map(String::as_str)
-                    .unwrap_or(list_id);
-                let real_task = task_id_map
-                    .get(task_id)
-                    .map(String::as_str)
-                    .unwrap_or(task_id);
-                tasks_api
-                    .delete_task(real_list, real_task)
-                    .await
-                    .map_err(|e| e.to_string())
+                if is_demo_id(task_id) || is_demo_id(list_id) {
+                    Ok(())
+                } else {
+                    let real_list = list_id_map
+                        .get(list_id)
+                        .map(String::as_str)
+                        .unwrap_or(list_id);
+                    let real_task = task_id_map
+                        .get(task_id)
+                        .map(String::as_str)
+                        .unwrap_or(task_id);
+                    tasks_api
+                        .delete_task(real_list, real_task)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
             }
             PendingOp::CreateCalendarEvent {
-                local_id: _,
+                local_id,
                 calendar_id,
                 summary,
                 description,
@@ -297,12 +394,19 @@ async fn perform_full_sync(
                 end_time,
                 all_day,
             } => {
-                if ctx.calendar_read_only {
+                if is_demo_id(local_id) {
+                    Ok(())
+                } else if ctx.calendar_read_only {
                     Err("Calendar is in read-only scope mode".to_string())
                 } else {
+                    let target_cal = if is_demo_id(calendar_id) || calendar_id == "local_calendar" {
+                        "primary"
+                    } else {
+                        calendar_id.as_str()
+                    };
                     cal_api
                         .create_event(
-                            calendar_id,
+                            target_cal,
                             summary,
                             description.as_deref(),
                             *start_date,
@@ -326,59 +430,92 @@ async fn perform_full_sync(
         }
     }
 
-    // 2. Pull all Google Tasks lists and tasks
-    let task_lists = tasks_api
-        .list_task_lists()
-        .await
-        .map_err(|e| e.to_string())?;
+    // 2. Pull Google Tasks lists & tasks (tolerate partial failure so Calendar can still sync)
+    let mut warnings: Vec<String> = Vec::new();
+    let mut tasks_ok = false;
+    let mut task_lists = Vec::new();
     let mut all_tasks = Vec::new();
-    for list in &task_lists {
-        let mut items = tasks_api
-            .list_tasks(
-                &list.id,
-                &ctx.local_priorities,
-                &ctx.local_quadrants,
-                &ctx.local_reminder_times,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        all_tasks.append(&mut items);
+
+    match tasks_api.list_task_lists().await {
+        Ok(lists) => {
+            tasks_ok = true;
+            for list in &lists {
+                match tasks_api
+                    .list_tasks(
+                        &list.id,
+                        &ctx.local_priorities,
+                        &ctx.local_quadrants,
+                        &ctx.local_reminder_times,
+                    )
+                    .await
+                {
+                    Ok(mut items) => all_tasks.append(&mut items),
+                    Err(e) => {
+                        warnings.push(friendly_google_error(
+                            &format!("Google Tasks 清单「{}」", list.title),
+                            &e.to_string(),
+                        ));
+                    }
+                }
+            }
+            task_lists = lists;
+        }
+        Err(e) => {
+            warnings.push(friendly_google_error("Google Tasks API", &e.to_string()));
+        }
     }
 
-    // 3. Pull Google Calendars and events in a 4-month window around anchor_date
-    let calendars = cal_api
-        .list_calendars()
-        .await
-        .map_err(|e| e.to_string())?;
-    let account_email = calendars
-        .iter()
-        .find(|c| c.primary)
-        .map(|c| c.id.clone());
-
-    let anchor_dt = ctx
-        .anchor_date
-        .and_hms_opt(0, 0, 0)
-        .unwrap()
-        .and_utc();
-    let time_min = anchor_dt - Duration::days(45);
-    let time_max = anchor_dt + Duration::days(90);
-
+    // 3. Pull Google Calendars & events in a 4-month window around anchor_date
+    let mut cal_ok = false;
+    let mut calendars = Vec::new();
     let mut all_events = Vec::new();
-    for cal in &calendars {
-        if ctx.hidden_calendar_ids.contains(&cal.id) {
-            continue;
+    let mut account_email = None;
+
+    match cal_api.list_calendars().await {
+        Ok(cals) => {
+            cal_ok = true;
+            account_email = cals.iter().find(|c| c.primary).map(|c| c.id.clone());
+
+            let anchor_dt = ctx
+                .anchor_date
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc();
+            let time_min = anchor_dt - Duration::days(45);
+            let time_max = anchor_dt + Duration::days(90);
+
+            for cal in &cals {
+                if ctx.hidden_calendar_ids.contains(&cal.id) {
+                    continue;
+                }
+                match cal_api.list_events(cal, time_min, time_max).await {
+                    Ok(mut evs) => all_events.append(&mut evs),
+                    Err(e) => tracing::warn!("Skipping calendar {}: {e}", cal.summary),
+                }
+            }
+            all_events.sort_by(|a, b| {
+                a.start_date
+                    .cmp(&b.start_date)
+                    .then_with(|| a.all_day.cmp(&b.all_day).reverse())
+                    .then_with(|| a.start_time.cmp(&b.start_time))
+            });
+            calendars = cals;
         }
-        match cal_api.list_events(cal, time_min, time_max).await {
-            Ok(mut evs) => all_events.append(&mut evs),
-            Err(e) => tracing::warn!("Skipping calendar {}: {e}", cal.summary),
+        Err(e) => {
+            warnings.push(friendly_google_error("Google Calendar API", &e.to_string()));
         }
     }
-    all_events.sort_by(|a, b| {
-        a.start_date
-            .cmp(&b.start_date)
-            .then_with(|| a.all_day.cmp(&b.all_day).reverse())
-            .then_with(|| a.start_time.cmp(&b.start_time))
-    });
+
+    // Only fail the entire sync if BOTH Tasks and Calendar failed!
+    if !tasks_ok && !cal_ok {
+        return Err(warnings.join(" | "));
+    }
+
+    let warning = if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join("；"))
+    };
 
     Ok(SyncSnapshot {
         account_email,
@@ -388,5 +525,6 @@ async fn perform_full_sync(
         events: all_events,
         remaining_pending_ops,
         synced_at: Utc::now(),
+        warning,
     })
 }

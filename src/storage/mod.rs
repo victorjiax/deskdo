@@ -1,7 +1,7 @@
 use crate::config::AppConfig;
 use crate::model::{
-    sample_data, CachedData, CalendarEvent, PendingOp, PendingOpRecord, TaskItem, TaskList,
-    TaskPriority, TaskQuadrant, TaskStatus,
+    sample_data, CachedData, CalendarEvent, CalendarInfo, PendingOp, PendingOpRecord, TaskItem,
+    TaskList, TaskPriority, TaskQuadrant, TaskStatus,
 };
 use chrono::{Local, NaiveDate, NaiveTime, Utc};
 use directories::ProjectDirs;
@@ -9,6 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use uuid::Uuid;
+
+const DATA_DIR_POINTER_FILE: &str = "deskdo_data_dir.txt";
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -18,27 +20,140 @@ pub enum StorageError {
     Json(#[from] serde_json::Error),
 }
 
-/// Pure-Rust atomic local persistence engine with `.bak` backup rotation.
+/// Pure-Rust atomic local persistence engine with `.bak` backup rotation
+/// and single-file portable mode (defaults to `<exe_dir>/deskdo_data`).
 #[derive(Debug, Clone)]
 pub struct LocalStore {
     data_dir: PathBuf,
 }
 
 impl LocalStore {
-    pub fn default_dir() -> PathBuf {
-        if let Ok(custom) = std::env::var("DESKDO_DIR") {
-            if !custom.trim().is_empty() {
-                return PathBuf::from(custom);
+    /// Directory containing the running `deskdo.exe` binary.
+    pub fn exe_dir() -> Option<PathBuf> {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+    }
+
+    /// Default portable data directory located alongside the executable (`<exe_dir>/deskdo_data`),
+    /// or `<exe_dir>` directly if `config.json` already exists right next to the exe.
+    pub fn default_exe_data_dir() -> Option<PathBuf> {
+        let exe_dir = Self::exe_dir()?;
+        if exe_dir.join("config.json").exists() || exe_dir.join("cache.json").exists() {
+            return Some(exe_dir);
+        }
+        Some(exe_dir.join("deskdo_data"))
+    }
+
+    /// Pointer file stored next to `deskdo.exe` when the user configures a custom data directory in Settings.
+    pub fn pointer_file_path() -> Option<PathBuf> {
+        Self::exe_dir().map(|d| d.join(DATA_DIR_POINTER_FILE))
+    }
+
+    fn is_dir_writable(dir: &Path) -> bool {
+        if fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+        let probe = dir.join(".deskdo_write_probe");
+        if fs::write(&probe, b"ok").is_ok() {
+            let _ = fs::remove_file(&probe);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Resolves the active data directory in priority order:
+    /// 1. CLI `--data-dir <PATH>`
+    /// 2. Env `DESKDO_DATA_DIR` / `DESKDO_DIR`
+    /// 3. Pointer file `<exe_dir>/deskdo_data_dir.txt` (set via Settings UI)
+    /// 4. Portable default next to exe (`<exe_dir>/deskdo_data`, if writable)
+    /// 5. Fallback OS user data dir (`%APPDATA%\DeskDo\data` / `$XDG_DATA_HOME/deskdo`)
+    pub fn resolve_data_dir(cli_override: Option<&Path>) -> PathBuf {
+        if let Some(p) = cli_override {
+            if !p.as_os_str().is_empty() {
+                return p.to_path_buf();
             }
         }
+        for key in ["DESKDO_DATA_DIR", "DESKDO_DIR"] {
+            if let Ok(custom) = std::env::var(key) {
+                let t = custom.trim();
+                if !t.is_empty() {
+                    return PathBuf::from(t);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            let t = xdg.trim();
+            if !t.is_empty() {
+                return PathBuf::from(t).join("deskdo");
+            }
+        }
+
+        if let Some(ptr_path) = Self::pointer_file_path() {
+            if let Ok(raw) = fs::read_to_string(&ptr_path) {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    let candidate = PathBuf::from(trimmed);
+                    let resolved = if candidate.is_relative() {
+                        Self::exe_dir()
+                            .map(|d| d.join(&candidate))
+                            .unwrap_or(candidate)
+                    } else {
+                        candidate
+                    };
+                    if Self::is_dir_writable(&resolved) {
+                        return resolved;
+                    }
+                }
+            }
+        }
+
+        if let Some(exe_data) = Self::default_exe_data_dir() {
+            if Self::is_dir_writable(&exe_data) {
+                return exe_data;
+            }
+        }
+
         ProjectDirs::from("io", "deskdo", "DeskDo")
             .map(|p| p.data_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".deskdo"))
     }
 
+    pub fn default_dir() -> PathBuf {
+        Self::resolve_data_dir(None)
+    }
+
     pub fn new(data_dir: PathBuf) -> Result<Self, StorageError> {
         fs::create_dir_all(&data_dir)?;
         Ok(Self { data_dir })
+    }
+
+    /// Saves a custom data directory pointer next to `deskdo.exe` and migrates existing
+    /// `config.json` and `cache.json` files to `new_dir` (never overwriting newer files).
+    pub fn migrate_to(&mut self, new_dir: PathBuf, persist_pointer: bool) -> Result<(), StorageError> {
+        fs::create_dir_all(&new_dir)?;
+        if new_dir != self.data_dir {
+            for fname in ["config.json", "cache.json", "credentials.json"] {
+                let src = self.data_dir.join(fname);
+                let dst = new_dir.join(fname);
+                if src.exists() && !dst.exists() {
+                    let _ = fs::copy(&src, &dst);
+                }
+            }
+            self.data_dir = new_dir.clone();
+        }
+        if persist_pointer {
+            if let Some(ptr) = Self::pointer_file_path() {
+                let _ = fs::write(ptr, new_dir.to_string_lossy().as_bytes());
+            }
+        } else if let Some(ptr) = Self::pointer_file_path() {
+            if ptr.exists() {
+                let _ = fs::remove_file(ptr);
+            }
+        }
+        Ok(())
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -129,7 +244,91 @@ impl LocalStore {
     }
 }
 
+pub fn is_demo_id(id: &str) -> bool {
+    id.starts_with("demo-") || id.starts_with("demo_")
+}
+
 impl CachedData {
+    /// Clean, empty workspace for full-featured local-only (offline) usage without signing into Google.
+    pub fn new_local_empty() -> Self {
+        Self {
+            account_email: None,
+            task_lists: vec![TaskList {
+                id: "local-list-default".to_string(),
+                title: "我的任务".to_string(),
+                updated: Some(Utc::now()),
+                is_local_only: true,
+            }],
+            tasks: Vec::new(),
+            calendars: vec![CalendarInfo {
+                id: "local_calendar".to_string(),
+                summary: "本地日历".to_string(),
+                color_hex: "#10B981".to_string(),
+                primary: true,
+                access_role: "owner".to_string(),
+            }],
+            events: Vec::new(),
+            local_priorities: Default::default(),
+            local_quadrants: Default::default(),
+            local_reminder_times: Default::default(),
+            pending_ops: Vec::new(),
+            last_sync_utc: None,
+            is_demo_data: false,
+        }
+    }
+
+    /// Removes all built-in sample/demo items (`demo-*` / `demo_*`) while preserving any real local tasks,
+    /// lists, or events the user created, transitioning cleanly into Local Offline Mode.
+    pub fn clear_demo_data(&mut self) {
+        self.tasks.retain(|t| !is_demo_id(&t.id));
+        self.events.retain(|e| !is_demo_id(&e.id));
+        self.task_lists.retain(|l| !is_demo_id(&l.id));
+        self.calendars.retain(|c| !is_demo_id(&c.id));
+        self.purge_demo_metadata();
+
+        let default_list_id = self.ensure_default_list();
+        // Remap any user-created tasks that had been placed inside a demo list
+        for t in &mut self.tasks {
+            if is_demo_id(&t.list_id) {
+                t.list_id = default_list_id.clone();
+            }
+        }
+        if self.calendars.is_empty() {
+            self.calendars.push(CalendarInfo {
+                id: "local_calendar".to_string(),
+                summary: "本地日历".to_string(),
+                color_hex: "#10B981".to_string(),
+                primary: true,
+                access_role: "owner".to_string(),
+            });
+        }
+        let default_cal_id = self.calendars[0].id.clone();
+        for ev in &mut self.events {
+            if is_demo_id(&ev.calendar_id) {
+                ev.calendar_id = default_cal_id.clone();
+            }
+        }
+        self.is_demo_data = false;
+    }
+
+    /// Purges all stale demo entries from local metadata maps and pending sync queues.
+    pub fn purge_demo_metadata(&mut self) {
+        self.local_priorities.retain(|k, _| !is_demo_id(k));
+        self.local_quadrants.retain(|k, _| !is_demo_id(k));
+        self.local_reminder_times.retain(|k, _| !is_demo_id(k));
+        self.pending_ops.retain(|r| match &r.op {
+            PendingOp::CreateList { local_id, .. } => !is_demo_id(local_id),
+            PendingOp::CreateTask { local_id, .. } => !is_demo_id(local_id),
+            PendingOp::UpdateTask { task_id, list_id, .. } => {
+                !is_demo_id(task_id) && !is_demo_id(list_id)
+            }
+            PendingOp::DeleteTask { task_id, list_id } => {
+                !is_demo_id(task_id) && !is_demo_id(list_id)
+            }
+            PendingOp::CreateCalendarEvent { local_id, .. } => !is_demo_id(local_id),
+        });
+    }
+
     pub fn ensure_default_list(&mut self) -> String {
         if let Some(first) = self.task_lists.first() {
             return first.id.clone();
@@ -137,7 +336,7 @@ impl CachedData {
         let id = format!("local-list-{}", Uuid::new_v4());
         self.task_lists.push(TaskList {
             id: id.clone(),
-            title: "My Tasks".to_string(),
+            title: "我的任务".to_string(),
             updated: Some(Utc::now()),
             is_local_only: true,
         });
@@ -450,6 +649,12 @@ impl CachedData {
             });
         }
         ev
+    }
+
+    pub fn delete_calendar_event(&mut self, event_id: &str) -> bool {
+        let before = self.events.len();
+        self.events.retain(|e| e.id != event_id);
+        self.events.len() != before
     }
 
     pub fn sorted_tasks<'a>(&'a self, filter: impl Fn(&TaskItem) -> bool) -> Vec<&'a TaskItem> {
