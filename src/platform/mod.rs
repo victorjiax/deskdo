@@ -36,10 +36,10 @@ use self::fallback as imp;
 pub use self::imp::{
     acquire_single_instance_or_activate, apply_desktop_widget_window_style,
     cleanup_platform_services, detect_system_proxy, ensure_widget_survives_show_desktop,
-    is_autostart_enabled, is_main_window_visible, restore_and_focus_main_window,
-    send_desktop_notification, set_autostart_enabled, set_quadrant_pin_watchdog,
-    set_widget_pin_watchdog, spawn_platform_services, trim_process_working_set,
-    update_tray_tooltip,
+    hide_main_window_to_tray, is_autostart_enabled, is_main_window_visible,
+    restore_and_focus_main_window, send_desktop_notification, set_autostart_enabled,
+    set_quadrant_pin_watchdog, set_widget_pin_watchdog, spawn_platform_services,
+    trim_process_working_set, update_tray_tooltip,
 };
 
 pub fn save_oauth_tokens(tokens: &crate::google::auth::StoredTokens) -> Result<(), String> {

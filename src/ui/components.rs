@@ -321,8 +321,8 @@ pub fn handle_borderless_window_resize(
         return;
     }
     let rect = wctx.screen_rect();
-    let edge = 7.0_f32;
-    let corner = 16.0_f32;
+    let edge = 6.0_f32;
+    let corner = 12.0_f32;
 
     // Draw subtle bottom-right diagonal resize grip (2 crisp hairlines)
     let br = rect.right_bottom();

@@ -172,104 +172,122 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                     .show(ui, |ui| {
                         // ── Top Bar ──
                         if !app.config.quadrant_widget.hide_top_bar {
-                            let header_resp = ui
-                                .horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(i18n.pick("四象限待办", "Eisenhower Matrix"))
+                            ui.horizontal(|ui| {
+                                let title_sense = if app.config.quadrant_widget.locked {
+                                    Sense::hover()
+                                } else {
+                                    Sense::drag()
+                                };
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(
+                                                i18n.pick("四象限待办", "Eisenhower Matrix"),
+                                            )
                                             .size(discrete_font_size(15.0 * scale))
                                             .strong()
                                             .color(p.text),
-                                    );
-                                    let active_total =
-                                        app.cache.tasks.iter().filter(|t| t.is_active()).count();
-                                    ui.label(
-                                        RichText::new(format!("· {active_total}"))
-                                            .size(discrete_font_size(11.5 * scale))
-                                            .color(p.muted),
-                                    );
-
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.x = 2.0;
-                                            if icon_button(
-                                                ui,
-                                                Icon::Settings,
-                                                23.0,
-                                                p.muted,
-                                                hover_fill,
-                                                i18n.settings(),
-                                            )
-                                            .clicked()
-                                            {
-                                                app.show_settings = true;
-                                                app.show_and_focus_main(ctx);
-                                            }
-                                            if icon_button(
-                                                ui,
-                                                Icon::Sync,
-                                                23.0,
-                                                p.muted,
-                                                hover_fill,
-                                                i18n.sync_now(),
-                                            )
-                                            .clicked()
-                                            {
-                                                app.trigger_sync();
-                                            }
-                                            let lock_ic = if app.config.quadrant_widget.locked {
-                                                Icon::Lock
-                                            } else {
-                                                Icon::Unlock
-                                            };
-                                            let lock_col = if app.config.quadrant_widget.locked {
-                                                p.accent
-                                            } else {
-                                                p.muted
-                                            };
-                                            if icon_button(
-                                                ui,
-                                                lock_ic,
-                                                23.0,
-                                                lock_col,
-                                                hover_fill,
-                                                i18n.pick("锁定/解锁位置与大小", "Lock/Unlock"),
-                                            )
-                                            .clicked()
-                                            {
-                                                app.config.quadrant_widget.locked =
-                                                    !app.config.quadrant_widget.locked;
-                                                app.quadrant_widget_style_applied = false;
-                                                app.save_config();
-                                            }
-                                            if icon_button(
-                                                ui,
-                                                Icon::Plus,
-                                                23.0,
-                                                p.accent,
-                                                p.accent_soft,
-                                                i18n.pick("添加待办到四象限", "Add task to matrix"),
-                                            )
-                                            .clicked()
-                                            {
-                                                app.quadrant_widget_add_open = true;
-                                                app.quadrant_widget_focus_input = true;
-                                            }
-                                        },
-                                    );
-                                })
-                                .response;
-
-                            if !app.config.quadrant_widget.locked {
-                                let drag_sense = ui.interact(
-                                    header_resp.rect,
-                                    ui.id().with("qwidget_drag_bar"),
-                                    Sense::drag(),
-                                );
-                                if drag_sense.drag_started() {
+                                        )
+                                        .sense(title_sense),
+                                    )
+                                    .drag_started()
+                                {
                                     wctx.send_viewport_cmd(ViewportCommand::StartDrag);
                                 }
-                            }
+                                let active_total =
+                                    app.cache.tasks.iter().filter(|t| t.is_active()).count();
+                                ui.label(
+                                    RichText::new(format!("· {active_total}"))
+                                        .size(discrete_font_size(11.5 * scale))
+                                        .color(p.muted),
+                                );
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        if icon_button(
+                                            ui,
+                                            Icon::Settings,
+                                            23.0,
+                                            p.muted,
+                                            hover_fill,
+                                            i18n.settings(),
+                                        )
+                                        .clicked()
+                                        {
+                                            app.show_settings = true;
+                                            app.show_and_focus_main(ctx);
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            Icon::Sync,
+                                            23.0,
+                                            p.muted,
+                                            hover_fill,
+                                            i18n.sync_now(),
+                                        )
+                                        .clicked()
+                                        {
+                                            app.trigger_sync();
+                                        }
+                                        let lock_ic = if app.config.quadrant_widget.locked {
+                                            Icon::Lock
+                                        } else {
+                                            Icon::Unlock
+                                        };
+                                        let lock_col = if app.config.quadrant_widget.locked {
+                                            p.accent
+                                        } else {
+                                            p.muted
+                                        };
+                                        if icon_button(
+                                            ui,
+                                            lock_ic,
+                                            23.0,
+                                            lock_col,
+                                            hover_fill,
+                                            i18n.pick("锁定/解锁位置与大小", "Lock/Unlock"),
+                                        )
+                                        .clicked()
+                                        {
+                                            app.config.quadrant_widget.locked =
+                                                !app.config.quadrant_widget.locked;
+                                            app.quadrant_widget_style_applied = false;
+                                            app.save_config();
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            Icon::Plus,
+                                            23.0,
+                                            p.accent,
+                                            p.accent_soft,
+                                            i18n.pick("添加待办到四象限", "Add task to matrix"),
+                                        )
+                                        .clicked()
+                                        {
+                                            app.quadrant_widget_add_open = true;
+                                            app.quadrant_widget_focus_input = true;
+                                            wctx.request_repaint();
+                                        }
+                                        // Disjoint empty spacer drag area (never overlaps any button!)
+                                        if !app.config.quadrant_widget.locked {
+                                            let rem_w = ui.available_width().max(0.0);
+                                            if rem_w > 8.0 {
+                                                let (_, drag_resp) = ui.allocate_exact_size(
+                                                    Vec2::new(rem_w, 23.0),
+                                                    Sense::drag(),
+                                                );
+                                                if drag_resp.drag_started() {
+                                                    wctx.send_viewport_cmd(
+                                                        ViewportCommand::StartDrag,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    },
+                                );
+                            });
                             ui.add_space(6.0);
                         }
 

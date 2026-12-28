@@ -137,6 +137,7 @@ pub struct DeskDoApp {
     pub initial_ram_trimmed: bool,
     pub frame_count: u32,
     pub hide_grace_until: Option<Instant>,
+    pub minimized_cloak_applied: bool,
     pub should_quit: bool,
 }
 
@@ -256,6 +257,7 @@ impl DeskDoApp {
             } else {
                 None
             },
+            minimized_cloak_applied: !start_minimized,
             should_quit: false,
         };
 
@@ -268,7 +270,7 @@ impl DeskDoApp {
             app.trigger_sync();
         }
 
-        if start_minimized {
+        if start_minimized && !cfg!(windows) {
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
@@ -749,19 +751,31 @@ impl DeskDoApp {
     pub fn show_and_focus_main(&mut self, ctx: &egui::Context) {
         tracing::info!("Showing and focusing main window");
         self.main_visible = true;
+        self.minimized_cloak_applied = true;
         self.hide_grace_until = None;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        let _ = platform::restore_and_focus_main_window();
+        if cfg!(windows) {
+            let _ = platform::restore_and_focus_main_window();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            let _ = platform::restore_and_focus_main_window();
+        }
         ctx.request_repaint();
     }
 
     fn hide_main_to_tray(&mut self, ctx: &egui::Context) {
         tracing::info!("Hiding main window to tray");
         self.main_visible = false;
+        self.minimized_cloak_applied = true;
         self.hide_grace_until = Some(Instant::now() + StdDuration::from_millis(500));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if cfg!(windows) {
+            let _ = platform::hide_main_window_to_tray();
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         platform::trim_process_working_set();
     }
 
@@ -871,6 +885,19 @@ impl eframe::App for DeskDoApp {
         self.frame_count = self.frame_count.saturating_add(1);
         self.poll_sync_events();
         self.poll_platform_events(ctx);
+
+        // On Windows, a truly SW_HIDE (!WS_VISIBLE) root window never receives WM_PAINT,
+        // which starves all immediate secondary desktop widget clicks. Transition `--minimized`
+        // startup to an invisible alpha-0 off-screen tool window with WS_VISIBLE intact!
+        if !self.main_visible && !self.minimized_cloak_applied {
+            if cfg!(windows) {
+                if platform::hide_main_window_to_tray() {
+                    self.minimized_cloak_applied = true;
+                }
+            } else {
+                self.minimized_cloak_applied = true;
+            }
+        }
 
         // If the OS / Taskbar / second-instance mutex restored our hidden window directly via Win32,
         // automatically flip `main_visible = true` so the workspace renders immediately (never blank!).

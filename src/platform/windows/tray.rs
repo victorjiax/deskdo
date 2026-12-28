@@ -7,7 +7,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
@@ -20,18 +20,23 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, LoadIconW, PostMessageW,
-    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync,
-    TrackPopupMenu, TranslateMessage, ASFW_ANY, HWND_MESSAGE, HWND_TOP, IDI_APPLICATION,
-    MF_SEPARATOR, MF_STRING, MSG, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    DefWindowProcW, DestroyMenu, DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos,
+    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, KillTimer, LoadIconW, PostMessageW, RegisterClassW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    ShowWindowAsync, TrackPopupMenu, TranslateMessage, ASFW_ANY, GWL_EXSTYLE, HWND_BOTTOM,
+    HWND_MESSAGE, HWND_TOP, IDI_APPLICATION, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG,
+    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 const WM_TRAYICON: u32 = WM_APP + 10;
 const WM_APP_UPDATE_TIP: u32 = WM_APP + 11;
 const WM_APP_NOTIFY: u32 = WM_APP + 12;
+const WM_APP_ACTIVATE_MAIN: u32 = WM_APP + 13;
 
 const HOTKEY_QUICK_ADD: i32 = 1001;
 const HOTKEY_TOGGLE_MAIN: i32 = 1002;
@@ -57,6 +62,8 @@ static TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
 static SINGLE_INSTANCE_MUTEX: AtomicUsize = AtomicUsize::new(0);
 static WIDGET_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
 static QUADRANT_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
+static MAIN_WINDOW_CLOAKED: AtomicBool = AtomicBool::new(false);
+static SAVED_MAIN_POS: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
 
 static PENDING_TOOLTIP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static PENDING_NOTIFY: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
@@ -71,12 +78,69 @@ unsafe fn find_main_window_hwnd() -> HWND {
     FindWindowW(null(), fallback.as_ptr())
 }
 
+/// Hides the main DeskDo window from screen, Taskbar, and Alt+Tab while keeping `WS_VISIBLE`
+/// set (0% alpha layered tool window parked off-screen).
+///
+/// Why this is critical on Windows with `eframe`/`winit` immediate desktop widgets:
+/// `eframe` routes every mouse click and redraw on `show_viewport_immediate` desktop widgets
+/// through the root window's `WM_PAINT` (`RedrawWindow(..., RDW_INTERNALPAINT)`). On Win32,
+/// a truly `SW_HIDE` (`!WS_VISIBLE`) root window NEVER receives `WM_PAINT`, which freezes all
+/// date clicks, month buttons, and task interactions on both desktop widgets! Keeping `WS_VISIBLE`
+/// on an alpha-0 off-screen tool window guarantees instant widget responsiveness with zero visual
+/// flash and zero taskbar icon.
+///
+/// Must be called on the UI thread (owner of the main window).
+pub fn hide_main_window_to_tray() -> bool {
+    unsafe {
+        let hwnd = find_main_window_hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
+        if !MAIN_WINDOW_CLOAKED.load(Ordering::Acquire) {
+            let mut rect: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rect) != 0 && rect.left > -10_000 && rect.top > -10_000 {
+                if let Ok(mut guard) = SAVED_MAIN_POS.get_or_init(|| Mutex::new(None)).lock() {
+                    *guard = Some((rect.left, rect.top));
+                }
+            }
+        }
+        MAIN_WINDOW_CLOAKED.store(true, Ordering::Release);
+
+        // Hide briefly so Explorer immediately removes the taskbar button when switching
+        // from WS_EX_APPWINDOW to WS_EX_TOOLWINDOW.
+        ShowWindow(hwnd, SW_HIDE);
+
+        let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        ex_style |= (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+            as isize;
+        ex_style &= !(WS_EX_APPWINDOW as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+
+        // 0% opacity before showing so there is zero flash on any monitor
+        let _ = SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+
+        SetWindowPos(
+            hwnd,
+            HWND_BOTTOM,
+            -32_000,
+            -32_000,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+
+        // Keep WS_VISIBLE = 1 so Win32 always delivers WM_PAINT for desktop widget repaints
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        true
+    }
+}
+
 /// Deadlock-free Win32 main window restore & focus:
-/// - When called from the UI thread (owner of `hwnd`), uses same-thread `ShowWindow` + `SetWindowPos`
-///   + `BringWindowToTop` + `SetForegroundWindow`.
-/// - When called from another thread (tray thread or 2nd instance process), uses ONLY non-blocking
-///   `ShowWindowAsync` + `SWP_ASYNCWINDOWPOS` (never blocks waiting on the UI thread, eliminating
-///   any possibility of AB-BA Win32 cross-thread deadlocks!).
+/// - When called from the UI thread (owner of `hwnd`), uncloaks if needed and uses same-thread
+///   `ShowWindow` + `SetWindowPos` + `BringWindowToTop` + `SetForegroundWindow`.
+/// - When called from another thread (tray thread), avoids touching cloaked styles cross-thread
+///   (letting the UI thread uncloak cleanly on `PlatformEvent::TrayOpenMain`) and otherwise uses
+///   non-blocking `ShowWindowAsync` + `SWP_ASYNCWINDOWPOS`.
 pub fn restore_and_focus_main_window() -> bool {
     unsafe {
         let hwnd = find_main_window_hwnd();
@@ -85,13 +149,46 @@ pub fn restore_and_focus_main_window() -> bool {
         }
         let target_tid = GetWindowThreadProcessId(hwnd, null_mut());
         let same_thread = target_tid != 0 && target_tid == GetCurrentThreadId();
-        let show_cmd = if IsIconic(hwnd) != 0 {
-            SW_RESTORE
-        } else {
-            SW_SHOW
-        };
 
         if same_thread {
+            let was_cloaked = MAIN_WINDOW_CLOAKED.swap(false, Ordering::AcqRel);
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let is_tool = (ex_style & (WS_EX_TOOLWINDOW as isize)) != 0;
+
+            if was_cloaked || is_tool {
+                ShowWindow(hwnd, SW_HIDE);
+                let mut restored_ex = ex_style;
+                restored_ex |= WS_EX_APPWINDOW as isize;
+                restored_ex &= !((WS_EX_TOOLWINDOW
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_NOACTIVATE) as isize);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restored_ex);
+
+                let (x, y) = SAVED_MAIN_POS
+                    .get_or_init(|| Mutex::new(None))
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .filter(|(lx, ly)| *lx > -10_000 && *ly > -10_000)
+                    .unwrap_or((140, 80));
+
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_FRAMECHANGED,
+                );
+            }
+
+            let show_cmd = if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            };
             ShowWindow(hwnd, show_cmd);
             SetWindowPos(
                 hwnd,
@@ -105,6 +202,16 @@ pub fn restore_and_focus_main_window() -> bool {
             BringWindowToTop(hwnd);
             SetForegroundWindow(hwnd);
         } else {
+            // If cloaked, let the UI thread uncloak cleanly on PlatformEvent::TrayOpenMain
+            // (WS_VISIBLE is active, so the UI thread wakes instantaneously via repaint_cb!).
+            if MAIN_WINDOW_CLOAKED.load(Ordering::Acquire) {
+                return true;
+            }
+            let show_cmd = if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            };
             ShowWindowAsync(hwnd, show_cmd);
             SetWindowPos(
                 hwnd,
@@ -121,8 +228,11 @@ pub fn restore_and_focus_main_window() -> bool {
     }
 }
 
-/// Returns true when the main Win32 window is currently visible and not minimized.
+/// Returns true when the main Win32 window is currently visible to the user (not cloaked/minimized).
 pub fn is_main_window_visible() -> bool {
+    if MAIN_WINDOW_CLOAKED.load(Ordering::Acquire) {
+        return false;
+    }
     unsafe {
         let hwnd = find_main_window_hwnd();
         !hwnd.is_null() && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
@@ -130,7 +240,7 @@ pub fn is_main_window_visible() -> bool {
 }
 
 /// Ensures only one DeskDo instance runs per Windows user session.
-/// If an instance is already running, asynchronously restores & focuses its main window and returns `false`.
+/// If an instance is already running, notifies its tray host (or restores its main window) and returns `false`.
 pub fn acquire_single_instance_or_activate() -> bool {
     unsafe {
         let name = to_wide_null("Local\\DeskDoSingleInstanceMutex");
@@ -140,6 +250,17 @@ pub fn acquire_single_instance_or_activate() -> bool {
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
+            // Prefer notifying the existing instance's message-only tray host so it cleanly
+            // uncloaks and restores the main window on its own UI thread.
+            let tray_class = to_wide_null("DeskDoTrayHiddenWindowClass");
+            let tray_title = to_wide_null("DeskDoTrayHost");
+            let tray_hwnd =
+                FindWindowExW(HWND_MESSAGE, null_mut(), tray_class.as_ptr(), tray_title.as_ptr());
+            if !tray_hwnd.is_null() {
+                let _ = PostMessageW(tray_hwnd, WM_APP_ACTIVATE_MAIN, 0, 0);
+                return false;
+            }
+
             let hwnd = find_main_window_hwnd();
             if !hwnd.is_null() {
                 let show_cmd = if IsIconic(hwnd) != 0 {
@@ -433,6 +554,11 @@ unsafe extern "system" fn tray_wnd_proc(
             {
                 apply_tray_notification_on_tray_thread(hwnd, &title, &body);
             }
+            0
+        }
+        WM_APP_ACTIVATE_MAIN => {
+            let _ = restore_and_focus_main_window();
+            emit_event(PlatformEvent::TrayOpenMain);
             0
         }
         WM_TIMER => {

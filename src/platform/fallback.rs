@@ -84,6 +84,10 @@ pub fn acquire_single_instance_or_activate() -> bool {
     true
 }
 
+pub fn hide_main_window_to_tray() -> bool {
+    false
+}
+
 pub fn restore_and_focus_main_window() -> bool {
     false
 }

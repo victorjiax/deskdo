@@ -163,139 +163,169 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                     .show(ui, |ui| {
                         // ── Top Bar ──
                         if !app.config.widget.hide_top_bar {
-                            let header_resp = ui
-                                .horizontal(|ui| {
-                                    let month = app.widget_calendar_month;
-                                    let title = if i18n.is_zh() {
-                                        format!("{}年 {:02}月", month.year(), month.month())
-                                    } else {
-                                        month.format("%b %Y").to_string()
-                                    };
-                                    ui.label(
-                                        RichText::new(title)
-                                            .size(discrete_font_size(16.0 * scale))
-                                            .strong()
-                                            .color(p.text),
-                                    );
-                                    ui.add_space(4.0);
-                                    if icon_button(
-                                        ui,
-                                        Icon::ChevronLeft,
-                                        21.0,
-                                        p.muted,
-                                        hover_fill,
-                                        "",
-                                    )
-                                    .clicked()
-                                    {
-                                        app.widget_calendar_month = shift_month(month, -1);
-                                    }
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(i18n.pick("今", "T"))
-                                                    .size(discrete_font_size(11.0 * scale))
-                                                    .color(p.accent),
-                                            )
-                                            .fill(p.accent_soft)
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(CornerRadius::same(6)),
+                            ui.horizontal(|ui| {
+                                let month = app.widget_calendar_month;
+                                let title = if i18n.is_zh() {
+                                    format!("{}年 {:02}月", month.year(), month.month())
+                                } else {
+                                    month.format("%b %Y").to_string()
+                                };
+                                let title_sense = if app.config.widget.locked {
+                                    Sense::hover()
+                                } else {
+                                    Sense::drag()
+                                };
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(title)
+                                                .size(discrete_font_size(16.0 * scale))
+                                                .strong()
+                                                .color(p.text),
                                         )
-                                        .clicked()
-                                    {
-                                        app.widget_calendar_month = NaiveDate::from_ymd_opt(
-                                            today.year(),
-                                            today.month(),
-                                            1,
-                                        )
-                                        .unwrap_or(today);
-                                        app.widget_selected_date = today;
-                                    }
-                                    if icon_button(
-                                        ui,
-                                        Icon::ChevronRight,
-                                        21.0,
-                                        p.muted,
-                                        hover_fill,
-                                        "",
+                                        .sense(title_sense),
                                     )
-                                    .clicked()
-                                    {
-                                        app.widget_calendar_month = shift_month(month, 1);
-                                    }
-
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.x = 2.0;
-                                            if icon_button(
-                                                ui,
-                                                Icon::Settings,
-                                                23.0,
-                                                p.muted,
-                                                hover_fill,
-                                                i18n.settings(),
-                                            )
-                                            .clicked()
-                                            {
-                                                app.show_settings = true;
-                                                app.show_and_focus_main(ctx);
-                                            }
-                                            if icon_button(
-                                                ui,
-                                                Icon::Sync,
-                                                23.0,
-                                                p.muted,
-                                                hover_fill,
-                                                i18n.sync_now(),
-                                            )
-                                            .clicked()
-                                            {
-                                                app.trigger_sync();
-                                            }
-                                            let lock_ic = if app.config.widget.locked {
-                                                Icon::Lock
-                                            } else {
-                                                Icon::Unlock
-                                            };
-                                            let lock_col = if app.config.widget.locked {
-                                                p.accent
-                                            } else {
-                                                p.muted
-                                            };
-                                            if icon_button(
-                                                ui,
-                                                lock_ic,
-                                                23.0,
-                                                lock_col,
-                                                hover_fill,
-                                                i18n.pick(
-                                                    "锁定/解锁位置与大小",
-                                                    "Lock/Unlock position & size",
-                                                ),
-                                            )
-                                            .clicked()
-                                            {
-                                                app.config.widget.locked =
-                                                    !app.config.widget.locked;
-                                                app.widget_style_applied = false;
-                                                app.save_config();
-                                            }
-                                        },
-                                    );
-                                })
-                                .response;
-
-                            if !app.config.widget.locked {
-                                let drag_sense = ui.interact(
-                                    header_resp.rect,
-                                    ui.id().with("widget_drag_bar"),
-                                    Sense::drag(),
-                                );
-                                if drag_sense.drag_started() {
+                                    .drag_started()
+                                {
                                     wctx.send_viewport_cmd(ViewportCommand::StartDrag);
                                 }
-                            }
+                                ui.add_space(4.0);
+                                if icon_button(
+                                    ui,
+                                    Icon::ChevronLeft,
+                                    21.0,
+                                    p.muted,
+                                    hover_fill,
+                                    i18n.pick("上个月", "Previous month"),
+                                )
+                                .clicked()
+                                {
+                                    app.widget_calendar_month = shift_month(month, -1);
+                                    tracing::info!(
+                                        "Calendar widget month -> {}",
+                                        app.widget_calendar_month
+                                    );
+                                    wctx.request_repaint();
+                                    ctx.request_repaint();
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(i18n.pick("今", "T"))
+                                                .size(discrete_font_size(11.0 * scale))
+                                                .color(p.accent),
+                                        )
+                                        .fill(p.accent_soft)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(6)),
+                                    )
+                                    .clicked()
+                                {
+                                    app.widget_calendar_month = NaiveDate::from_ymd_opt(
+                                        today.year(),
+                                        today.month(),
+                                        1,
+                                    )
+                                    .unwrap_or(today);
+                                    app.widget_selected_date = today;
+                                    tracing::info!("Calendar widget jumped to today: {today}");
+                                    wctx.request_repaint();
+                                    ctx.request_repaint();
+                                }
+                                if icon_button(
+                                    ui,
+                                    Icon::ChevronRight,
+                                    21.0,
+                                    p.muted,
+                                    hover_fill,
+                                    i18n.pick("下个月", "Next month"),
+                                )
+                                .clicked()
+                                {
+                                    app.widget_calendar_month = shift_month(month, 1);
+                                    tracing::info!(
+                                        "Calendar widget month -> {}",
+                                        app.widget_calendar_month
+                                    );
+                                    wctx.request_repaint();
+                                    ctx.request_repaint();
+                                }
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        if icon_button(
+                                            ui,
+                                            Icon::Settings,
+                                            23.0,
+                                            p.muted,
+                                            hover_fill,
+                                            i18n.settings(),
+                                        )
+                                        .clicked()
+                                        {
+                                            app.show_settings = true;
+                                            app.show_and_focus_main(ctx);
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            Icon::Sync,
+                                            23.0,
+                                            p.muted,
+                                            hover_fill,
+                                            i18n.sync_now(),
+                                        )
+                                        .clicked()
+                                        {
+                                            app.trigger_sync();
+                                        }
+                                        let lock_ic = if app.config.widget.locked {
+                                            Icon::Lock
+                                        } else {
+                                            Icon::Unlock
+                                        };
+                                        let lock_col = if app.config.widget.locked {
+                                            p.accent
+                                        } else {
+                                            p.muted
+                                        };
+                                        if icon_button(
+                                            ui,
+                                            lock_ic,
+                                            23.0,
+                                            lock_col,
+                                            hover_fill,
+                                            i18n.pick(
+                                                "锁定/解锁位置与大小",
+                                                "Lock/Unlock position & size",
+                                            ),
+                                        )
+                                        .clicked()
+                                        {
+                                            app.config.widget.locked =
+                                                !app.config.widget.locked;
+                                            app.widget_style_applied = false;
+                                            app.save_config();
+                                        }
+                                        // Disjoint empty spacer drag area (never overlaps any button!)
+                                        if !app.config.widget.locked {
+                                            let rem_w = ui.available_width().max(0.0);
+                                            if rem_w > 8.0 {
+                                                let (_, drag_resp) = ui.allocate_exact_size(
+                                                    Vec2::new(rem_w, 23.0),
+                                                    Sense::drag(),
+                                                );
+                                                if drag_resp.drag_started() {
+                                                    wctx.send_viewport_cmd(
+                                                        ViewportCommand::StartDrag,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    },
+                                );
+                            });
                             ui.add_space(6.0);
                         }
 
@@ -340,7 +370,6 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         let in_month =
                                             day.month() == app.widget_calendar_month.month();
                                         let is_today = day == today;
-                                        let is_selected = day == app.widget_selected_date;
 
                                         let (rect, resp) = ui.allocate_exact_size(
                                             Vec2::new(cell_w, cell_h),
@@ -348,7 +377,23 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         );
                                         if resp.clicked() {
                                             app.widget_selected_date = day;
+                                            if day.month() != app.widget_calendar_month.month()
+                                                || day.year() != app.widget_calendar_month.year()
+                                            {
+                                                app.widget_calendar_month =
+                                                    NaiveDate::from_ymd_opt(
+                                                        day.year(),
+                                                        day.month(),
+                                                        1,
+                                                    )
+                                                    .unwrap_or(day);
+                                            }
+                                            tracing::info!("Calendar widget selected date: {day}");
+                                            wctx.request_repaint();
+                                            ctx.request_repaint();
                                         }
+
+                                        let is_selected = day == app.widget_selected_date;
 
                                         if is_selected {
                                             ui.painter().rect(
