@@ -5,6 +5,7 @@ use deskdo::ui::DeskDoApp;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    deskdo::platform::init_high_dpi();
     let args: Vec<String> = std::env::args().collect();
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let mut data_dir_override: Option<std::path::PathBuf> = None;

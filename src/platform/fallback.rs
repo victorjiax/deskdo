@@ -59,11 +59,18 @@ pub fn spawn_platform_services(
 
 pub fn cleanup_platform_services() {}
 
+pub fn init_high_dpi() {}
+
+pub fn apply_main_window_opacity(_opacity: f32) -> bool {
+    false
+}
+
 pub fn apply_desktop_widget_window_style(
     _window_title: &str,
     _pin_to_desktop: bool,
     _click_through: bool,
     _opacity: f32,
+    _is_dark: bool,
 ) -> bool {
     false
 }

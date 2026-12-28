@@ -419,8 +419,15 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 }
             }
             "act:pomodoro" => {
-                app.pomodoro.toggle();
-                app.sync_tray_tooltip();
+                if !app.pomodoro.running
+                    && !app.pomodoro.is_break
+                    && app.pomodoro.is_at_full_duration()
+                {
+                    app.open_pomodoro_picker();
+                } else {
+                    app.pomodoro.toggle();
+                    app.sync_tray_tooltip();
+                }
             }
             "act:toggle_cal_widget" => {
                 app.config.widget.enabled = !app.config.widget.enabled;

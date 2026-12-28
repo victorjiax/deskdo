@@ -43,7 +43,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
 
         let i18n = app.i18n();
         let today = Local::now().date_naive();
-        let opacity = app.config.widget.opacity.clamp(0.45, 1.0);
+        let opacity = app.config.widget.opacity.clamp(0.0, 1.0);
         let scale = app.config.widget.font_scale.clamp(0.85, 1.35);
 
         // Save position/size ONLY for next launch (NEVER mutate widget_boot_pos/size!)
@@ -66,15 +66,27 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
             }
         }
 
-        // On Windows, native Win32 LWA_ALPHA handles whole-window translucency & DWMWCP_ROUND
-        // handles hardware rounded corners, so the OpenGL surface stays 100% opaque & flicker-free!
+        // On Windows:
+        // - opacity <= 0.02: paint sentinel colorkey RGB punched out by DWM LWA_COLORKEY (100% transparent backdrop, crisp opaque text!)
+        // - opacity > 0.02: paint solid theme bg & let native DWM LWA_ALPHA control whole-window translucency (zero flicker!).
+        let pure_transparent_bg = opacity <= 0.02;
+        let (ck_r, ck_g, ck_b) = crate::platform::widget_transparent_colorkey_rgb(p.is_dark);
+        let colorkey_color = Color32::from_rgb(ck_r, ck_g, ck_b);
         let panel_fill = if cfg!(windows) {
-            p.bg
+            if pure_transparent_bg {
+                colorkey_color
+            } else {
+                p.bg
+            }
         } else {
             Palette::with_alpha(p.bg, opacity)
         };
         let card_fill = if cfg!(windows) {
-            p.card_bg
+            if pure_transparent_bg {
+                colorkey_color
+            } else {
+                p.card_bg
+            }
         } else {
             Palette::with_alpha(p.card_bg, (opacity * 0.92).min(0.98))
         };
@@ -94,7 +106,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
             .frame(
                 egui::Frame::NONE
                     .fill(if cfg!(windows) {
-                        p.bg
+                        panel_fill
                     } else {
                         Color32::TRANSPARENT
                     })

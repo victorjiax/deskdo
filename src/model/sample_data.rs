@@ -310,6 +310,7 @@ pub fn build_demo_data() -> CachedData {
         calendars,
         events,
         ics_events: Vec::new(),
+        pomodoro_history: Vec::new(),
         local_priorities,
         local_quadrants,
         local_reminder_times,

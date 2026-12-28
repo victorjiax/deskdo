@@ -494,3 +494,65 @@ END:VCALENDAR\r\n";
     assert!(parse_egui_shortcut("InvalidKeyName").is_none());
 }
 
+#[test]
+fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
+    use deskdo::config::AppConfig;
+    use deskdo::model::PomodoroRecord;
+
+    // 1. Version bumped cleanly from 0.1.0 -> 0.2.0
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.0");
+
+    // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
+    let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
+    let store = LocalStore::new(dir.clone()).unwrap();
+    let mut cfg = AppConfig::default();
+    assert!((cfg.main_window_opacity - 1.0).abs() < 1e-6);
+    assert!((cfg.ui_zoom - 1.0).abs() < 1e-6);
+
+    cfg.main_window_opacity = 0.65;
+    cfg.widget.opacity = 0.0; // 0% pure-transparent backdrop
+    cfg.quadrant_widget.opacity = 1.0; // 100% opaque
+    cfg.ui_zoom = 1.15;
+    store.save_config(&cfg).unwrap();
+    let reloaded_cfg = store.load_config();
+    assert!((reloaded_cfg.main_window_opacity - 0.65).abs() < 1e-5);
+    assert!((reloaded_cfg.widget.opacity - 0.0).abs() < 1e-5);
+    assert!((reloaded_cfg.quadrant_widget.opacity - 1.0).abs() < 1e-5);
+    assert!((reloaded_cfg.ui_zoom - 1.15).abs() < 1e-5);
+
+    // 3. Sentinel transparent colorkey differs cleanly between dark and light themes
+    assert_ne!(
+        deskdo::platform::widget_transparent_colorkey_rgb(true),
+        deskdo::platform::widget_transparent_colorkey_rgb(false)
+    );
+
+    // 4. Pomodoro focus with linked task_id + PomodoroRecord persistence
+    let mut pomo = PomodoroState::default();
+    assert!(pomo.is_at_full_duration());
+    pomo.focus_on_task_with_id(Some("task-1".into()), "打磨透明与清晰度".into());
+    assert_eq!(pomo.task_id.as_deref(), Some("task-1"));
+    assert_eq!(pomo.task_title.as_deref(), Some("打磨透明与清晰度"));
+    let _ = pomo.tick(125); // 2m05s spent -> ceil to 3m
+    assert!(!pomo.is_at_full_duration());
+    assert_eq!(pomo.elapsed_focus_minutes(), 3);
+
+    let mut cache = sample_data::build_demo_data();
+    cache.pomodoro_history.push(PomodoroRecord {
+        id: "pomo-test-1".into(),
+        task_id: Some("task-1".into()),
+        task_title: "打磨透明与清晰度".into(),
+        list_title: Some("工作 / Work".into()),
+        duration_minutes: 25,
+        completed_task: true,
+        finished_at: chrono::Utc::now(),
+    });
+    store.save_cache(&cache).unwrap();
+    let reloaded_cache = store.load_cache();
+    assert_eq!(reloaded_cache.pomodoro_history.len(), 1);
+    assert!(reloaded_cache.pomodoro_history[0].completed_task);
+    assert_eq!(reloaded_cache.pomodoro_history[0].duration_minutes, 25);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+

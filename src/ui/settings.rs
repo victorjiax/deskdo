@@ -8,9 +8,11 @@ use crate::model::SyncStatus;
 use crate::platform;
 use crate::theme::{parse_hex_color, Palette};
 use crate::ui::components::{accent_button, sidebar_row, surface_button};
-use crate::ui::icons::Icon;
+use crate::ui::icons::{paint_icon, Icon};
 use crate::ui::{install_lightweight_fonts, DeskDoApp, SettingsTab};
-use eframe::egui::{self, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
+};
 
 pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
     let i18n = app.i18n();
@@ -93,9 +95,13 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
 
                             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                                 ui.label(
-                                    RichText::new("DeskDo v0.1.0 · Rust")
-                                        .size(10.5)
-                                        .color(p.muted),
+                                    RichText::new(concat!(
+                                        "DeskDo v",
+                                        env!("CARGO_PKG_VERSION"),
+                                        " · Rust"
+                                    ))
+                                    .size(10.5)
+                                    .color(p.muted),
                                 );
                             });
                         });
@@ -786,6 +792,41 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     );
 }
 
+fn accent_display_name(acc: AccentPreset, is_zh: bool) -> &'static str {
+    match (acc, is_zh) {
+        (AccentPreset::Emerald, true) => "碧翠绿",
+        (AccentPreset::Ocean, true) => "海蓝",
+        (AccentPreset::Amber, true) => "暖橙金",
+        (AccentPreset::Coral, true) => "珊瑚粉",
+        (AccentPreset::Violet, true) => "紫罗兰",
+        (AccentPreset::Slate, true) => "岩灰",
+        (AccentPreset::Emerald, false) => "Emerald",
+        (AccentPreset::Ocean, false) => "Ocean",
+        (AccentPreset::Amber, false) => "Amber",
+        (AccentPreset::Coral, false) => "Coral",
+        (AccentPreset::Violet, false) => "Violet",
+        (AccentPreset::Slate, false) => "Slate",
+    }
+}
+
+fn format_widget_opacity(v: f64, is_zh: bool) -> String {
+    if v <= 0.02 {
+        if is_zh {
+            "0% (纯透明背景)".to_string()
+        } else {
+            "0% (Transparent)".to_string()
+        }
+    } else if v >= 0.995 {
+        if is_zh {
+            "100% (不透明)".to_string()
+        } else {
+            "100% (Opaque)".to_string()
+        }
+    } else {
+        format!("{:.0}%", v * 100.0)
+    }
+}
+
 fn render_appearance_tab(
     app: &mut DeskDoApp,
     ctx: &egui::Context,
@@ -793,6 +834,7 @@ fn render_appearance_tab(
     p: Palette,
 ) {
     let i18n = app.i18n();
+    let is_zh = i18n.is_zh();
     section_card(
         ui,
         p,
@@ -804,84 +846,237 @@ fn render_appearance_tab(
                     .color(p.muted),
             );
             ui.add_space(4.0);
-            // Visual Theme Swatch Grid (includes System auto half-dark/half-light card)
-            for row in ThemePreset::ALL.chunks(3) {
+
+            // 1. Full-width "Follow System" card (zero awkward 7th orphan card!)
+            {
+                let active = app.config.theme == ThemePreset::System;
+                let sys_is_dark = platform::detect_system_dark_mode();
+                let light_p = Palette::from_config(ThemePreset::Light, app.config.accent);
+                let dark_p = Palette::from_config(ThemePreset::Dark, app.config.accent);
+                let (rect, resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 44.0),
+                    Sense::click(),
+                );
+                let bg = if active {
+                    p.accent_soft
+                } else if resp.hovered() {
+                    p.card_hover
+                } else {
+                    p.bg
+                };
+                let border = if active { p.accent } else { p.border };
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(10),
+                    bg,
+                    Stroke::new(if active { 1.6_f32 } else { 1.0_f32 }, border),
+                    StrokeKind::Inside,
+                );
+
+                // Clean split Light/Dark mini-window thumbnail on left
+                let thumb = Rect::from_min_size(
+                    Pos2::new(rect.left() + 10.0, rect.center().y - 12.0),
+                    Vec2::new(34.0, 24.0),
+                );
+                let left_half = Rect::from_min_max(
+                    thumb.left_top(),
+                    Pos2::new(thumb.center().x, thumb.bottom()),
+                );
+                let right_half = Rect::from_min_max(
+                    Pos2::new(thumb.center().x, thumb.top()),
+                    thumb.right_bottom(),
+                );
+                ui.painter().rect_filled(
+                    left_half,
+                    CornerRadius {
+                        nw: 5,
+                        ne: 0,
+                        sw: 5,
+                        se: 0,
+                    },
+                    light_p.bg,
+                );
+                ui.painter().rect_filled(
+                    right_half,
+                    CornerRadius {
+                        nw: 0,
+                        ne: 5,
+                        sw: 0,
+                        se: 5,
+                    },
+                    dark_p.bg,
+                );
+                ui.painter().rect_stroke(
+                    thumb,
+                    CornerRadius::same(5),
+                    Stroke::new(1.0_f32, p.border),
+                    StrokeKind::Inside,
+                );
+
+                let sys_state = if sys_is_dark {
+                    i18n.pick("当前系统：深色", "System: Dark")
+                } else {
+                    i18n.pick("当前系统：浅色", "System: Light")
+                };
+                ui.painter().text(
+                    Pos2::new(thumb.right() + 10.0, rect.center().y - 6.0),
+                    egui::Align2::LEFT_CENTER,
+                    i18n.theme_label(ThemePreset::System),
+                    egui::FontId::proportional(12.5),
+                    p.text,
+                );
+                ui.painter().text(
+                    Pos2::new(thumb.right() + 10.0, rect.center().y + 8.5),
+                    egui::Align2::LEFT_CENTER,
+                    sys_state,
+                    egui::FontId::proportional(10.5),
+                    p.muted,
+                );
+
+                if active {
+                    let badge = Rect::from_center_size(
+                        Pos2::new(rect.right() - 18.0, rect.center().y),
+                        Vec2::splat(18.0),
+                    );
+                    ui.painter().circle_filled(badge.center(), 9.0, p.accent);
+                    paint_icon(ui.painter(), badge.shrink(3.0), Icon::Check, Color32::WHITE);
+                }
+
+                if resp.clicked() {
+                    app.config.theme = ThemePreset::System;
+                    app.save_config();
+                }
+            }
+
+            ui.add_space(6.0);
+
+            // 2. Balanced 3x2 Explicit Theme Swatch Grid (realistic mini UI preview + active-only checkmark)
+            let explicit_themes = [
+                ThemePreset::Dark,
+                ThemePreset::Light,
+                ThemePreset::Midnight,
+                ThemePreset::Forest,
+                ThemePreset::Rose,
+                ThemePreset::Paper,
+            ];
+            for row in explicit_themes.chunks(3) {
                 ui.columns(3, |cols| {
                     for (ci, &preset) in row.iter().enumerate() {
                         let preview = Palette::from_config(preset, app.config.accent);
                         let active = app.config.theme == preset;
                         let card_ui = &mut cols[ci];
                         let (rect, resp) = card_ui.allocate_exact_size(
-                            Vec2::new(card_ui.available_width(), 54.0),
+                            Vec2::new(card_ui.available_width(), 64.0),
                             Sense::click(),
                         );
-                        let border_col = if active { p.accent } else { p.hairline };
-                        if preset == ThemePreset::System {
-                            let light_p = Palette::from_config(ThemePreset::Light, app.config.accent);
-                            let dark_p = Palette::from_config(ThemePreset::Dark, app.config.accent);
-                            card_ui.painter().rect_filled(rect, CornerRadius::same(10), dark_p.bg);
-                            let left_half = Rect::from_min_max(
-                                rect.left_top(),
-                                Pos2::new(rect.left() + 26.0, rect.bottom()),
-                            );
-                            card_ui.painter().rect_filled(
-                                left_half,
-                                CornerRadius {
-                                    nw: 10,
-                                    ne: 0,
-                                    sw: 10,
-                                    se: 0,
-                                },
-                                light_p.bg,
-                            );
-                            card_ui.painter().rect_stroke(
-                                rect,
-                                CornerRadius::same(10),
-                                Stroke::new(if active { 1.8_f32 } else { 1.0_f32 }, border_col),
-                                StrokeKind::Inside,
-                            );
-                            card_ui.painter().circle_filled(
-                                Pos2::new(rect.right() - 14.0, rect.top() + 14.0),
-                                4.5,
-                                preview.accent,
-                            );
-                            card_ui.painter().text(
-                                Pos2::new(rect.left() + 32.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                i18n.theme_label(preset),
-                                egui::FontId::proportional(11.5),
-                                dark_p.text,
-                            );
+                        let border_col = if active {
+                            p.accent
+                        } else if resp.hovered() {
+                            p.text_secondary
                         } else {
-                            card_ui.painter().rect(
-                                rect,
-                                CornerRadius::same(10),
-                                preview.bg,
-                                Stroke::new(if active { 1.8_f32 } else { 1.0_f32 }, border_col),
-                                StrokeKind::Inside,
+                            p.border
+                        };
+
+                        // Card outer surface using the theme's true background
+                        card_ui.painter().rect(
+                            rect,
+                            CornerRadius::same(10),
+                            preview.bg,
+                            Stroke::new(if active { 2.0_f32 } else { 1.0_f32 }, border_col),
+                            StrokeKind::Inside,
+                        );
+
+                        // Mini sidebar strip with crisp divider
+                        let sb = Rect::from_min_size(
+                            rect.left_top() + Vec2::new(2.0, 2.0),
+                            Vec2::new(26.0, rect.height() - 4.0),
+                        );
+                        card_ui.painter().rect_filled(
+                            sb,
+                            CornerRadius {
+                                nw: 8,
+                                ne: 0,
+                                sw: 8,
+                                se: 0,
+                            },
+                            preview.sidebar_bg,
+                        );
+                        card_ui.painter().line_segment(
+                            [sb.right_top(), sb.right_bottom()],
+                            Stroke::new(1.0_f32, preview.border),
+                        );
+                        // Tiny decorative nav lines inside mini sidebar
+                        card_ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(sb.left() + 5.0, sb.top() + 10.0),
+                                Vec2::new(16.0, 4.0),
+                            ),
+                            CornerRadius::same(2),
+                            preview.accent,
+                        );
+                        card_ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(sb.left() + 5.0, sb.top() + 18.0),
+                                Vec2::new(13.0, 3.0),
+                            ),
+                            CornerRadius::same(1),
+                            Palette::with_alpha(preview.muted, 0.55),
+                        );
+                        card_ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(sb.left() + 5.0, sb.top() + 25.0),
+                                Vec2::new(11.0, 3.0),
+                            ),
+                            CornerRadius::same(1),
+                            Palette::with_alpha(preview.muted, 0.40),
+                        );
+
+                        // Mini card surface inside right area
+                        let mini_card = Rect::from_min_max(
+                            Pos2::new(sb.right() + 7.0, rect.top() + 8.0),
+                            Pos2::new(rect.right() - 8.0, rect.top() + 31.0),
+                        );
+                        card_ui.painter().rect(
+                            mini_card,
+                            CornerRadius::same(5),
+                            preview.card_bg,
+                            Stroke::new(1.0_f32, preview.border),
+                            StrokeKind::Inside,
+                        );
+                        // Mini card accent bar
+                        card_ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(mini_card.left() + 6.0, mini_card.center().y - 2.0),
+                                Vec2::new(26.0, 4.0),
+                            ),
+                            CornerRadius::same(2),
+                            preview.accent,
+                        );
+
+                        // Theme name clearly positioned below mini card
+                        card_ui.painter().text(
+                            Pos2::new(sb.right() + 8.0, rect.bottom() - 14.0),
+                            egui::Align2::LEFT_CENTER,
+                            i18n.theme_label(preset),
+                            egui::FontId::proportional(11.5),
+                            preview.text,
+                        );
+
+                        // Active checkmark badge ONLY on the currently selected theme!
+                        if active {
+                            let badge = Rect::from_center_size(
+                                Pos2::new(rect.right() - 13.0, rect.top() + 13.0),
+                                Vec2::splat(16.0),
                             );
-                            // Mini sidebar preview strip inside theme card
-                            let sb = Rect::from_min_size(
-                                rect.left_top() + Vec2::new(2.0, 2.0),
-                                Vec2::new(22.0, rect.height() - 4.0),
-                            );
-                            card_ui
-                                .painter()
-                                .rect_filled(sb, CornerRadius::same(7), preview.sidebar_bg);
-                            // Accent dot inside preview
-                            card_ui.painter().circle_filled(
-                                Pos2::new(rect.right() - 14.0, rect.top() + 14.0),
-                                4.5,
-                                preview.accent,
-                            );
-                            card_ui.painter().text(
-                                Pos2::new(rect.left() + 30.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                i18n.theme_label(preset),
-                                egui::FontId::proportional(11.5),
-                                preview.text,
+                            card_ui.painter().circle_filled(badge.center(), 8.0, preview.accent);
+                            paint_icon(
+                                card_ui.painter(),
+                                badge.shrink(3.0),
+                                Icon::Check,
+                                Color32::WHITE,
                             );
                         }
+
                         if resp.clicked() {
                             app.config.theme = preset;
                             app.save_config();
@@ -891,7 +1086,7 @@ fn render_appearance_tab(
                 ui.add_space(6.0);
             }
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.label(
                 RichText::new(i18n.pick("强调色", "Accent Color"))
                     .size(12.0)
@@ -899,26 +1094,199 @@ fn render_appearance_tab(
             );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                 for acc in AccentPreset::ALL.iter().copied() {
                     let preview = Palette::from_config(app.config.theme, acc);
                     let active = app.config.accent == acc;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-                    let resp = resp.on_hover_text(format!("{acc:?}"));
+                    let lbl = accent_display_name(acc, is_zh);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(72.0, 28.0), Sense::click());
+                    let bg = if active {
+                        Palette::with_alpha(preview.accent, 0.16)
+                    } else if resp.hovered() {
+                        p.card_hover
+                    } else {
+                        p.bg
+                    };
+                    let stroke = if active { preview.accent } else { p.border };
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(14),
+                        bg,
+                        Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, stroke),
+                        StrokeKind::Inside,
+                    );
+                    let dot_center = Pos2::new(rect.left() + 14.0, rect.center().y);
+                    ui.painter().circle_filled(dot_center, 7.0, preview.accent);
                     if active {
-                        ui.painter().circle_stroke(
-                            rect.center(),
-                            12.0,
-                            Stroke::new(1.8_f32, p.text),
+                        paint_icon(
+                            ui.painter(),
+                            Rect::from_center_size(dot_center, Vec2::splat(9.0)),
+                            Icon::Check,
+                            Color32::WHITE,
                         );
                     }
-                    ui.painter().circle_filled(rect.center(), 9.0, preview.accent);
+                    ui.painter().text(
+                        Pos2::new(rect.left() + 26.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        lbl,
+                        egui::FontId::proportional(11.5),
+                        if active { p.text } else { p.text_secondary },
+                    );
                     if resp.clicked() {
                         app.config.accent = acc;
                         app.save_config();
                     }
                 }
             });
+        },
+    );
+
+    ui.add_space(10.0);
+
+    section_card(
+        ui,
+        p,
+        i18n.pick("窗口透明度与清晰度（透明 ↔ 不透明）", "Window Opacity & Sharpness"),
+        |ui| {
+            // Main window opacity (20% translucent -> 100% opaque)
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(i18n.pick("主窗口不透明度：", "Main Window Opacity:"))
+                        .size(12.0)
+                        .color(p.text_secondary),
+                );
+                if ui
+                    .add(
+                        egui::Slider::new(&mut app.config.main_window_opacity, 0.20..=1.0)
+                            .custom_formatter(|v, _| {
+                                if v >= 0.995 {
+                                    if is_zh {
+                                        "100% (不透明)".to_string()
+                                    } else {
+                                        "100% (Opaque)".to_string()
+                                    }
+                                } else {
+                                    format!("{:.0}%", v * 100.0)
+                                }
+                            }),
+                    )
+                    .changed()
+                {
+                    app.applied_main_opacity = None;
+                    app.save_config();
+                }
+                for (lbl, val) in [("50%", 0.50_f32), ("85%", 0.85_f32), ("100%", 1.0_f32)] {
+                    if ui.small_button(lbl).clicked() {
+                        app.config.main_window_opacity = val;
+                        app.applied_main_opacity = None;
+                        app.save_config();
+                    }
+                }
+            });
+
+            // Calendar Desktop Widget opacity (0% pure transparent -> 100% opaque)
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(i18n.pick("日历桌面插件：", "Calendar Widget:"))
+                        .size(12.0)
+                        .color(p.text_secondary),
+                );
+                if ui
+                    .add(
+                        egui::Slider::new(&mut app.config.widget.opacity, 0.0..=1.0)
+                            .custom_formatter(|v, _| format_widget_opacity(v, is_zh)),
+                    )
+                    .changed()
+                {
+                    app.widget_style_applied = false;
+                    app.save_config();
+                }
+                if ui
+                    .small_button(i18n.pick("全透明", "0%"))
+                    .clicked()
+                {
+                    app.config.widget.opacity = 0.0;
+                    app.widget_style_applied = false;
+                    app.save_config();
+                }
+                if ui
+                    .small_button(i18n.pick("不透明", "100%"))
+                    .clicked()
+                {
+                    app.config.widget.opacity = 1.0;
+                    app.widget_style_applied = false;
+                    app.save_config();
+                }
+            });
+
+            // Quadrant Desktop Widget opacity (0% pure transparent -> 100% opaque)
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(i18n.pick("四象限桌面插件：", "Quadrant Widget:"))
+                        .size(12.0)
+                        .color(p.text_secondary),
+                );
+                if ui
+                    .add(
+                        egui::Slider::new(&mut app.config.quadrant_widget.opacity, 0.0..=1.0)
+                            .custom_formatter(|v, _| format_widget_opacity(v, is_zh)),
+                    )
+                    .changed()
+                {
+                    app.quadrant_widget_style_applied = false;
+                    app.save_config();
+                }
+                if ui
+                    .small_button(i18n.pick("全透明", "0%"))
+                    .clicked()
+                {
+                    app.config.quadrant_widget.opacity = 0.0;
+                    app.quadrant_widget_style_applied = false;
+                    app.save_config();
+                }
+                if ui
+                    .small_button(i18n.pick("不透明", "100%"))
+                    .clicked()
+                {
+                    app.config.quadrant_widget.opacity = 1.0;
+                    app.quadrant_widget_style_applied = false;
+                    app.save_config();
+                }
+            });
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(i18n.pick("界面清晰度缩放：", "UI Scale / Zoom:"))
+                        .size(12.0)
+                        .color(p.text_secondary),
+                );
+                if ui
+                    .add(
+                        egui::Slider::new(&mut app.config.ui_zoom, 0.85..=1.30)
+                            .step_by(0.05)
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                    )
+                    .changed()
+                {
+                    app.applied_ui_zoom = None;
+                    app.save_config();
+                }
+                if ui.small_button("100%").clicked() {
+                    app.config.ui_zoom = 1.0;
+                    app.applied_ui_zoom = None;
+                    app.save_config();
+                }
+            });
+            ui.label(
+                RichText::new(i18n.pick(
+                    "已启用 Windows Per-Monitor V2 高清 DPI 适配与像素对齐绘制；桌面插件拉到 0% 时自动启用纯透明背景（文字保持清晰不透明）。",
+                    "Windows Per-Monitor V2 HiDPI & pixel-snapped text enabled; 0% widget opacity uses a pure-transparent backdrop with crisp opaque text.",
+                ))
+                .size(11.0)
+                .color(p.muted),
+            );
         },
     );
 
@@ -959,8 +1327,8 @@ fn render_appearance_tab(
                 .checkbox(
                     &mut app.config.use_full_system_font,
                     i18n.pick(
-                        "加载完整系统字库（默认使用 824KB 精简 Noto Sans SC 极低内存；仅生僻字需开启）",
-                        "Load full OS CJK font (default uses lightweight 824KB Noto Sans SC)",
+                        "优先使用 Windows 原生清晰字体（Segoe UI + 微软雅黑 TrueType，推荐开启；关闭则使用轻量 824KB 内置字体）",
+                        "Use crisp native OS TrueType fonts (Segoe UI + Microsoft YaHei, recommended)",
                     ),
                 )
                 .changed()
@@ -974,6 +1342,7 @@ fn render_appearance_tab(
 
 fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     let i18n = app.i18n();
+    let is_zh = i18n.is_zh();
     section_card(
         ui,
         p,
@@ -1042,11 +1411,11 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             }
 
             ui.horizontal(|ui| {
-                ui.label(i18n.pick("背景不透明度：", "Opacity:"));
+                ui.label(i18n.pick("背景不透明度（0% 透明 ~ 100% 不透明）：", "Opacity (0%–100%):"));
                 if ui
                     .add(
-                        egui::Slider::new(&mut app.config.widget.opacity, 0.45..=1.0)
-                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                        egui::Slider::new(&mut app.config.widget.opacity, 0.0..=1.0)
+                            .custom_formatter(|v, _| format_widget_opacity(v, is_zh)),
                     )
                     .changed()
                 {
@@ -1119,11 +1488,11 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 app.save_config();
             }
             ui.horizontal(|ui| {
-                ui.label(i18n.pick("背景不透明度：", "Opacity:"));
+                ui.label(i18n.pick("背景不透明度（0% 透明 ~ 100% 不透明）：", "Opacity (0%–100%):"));
                 if ui
                     .add(
-                        egui::Slider::new(&mut app.config.quadrant_widget.opacity, 0.45..=1.0)
-                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                        egui::Slider::new(&mut app.config.quadrant_widget.opacity, 0.0..=1.0)
+                            .custom_formatter(|v, _| format_widget_opacity(v, is_zh)),
                     )
                     .changed()
                 {

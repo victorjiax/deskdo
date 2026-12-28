@@ -8,8 +8,9 @@ pub use autostart::{
 };
 pub use credentials::{delete_oauth_tokens, load_oauth_tokens, save_oauth_tokens};
 pub use desktop_pin::{
-    apply_desktop_widget_window_style, begin_widget_drag_anchor,
-    ensure_widget_survives_show_desktop, trim_process_working_set, update_widget_drag_anchor,
+    apply_desktop_widget_window_style, apply_main_window_opacity, begin_widget_drag_anchor,
+    ensure_widget_survives_show_desktop, init_high_dpi, trim_process_working_set,
+    update_widget_drag_anchor,
 };
 pub use tray::{
     acquire_single_instance_or_activate, cleanup_platform_services, hide_main_window_to_tray,

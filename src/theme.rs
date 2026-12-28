@@ -225,25 +225,41 @@ impl Palette {
         visuals.hyperlink_color = self.accent;
         visuals.override_text_color = Some(self.text);
 
-        // Soft, minimal widget strokes (eliminates cluttered boxy look)
+        // Soft, minimal widget strokes with crisp contrast in both Light and Dark themes
+        let inactive_stroke = self.border;
+        let control_fill = if self.is_dark {
+            Color32::from_rgb(38, 45, 58)
+        } else {
+            Color32::from_rgb(230, 235, 243)
+        };
         visuals.widgets.noninteractive.bg_fill = self.card_bg;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, self.hairline);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, self.text_secondary);
         visuals.widgets.noninteractive.corner_radius = CornerRadius::same(9);
 
-        visuals.widgets.inactive.bg_fill = self.card_bg;
+        visuals.widgets.inactive.bg_fill = control_fill;
         visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, self.hairline);
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, inactive_stroke);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, self.text);
         visuals.widgets.inactive.corner_radius = CornerRadius::same(9);
 
         visuals.widgets.hovered.bg_fill = self.card_hover;
         visuals.widgets.hovered.weak_bg_fill = self.card_hover;
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, self.border);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, self.text);
         visuals.widgets.hovered.corner_radius = CornerRadius::same(9);
 
         visuals.widgets.active.bg_fill = self.accent_soft;
         visuals.widgets.active.weak_bg_fill = self.accent_soft;
         visuals.widgets.active.bg_stroke = Stroke::new(1.2_f32, self.accent);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.4_f32, self.text);
         visuals.widgets.active.corner_radius = CornerRadius::same(9);
+
+        visuals.widgets.open.bg_fill = self.card_hover;
+        visuals.widgets.open.weak_bg_fill = self.card_hover;
+        visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, self.accent);
+        visuals.widgets.open.fg_stroke = Stroke::new(1.2_f32, self.text);
+        visuals.widgets.open.corner_radius = CornerRadius::same(9);
 
         style.visuals = visuals;
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
@@ -252,6 +268,13 @@ impl Palette {
         style.spacing.scroll.bar_width = 5.0;
         style.spacing.scroll.floating = true;
         ctx.set_style(style);
+
+        // Crisp, pixel-aligned text & borders (eliminates hazy subpixel blur at 125%/150% DPI)
+        ctx.tessellation_options_mut(|opts| {
+            opts.round_text_to_pixels = true;
+            opts.feathering = true;
+            opts.feathering_size_in_pixels = 0.75;
+        });
     }
 }
 

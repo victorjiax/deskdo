@@ -269,6 +269,7 @@ impl CachedData {
             }],
             events: Vec::new(),
             ics_events: Vec::new(),
+            pomodoro_history: Vec::new(),
             local_priorities: Default::default(),
             local_quadrants: Default::default(),
             local_reminder_times: Default::default(),

@@ -188,9 +188,13 @@ pub struct AppConfig {
     pub reminder_lead_minutes: i64,
     pub show_completed_tasks: bool,
     pub week_starts_monday: bool,
-    /// Load full Windows system CJK font (msyh.ttc, +24MB RAM) for rare characters;
-    /// when false, uses embedded lightweight Noto Sans SC subset (824 KB).
+    /// Load native Windows Segoe UI + Microsoft YaHei TrueType fonts for crisp HiDPI rendering.
+    /// Defaults to true on Windows; falls back to embedded lightweight Noto Sans SC subset.
     pub use_full_system_font: bool,
+    /// Main window opacity (0.20 = translucent .. 1.0 = fully opaque).
+    pub main_window_opacity: f32,
+    /// User-adjustable UI zoom factor (0.85 .. 1.30, default 1.0) for crystal-clear readability on any DPI.
+    pub ui_zoom: f32,
     pub google_client_id: String,
     pub google_client_secret: String,
     /// Optional HTTP/HTTPS proxy URL (e.g. "http://127.0.0.1:7890").
@@ -218,7 +222,9 @@ impl Default for AppConfig {
             reminder_lead_minutes: 10,
             show_completed_tasks: false,
             week_starts_monday: true,
-            use_full_system_font: false,
+            use_full_system_font: cfg!(windows),
+            main_window_opacity: 1.0,
+            ui_zoom: 1.0,
             google_client_id: std::env::var("DESKDO_GOOGLE_CLIENT_ID").unwrap_or_default(),
             google_client_secret: std::env::var("DESKDO_GOOGLE_CLIENT_SECRET").unwrap_or_default(),
             proxy_url: String::new(),

@@ -57,6 +57,14 @@ pub struct EventEditDraft {
     pub all_day: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PomodoroModalMode {
+    #[default]
+    Closed,
+    PickTask,
+    CompleteSession,
+}
+
 #[derive(Default)]
 pub struct QuickAddState {
     pub open: bool,
@@ -130,6 +138,13 @@ pub struct DeskDoApp {
     pub pending_undo: Option<PendingUndo>,
     pub status_banner: Option<(String, Instant)>,
     pub pomodoro: PomodoroState,
+    pub pomodoro_modal: PomodoroModalMode,
+    pub pomodoro_picker_query: String,
+    pub pomodoro_picker_list_filter: Option<String>,
+    pub pomodoro_custom_title: String,
+    pub pomodoro_complete_task_id: Option<String>,
+    pub pomodoro_mark_task_done: bool,
+    pub pomodoro_last_duration_mins: u64,
     pub last_pomodoro_tick: Instant,
     pub last_reminder_check: Instant,
     pub last_reminder_day: NaiveDate,
@@ -151,6 +166,8 @@ pub struct DeskDoApp {
         Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
     pub applied_quadrant_theme:
         Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
+    pub applied_main_opacity: Option<f32>,
+    pub applied_ui_zoom: Option<f32>,
     pub initial_ram_trimmed: bool,
     pub frame_count: u32,
     pub hide_grace_until: Option<Instant>,
@@ -261,6 +278,13 @@ impl DeskDoApp {
             pending_undo: None,
             status_banner: None,
             pomodoro: PomodoroState::default(),
+            pomodoro_modal: PomodoroModalMode::Closed,
+            pomodoro_picker_query: String::new(),
+            pomodoro_picker_list_filter: None,
+            pomodoro_custom_title: String::new(),
+            pomodoro_complete_task_id: None,
+            pomodoro_mark_task_done: true,
+            pomodoro_last_duration_mins: 25,
             last_pomodoro_tick: Instant::now(),
             last_reminder_check: Instant::now(),
             last_reminder_day: today,
@@ -278,6 +302,8 @@ impl DeskDoApp {
             applied_main_theme: None,
             applied_widget_theme: None,
             applied_quadrant_theme: None,
+            applied_main_opacity: None,
+            applied_ui_zoom: None,
             initial_ram_trimmed: false,
             frame_count: 0,
             hide_grace_until: if start_minimized {
@@ -952,6 +978,8 @@ impl DeskDoApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if self.command_palette_open {
                 self.command_palette_open = false;
+            } else if self.pomodoro_modal != PomodoroModalMode::Closed {
+                self.pomodoro_modal = PomodoroModalMode::Closed;
             } else if self.show_sync_panel {
                 self.show_sync_panel = false;
             } else if self.quick_add.open {
@@ -964,6 +992,93 @@ impl DeskDoApp {
                 self.edit_draft = None;
             }
         }
+    }
+
+    pub fn open_pomodoro_picker(&mut self) {
+        self.pomodoro_modal = PomodoroModalMode::PickTask;
+        self.pomodoro_picker_query.clear();
+        self.pomodoro_picker_list_filter = None;
+        self.pomodoro_custom_title.clear();
+    }
+
+    pub fn open_pomodoro_complete_modal(&mut self, duration_mins: u64) {
+        self.pomodoro_last_duration_mins = duration_mins.max(1);
+        self.pomodoro_complete_task_id = self.pomodoro.task_id.clone();
+        self.pomodoro_mark_task_done = self.pomodoro_complete_task_id.is_some();
+        self.pomodoro_modal = PomodoroModalMode::CompleteSession;
+    }
+
+    pub fn record_pomodoro_session(
+        &mut self,
+        task_id: Option<String>,
+        fallback_title: String,
+        duration_minutes: u64,
+        mark_task_completed: bool,
+    ) {
+        let mut resolved_title = fallback_title.trim().to_string();
+        let mut list_title = None;
+        if let Some(ref tid) = task_id {
+            if let Some(t) = self.cache.tasks.iter().find(|t| &t.id == tid) {
+                resolved_title = t.title.clone();
+                list_title = self
+                    .cache
+                    .task_lists
+                    .iter()
+                    .find(|l| l.id == t.list_id)
+                    .map(|l| l.title.clone());
+            }
+        }
+        if resolved_title.is_empty() {
+            resolved_title = self
+                .i18n()
+                .pick("自由专注", "Free Focus")
+                .to_string();
+        }
+
+        let mut actually_completed = false;
+        if mark_task_completed {
+            if let Some(ref tid) = task_id {
+                let enqueue = platform::has_saved_tokens();
+                if self
+                    .cache
+                    .set_task_status(tid, TaskStatus::Completed, enqueue)
+                    .is_some()
+                {
+                    actually_completed = true;
+                    if enqueue {
+                        self.trigger_sync();
+                    }
+                }
+            }
+        }
+
+        self.cache.pomodoro_history.insert(
+            0,
+            crate::model::PomodoroRecord {
+                id: format!("pomo-{}", uuid::Uuid::new_v4()),
+                task_id,
+                task_title: resolved_title.clone(),
+                list_title,
+                duration_minutes: duration_minutes.max(1),
+                completed_task: actually_completed,
+                finished_at: Utc::now(),
+            },
+        );
+        self.cache.pomodoro_history.truncate(100);
+        self.save_cache();
+
+        let msg = if self.i18n().is_zh() {
+            if actually_completed {
+                format!("已记录 {} 分钟专注并完成任务「{}」", duration_minutes.max(1), resolved_title)
+            } else {
+                format!("已记录 {} 分钟专注：「{}」", duration_minutes.max(1), resolved_title)
+            }
+        } else if actually_completed {
+            format!("Logged {}m focus & completed \"{}\"", duration_minutes.max(1), resolved_title)
+        } else {
+            format!("Logged {}m focus on \"{}\"", duration_minutes.max(1), resolved_title)
+        };
+        self.set_banner(msg);
     }
 }
 
@@ -1050,11 +1165,12 @@ impl eframe::App for DeskDoApp {
             let secs = self.last_pomodoro_tick.elapsed().as_secs();
             if secs >= 1 {
                 self.last_pomodoro_tick = Instant::now();
+                let focus_mins = self.pomodoro.focus_minutes;
                 if let Some(finished_focus) = self.pomodoro.tick(secs) {
                     let (title, body) = if finished_focus {
                         (
                             self.i18n().pick("专注番茄钟完成！", "Focus Session Complete!"),
-                            self.i18n().pick("休息 5 分钟吧～", "Time for a 5-minute break!"),
+                            self.i18n().pick("请选择或确认刚刚完成的任务并休息 5 分钟～", "Log your completed task and take a 5m break!"),
                         )
                     } else {
                         (
@@ -1064,6 +1180,9 @@ impl eframe::App for DeskDoApp {
                     };
                     platform::send_desktop_notification(title, body);
                     self.set_banner(format!("{title} {body}"));
+                    if finished_focus {
+                        self.open_pomodoro_complete_modal(focus_mins);
+                    }
                 }
                 self.sync_tray_tooltip();
             }
@@ -1114,11 +1233,41 @@ impl eframe::App for DeskDoApp {
             }
         }
 
+        // Apply crisp user UI zoom factor
+        let desired_zoom = self.config.ui_zoom.clamp(0.85, 1.30);
+        if self
+            .applied_ui_zoom
+            .is_none_or(|z| (z - desired_zoom).abs() > 0.005)
+        {
+            ctx.set_zoom_factor(desired_zoom);
+            self.applied_ui_zoom = Some(desired_zoom);
+        }
+
+        // Apply main window transparency (Win32 native LWA_ALPHA)
+        let desired_main_opacity = self.config.main_window_opacity.clamp(0.20, 1.0);
+        if self.main_visible
+            && self
+                .applied_main_opacity
+                .is_none_or(|o| (o - desired_main_opacity).abs() > 0.005)
+        {
+            if platform::apply_main_window_opacity(desired_main_opacity) || !cfg!(windows) {
+                self.applied_main_opacity = Some(desired_main_opacity);
+            }
+        }
+
         let palette = self.palette();
         let theme_key = (self.config.theme, self.config.accent, palette.is_dark);
         if self.applied_main_theme != Some(theme_key) {
+            let dark_changed = self
+                .applied_main_theme
+                .is_some_and(|(_, _, prev_dark)| prev_dark != palette.is_dark);
             palette.apply_to_ctx(ctx);
             self.applied_main_theme = Some(theme_key);
+            if dark_changed {
+                // Re-sync desktop widget colorkey if pure-transparent mode is active
+                self.widget_style_applied = false;
+                self.quadrant_widget_style_applied = false;
+            }
         }
 
         if self.main_visible {
@@ -1148,6 +1297,7 @@ impl eframe::App for DeskDoApp {
                     self.config.widget.pin_to_desktop,
                     click_through,
                     self.config.widget.opacity,
+                    palette.is_dark,
                 ) {
                     self.widget_style_applied = true;
                 }
@@ -1166,6 +1316,7 @@ impl eframe::App for DeskDoApp {
                     self.config.quadrant_widget.pin_to_desktop,
                     click_through,
                     self.config.quadrant_widget.opacity,
+                    palette.is_dark,
                 ) {
                     self.quadrant_widget_style_applied = true;
                 }
@@ -1190,20 +1341,25 @@ impl eframe::App for DeskDoApp {
 
 pub fn install_lightweight_fonts(ctx: &egui::Context, use_full_system_font: bool) {
     let mut fonts = egui::FontDefinitions::empty();
-    fonts.font_data.insert(
-        "noto_sc_subset".to_owned(),
-        Arc::new(egui::FontData::from_static(NOTO_SC_SUBSET)),
-    );
+    let mut family: Vec<String> = Vec::new();
 
-    let mut family = vec!["noto_sc_subset".to_owned()];
-
+    // On Windows, prioritize crisp native TrueType Segoe UI (Latin/digits) + Microsoft YaHei UI (CJK)
+    // BEFORE the embedded subsetted OTF font so small sizes (11–14px) stay razor-sharp on HiDPI displays.
     if use_full_system_font {
-        let candidates: &[&str] = &[
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+            fonts.font_data.insert(
+                "segoe_ui".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            family.push("segoe_ui".to_owned());
+        }
+        let cjk_candidates: &[&str] = &[
             r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\msyh.ttf",
             r"C:\Windows\Fonts\simhei.ttf",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         ];
-        for path in candidates {
+        for path in cjk_candidates {
             if let Ok(bytes) = std::fs::read(path) {
                 fonts.font_data.insert(
                     "system_cjk_full".to_owned(),
@@ -1214,6 +1370,12 @@ pub fn install_lightweight_fonts(ctx: &egui::Context, use_full_system_font: bool
             }
         }
     }
+
+    fonts.font_data.insert(
+        "noto_sc_subset".to_owned(),
+        Arc::new(egui::FontData::from_static(NOTO_SC_SUBSET)),
+    );
+    family.push("noto_sc_subset".to_owned());
 
     fonts
         .families

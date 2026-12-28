@@ -33,14 +33,25 @@ use self::windows as imp;
 #[cfg(not(windows))]
 use self::fallback as imp;
 
+/// Theme-matched sentinel RGB color punched out via Win32 `LWA_COLORKEY` when widget opacity is `0%`.
+/// Chosen 1 LSB away from theme `bg` so anti-aliased text blends cleanly with zero bright/dark halos.
+pub const fn widget_transparent_colorkey_rgb(is_dark: bool) -> (u8, u8, u8) {
+    if is_dark {
+        (12, 14, 17)
+    } else {
+        (247, 248, 251)
+    }
+}
+
 pub use self::imp::{
     acquire_single_instance_or_activate, apply_desktop_widget_window_style,
-    begin_widget_drag_anchor, cleanup_platform_services, detect_system_dark_mode,
-    detect_system_proxy, ensure_widget_survives_show_desktop, hide_main_window_to_tray,
-    is_autostart_enabled, is_main_window_visible, restore_and_focus_main_window,
-    send_desktop_notification, set_autostart_enabled, set_quadrant_pin_watchdog,
-    set_widget_pin_watchdog, spawn_platform_services, trim_process_working_set,
-    update_global_hotkeys, update_tray_tooltip, update_widget_drag_anchor,
+    apply_main_window_opacity, begin_widget_drag_anchor, cleanup_platform_services,
+    detect_system_dark_mode, detect_system_proxy, ensure_widget_survives_show_desktop,
+    hide_main_window_to_tray, init_high_dpi, is_autostart_enabled, is_main_window_visible,
+    restore_and_focus_main_window, send_desktop_notification, set_autostart_enabled,
+    set_quadrant_pin_watchdog, set_widget_pin_watchdog, spawn_platform_services,
+    trim_process_working_set, update_global_hotkeys, update_tray_tooltip,
+    update_widget_drag_anchor,
 };
 
 pub fn save_oauth_tokens(tokens: &crate::google::auth::StoredTokens) -> Result<(), String> {

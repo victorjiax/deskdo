@@ -358,6 +358,19 @@ pub struct PendingOpRecord {
     pub op: PendingOp,
 }
 
+/// Completed Pomodoro focus record persisted in local cache so users can review
+/// focus sessions and which tasks were worked on or completed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PomodoroRecord {
+    pub id: String,
+    pub task_id: Option<String>,
+    pub task_title: String,
+    pub list_title: Option<String>,
+    pub duration_minutes: u64,
+    pub completed_task: bool,
+    pub finished_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct CachedData {
@@ -366,6 +379,7 @@ pub struct CachedData {
     pub calendars: Vec<CalendarInfo>,
     pub events: Vec<CalendarEvent>,
     pub ics_events: Vec<CalendarEvent>,
+    pub pomodoro_history: Vec<PomodoroRecord>,
     pub local_priorities: HashMap<String, TaskPriority>,
     pub local_quadrants: HashMap<String, TaskQuadrant>,
     pub local_reminder_times: HashMap<String, NaiveTime>,
@@ -430,6 +444,7 @@ pub struct PomodoroState {
     pub focus_minutes: u64,
     pub break_minutes: u64,
     pub completed_sessions: u32,
+    pub task_id: Option<String>,
     pub task_title: Option<String>,
 }
 
@@ -442,6 +457,7 @@ impl Default for PomodoroState {
             focus_minutes: 25,
             break_minutes: 5,
             completed_sessions: 0,
+            task_id: None,
             task_title: None,
         }
     }
@@ -461,8 +477,32 @@ impl PomodoroState {
         };
     }
 
+    pub fn is_at_full_duration(&self) -> bool {
+        let target = if self.is_break {
+            self.break_minutes * 60
+        } else {
+            self.focus_minutes * 60
+        };
+        self.remaining_secs == target
+    }
+
+    pub fn elapsed_focus_minutes(&self) -> u64 {
+        let total = self.focus_minutes * 60;
+        let spent = total.saturating_sub(self.remaining_secs);
+        ((spent + 59) / 60).max(1)
+    }
+
     pub fn focus_on_task(&mut self, title: String) {
-        self.task_title = Some(title);
+        self.focus_on_task_with_id(None, title);
+    }
+
+    pub fn focus_on_task_with_id(&mut self, task_id: Option<String>, title: String) {
+        self.task_id = task_id;
+        self.task_title = if title.trim().is_empty() {
+            None
+        } else {
+            Some(title)
+        };
         self.is_break = false;
         self.remaining_secs = self.focus_minutes * 60;
         self.running = true;
