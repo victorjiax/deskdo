@@ -1003,13 +1003,19 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 if ui.button(i18n.pick("打开目录", "Open")).clicked() {
                     let _ = open::that(app.store.data_dir());
                 }
+                if ui.button(i18n.pick("打开日志", "Open Log")).clicked() {
+                    let log_file = app.store.data_dir().join(crate::logging::LOG_FILE_NAME);
+                    let _ = open::that(log_file);
+                }
             });
             ui.add(
                 egui::Label::new(
                     RichText::new(format!(
-                        "{}: {}",
+                        "{}: {}  |  {}: {}",
                         i18n.pick("当前生效目录", "Active Directory"),
-                        app.store.data_dir().display()
+                        app.store.data_dir().display(),
+                        i18n.pick("运行日志", "Log"),
+                        crate::logging::LOG_FILE_NAME
                     ))
                     .size(11.0)
                     .color(p.muted),

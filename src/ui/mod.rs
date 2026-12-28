@@ -747,6 +747,7 @@ impl DeskDoApp {
 
     /// Unhides, un-minimizes, raises, and focuses the main DeskDo window reliably on Windows.
     pub fn show_and_focus_main(&mut self, ctx: &egui::Context) {
+        tracing::info!("Showing and focusing main window");
         self.main_visible = true;
         self.hide_grace_until = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -757,6 +758,7 @@ impl DeskDoApp {
     }
 
     fn hide_main_to_tray(&mut self, ctx: &egui::Context) {
+        tracing::info!("Hiding main window to tray");
         self.main_visible = false;
         self.hide_grace_until = Some(Instant::now() + StdDuration::from_millis(500));
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -765,6 +767,7 @@ impl DeskDoApp {
 
     fn poll_platform_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.platform_rx.try_recv() {
+            tracing::info!("Received platform event: {:?}", ev);
             match ev {
                 PlatformEvent::TrayOpenMain => {
                     self.show_and_focus_main(ctx);
@@ -804,6 +807,7 @@ impl DeskDoApp {
                 }
                 PlatformEvent::TraySyncNow => self.trigger_sync(),
                 PlatformEvent::TrayQuit => {
+                    tracing::info!("Clean quit requested from tray");
                     self.quit_cleanly();
                 }
             }

@@ -156,6 +156,7 @@ pub fn spawn_sync_worker(
                     };
                     match next_cmd {
                         SyncCommand::SignIn(ctx) => {
+                            tracing::info!("Sync worker: SignIn requested");
                             emit(SyncEvent::StatusAuthenticating);
                             let http = get_http(&mut http_slot, &ctx.proxy_url);
                             match auth::sign_in_interactive(
@@ -167,7 +168,9 @@ pub fn spawn_sync_worker(
                             .await
                             {
                                 Ok(tokens) => {
+                                    tracing::info!("Google OAuth sign-in succeeded");
                                     if let Err(e) = platform::save_oauth_tokens(&tokens) {
+                                        tracing::error!("Failed to save OAuth tokens: {e}");
                                         emit(SyncEvent::SyncFailed(format!(
                                             "保存登录凭据失败：{e}"
                                         )));
@@ -176,14 +179,29 @@ pub fn spawn_sync_worker(
                                     emit(SyncEvent::SignedIn);
                                     emit(SyncEvent::StatusSyncing);
                                     match perform_full_sync(http, &ctx, tokens).await {
-                                        Ok(snap) => emit(SyncEvent::SyncSucceeded(snap)),
-                                        Err(e) => emit(classify_error(e)),
+                                        Ok(snap) => {
+                                            tracing::info!(
+                                                "Initial sync succeeded (lists={}, tasks={}, events={})",
+                                                snap.task_lists.len(),
+                                                snap.tasks.len(),
+                                                snap.events.len()
+                                            );
+                                            emit(SyncEvent::SyncSucceeded(snap));
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!("Initial sync failed: {e}");
+                                            emit(classify_error(e));
+                                        }
                                     }
                                 }
-                                Err(e) => emit(classify_error(e.to_string())),
+                                Err(e) => {
+                                    tracing::warn!("Google OAuth sign-in failed: {e}");
+                                    emit(classify_error(e.to_string()));
+                                }
                             }
                         }
                         SyncCommand::SignOut => {
+                            tracing::info!("Sync worker: SignOut requested");
                             if let Ok(Some(tokens)) = platform::load_oauth_tokens() {
                                 let http = get_http(&mut http_slot, "");
                                 if let Some(rt) = tokens.refresh_token.as_deref() {
@@ -197,15 +215,18 @@ pub fn spawn_sync_worker(
                             emit(SyncEvent::SignedOut);
                         }
                         SyncCommand::SyncNow(ctx) => {
+                            tracing::info!("Sync worker: SyncNow requested (pending_ops={})", ctx.pending_ops.len());
                             let tokens = match platform::load_oauth_tokens() {
                                 Ok(Some(t)) => t,
                                 Ok(None) => {
+                                    tracing::warn!("SyncNow skipped: no saved OAuth tokens");
                                     emit(SyncEvent::SyncFailed(
                                         "尚未登录 Google 账号。".to_string(),
                                     ));
                                     continue;
                                 }
                                 Err(e) => {
+                                    tracing::error!("Failed to load OAuth tokens: {e}");
                                     emit(SyncEvent::SyncFailed(format!(
                                         "读取登录凭据失败：{e}"
                                     )));
@@ -215,8 +236,20 @@ pub fn spawn_sync_worker(
                             emit(SyncEvent::StatusSyncing);
                             let http = get_http(&mut http_slot, &ctx.proxy_url);
                             match perform_full_sync(http, &ctx, tokens).await {
-                                Ok(snap) => emit(SyncEvent::SyncSucceeded(snap)),
-                                Err(e) => emit(classify_error(e)),
+                                Ok(snap) => {
+                                    tracing::info!(
+                                        "Sync succeeded (lists={}, tasks={}, events={}, warning={:?})",
+                                        snap.task_lists.len(),
+                                        snap.tasks.len(),
+                                        snap.events.len(),
+                                        snap.warning
+                                    );
+                                    emit(SyncEvent::SyncSucceeded(snap));
+                                }
+                                Err(e) => {
+                                    tracing::warn!("Sync failed: {e}");
+                                    emit(classify_error(e));
+                                }
                             }
                         }
                     }
@@ -277,11 +310,16 @@ async fn ensure_fresh_tokens(
     if !tokens.is_expired_or_expiring() {
         return Ok(tokens);
     }
+    tracing::info!("Access token expired/expiring; refreshing OAuth token...");
     let refreshed =
         auth::refresh_access_token(http, &ctx.client_id, &ctx.client_secret, &tokens)
             .await
-            .map_err(|e| friendly_google_error("Google OAuth Token 刷新", &e.to_string()))?;
+            .map_err(|e| {
+                tracing::warn!("OAuth token refresh error: {e}");
+                friendly_google_error("Google OAuth Token 刷新", &e.to_string())
+            })?;
     let _ = platform::save_oauth_tokens(&refreshed);
+    tracing::info!("OAuth token refreshed and saved successfully");
     Ok(refreshed)
 }
 

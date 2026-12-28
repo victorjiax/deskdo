@@ -5,17 +5,6 @@ use deskdo::ui::DeskDoApp;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("deskdo=info")),
-        )
-        .init();
-
-    if !deskdo::platform::acquire_single_instance_or_activate() {
-        return Ok(());
-    }
-
     let args: Vec<String> = std::env::args().collect();
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let mut data_dir_override: Option<std::path::PathBuf> = None;
@@ -33,6 +22,22 @@ fn main() -> eframe::Result<()> {
             }
         }
         idx += 1;
+    }
+
+    let resolved_data_dir =
+        deskdo::storage::LocalStore::resolve_data_dir(data_dir_override.as_deref());
+    let log_path = deskdo::logging::init_logging(&resolved_data_dir);
+    tracing::info!(
+        "DeskDo v{} starting (start_minimized={}, data_dir={}, log={})",
+        env!("CARGO_PKG_VERSION"),
+        start_minimized,
+        resolved_data_dir.display(),
+        log_path.display()
+    );
+
+    if !deskdo::platform::acquire_single_instance_or_activate() {
+        tracing::info!("Another DeskDo instance is already running; activated existing window and exiting.");
+        return Ok(());
     }
 
     let native_options = eframe::NativeOptions {
