@@ -23,30 +23,55 @@ pub enum PlatformEvent {
     HotkeyToggleMain,
 }
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
+// 0 = uninitialized, 1 = no tokens, 2 = tokens present
+static SAVED_TOKENS_CACHE: AtomicU8 = AtomicU8::new(0);
+
 #[cfg(windows)]
-pub use self::windows::{
+use self::windows as imp;
+#[cfg(not(windows))]
+use self::fallback as imp;
+
+pub use self::imp::{
     acquire_single_instance_or_activate, apply_desktop_widget_window_style,
-    cleanup_platform_services, delete_oauth_tokens, detect_system_proxy,
-    ensure_widget_survives_show_desktop, is_autostart_enabled, is_main_window_visible,
-    load_oauth_tokens, restore_and_focus_main_window, save_oauth_tokens,
+    cleanup_platform_services, detect_system_proxy, ensure_widget_survives_show_desktop,
+    is_autostart_enabled, is_main_window_visible, restore_and_focus_main_window,
     send_desktop_notification, set_autostart_enabled, set_quadrant_pin_watchdog,
     set_widget_pin_watchdog, spawn_platform_services, trim_process_working_set,
     update_tray_tooltip,
 };
 
-#[cfg(not(windows))]
-pub use self::fallback::{
-    acquire_single_instance_or_activate, apply_desktop_widget_window_style,
-    cleanup_platform_services, delete_oauth_tokens, detect_system_proxy,
-    ensure_widget_survives_show_desktop, is_autostart_enabled, is_main_window_visible,
-    load_oauth_tokens, restore_and_focus_main_window, save_oauth_tokens,
-    send_desktop_notification, set_autostart_enabled, set_quadrant_pin_watchdog,
-    set_widget_pin_watchdog, spawn_platform_services, trim_process_working_set,
-    update_tray_tooltip,
-};
+pub fn save_oauth_tokens(tokens: &crate::google::auth::StoredTokens) -> Result<(), String> {
+    let res = imp::save_oauth_tokens(tokens);
+    if res.is_ok() {
+        SAVED_TOKENS_CACHE.store(2, Ordering::Release);
+    }
+    res
+}
+
+pub fn load_oauth_tokens() -> Result<Option<crate::google::auth::StoredTokens>, String> {
+    let res = imp::load_oauth_tokens();
+    if let Ok(ref opt) = res {
+        SAVED_TOKENS_CACHE.store(if opt.is_some() { 2 } else { 1 }, Ordering::Release);
+    }
+    res
+}
+
+pub fn delete_oauth_tokens() -> Result<(), String> {
+    let res = imp::delete_oauth_tokens();
+    if res.is_ok() {
+        SAVED_TOKENS_CACHE.store(1, Ordering::Release);
+    }
+    res
+}
 
 pub fn has_saved_tokens() -> bool {
-    load_oauth_tokens().ok().flatten().is_some()
+    match SAVED_TOKENS_CACHE.load(Ordering::Acquire) {
+        2 => true,
+        1 => false,
+        _ => load_oauth_tokens().ok().flatten().is_some(),
+    }
 }
 
 pub fn platform_services_receiver(

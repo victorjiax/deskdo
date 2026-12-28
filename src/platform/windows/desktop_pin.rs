@@ -6,9 +6,10 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowLongPtrW, IsIconic, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_BOTTOM, LWA_ALPHA,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_BOTTOM, LWA_ALPHA,
+    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 
 unsafe fn find_widget_hwnd(window_title: &str) -> HWND {
@@ -67,12 +68,17 @@ pub fn apply_desktop_widget_window_style(
         let (insert_after, flags) = if pin_to_desktop {
             (
                 HWND_BOTTOM,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
             )
         } else {
             (
                 null_mut(),
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | SWP_NOZORDER
+                    | SWP_FRAMECHANGED
+                    | SWP_ASYNCWINDOWPOS,
             )
         };
         SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, flags);
@@ -81,10 +87,8 @@ pub fn apply_desktop_widget_window_style(
     }
 }
 
-/// Flicker-free Win+D recovery watchdog:
-/// ONLY acts when `Win+D` ("Show Desktop") actually minimized the widget (`IsIconic != 0`).
-/// Never calls `SetWindowPos` periodically on a visible non-minimized widget — guaranteeing
-/// zero DWM recomposition flashes while idle or interacting.
+/// Flicker-free & deadlock-free Win+D recovery watchdog (runs on the background tray thread).
+/// Uses `ShowWindowAsync` and `SWP_ASYNCWINDOWPOS` so it NEVER blocks on the UI thread!
 pub fn ensure_widget_survives_show_desktop(window_title: &str, pin_to_desktop: bool) {
     if !pin_to_desktop {
         return;
@@ -96,7 +100,7 @@ pub fn ensure_widget_survives_show_desktop(window_title: &str, pin_to_desktop: b
         }
 
         if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
             SetWindowPos(
                 hwnd,
                 HWND_BOTTOM,
@@ -104,7 +108,7 @@ pub fn ensure_widget_survives_show_desktop(window_title: &str, pin_to_desktop: b
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
             );
         }
     }

@@ -5,14 +5,12 @@ use crate::platform::{
 };
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::{
-    AttachThreadInput, CreateMutexW, GetCurrentThreadId,
-};
+use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
@@ -21,17 +19,20 @@ use windows_sys::Win32::UI::Shell::{
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DispatchMessageW, FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW,
+    AllowSetForegroundWindow, AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW,
+    DefWindowProcW, DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, LoadIconW, PostMessageW,
-    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu,
-    TranslateMessage, HWND_MESSAGE, HWND_TOP, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync,
+    TrackPopupMenu, TranslateMessage, ASFW_ANY, HWND_MESSAGE, HWND_TOP, IDI_APPLICATION,
+    MF_SEPARATOR, MF_STRING, MSG, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
+    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
 const WM_TRAYICON: u32 = WM_APP + 10;
+const WM_APP_UPDATE_TIP: u32 = WM_APP + 11;
+const WM_APP_NOTIFY: u32 = WM_APP + 12;
+
 const HOTKEY_QUICK_ADD: i32 = 1001;
 const HOTKEY_TOGGLE_MAIN: i32 = 1002;
 const TIMER_DESKTOP_PIN: usize = 3001;
@@ -57,6 +58,9 @@ static SINGLE_INSTANCE_MUTEX: AtomicUsize = AtomicUsize::new(0);
 static WIDGET_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
 static QUADRANT_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
 
+static PENDING_TOOLTIP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static PENDING_NOTIFY: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
+
 unsafe fn find_main_window_hwnd() -> HWND {
     let primary = to_wide_null(MAIN_WINDOW_TITLE);
     let hwnd = FindWindowW(null(), primary.as_ptr());
@@ -67,54 +71,51 @@ unsafe fn find_main_window_hwnd() -> HWND {
     FindWindowW(null(), fallback.as_ptr())
 }
 
-/// Reliably unhides, un-minimizes, raises, and focuses DeskDo's main Win32 window.
-/// Directly waking the HWND via Win32 guarantees `eframe`/`winit` exits hidden-window
-/// sleep immediately (even when `request_repaint()` alone wouldn't dispatch `WM_PAINT`).
+/// Deadlock-free Win32 main window restore & focus:
+/// - When called from the UI thread (owner of `hwnd`), uses same-thread `ShowWindow` + `SetWindowPos`
+///   + `BringWindowToTop` + `SetForegroundWindow`.
+/// - When called from another thread (tray thread or 2nd instance process), uses ONLY non-blocking
+///   `ShowWindowAsync` + `SWP_ASYNCWINDOWPOS` (never blocks waiting on the UI thread, eliminating
+///   any possibility of AB-BA Win32 cross-thread deadlocks!).
 pub fn restore_and_focus_main_window() -> bool {
     unsafe {
         let hwnd = find_main_window_hwnd();
         if hwnd.is_null() {
             return false;
         }
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-        } else {
-            ShowWindow(hwnd, SW_SHOW);
-        }
-
-        let fg = GetForegroundWindow();
-        let cur_tid = GetCurrentThreadId();
-        let fg_tid = if !fg.is_null() {
-            GetWindowThreadProcessId(fg, null_mut())
-        } else {
-            0
-        };
         let target_tid = GetWindowThreadProcessId(hwnd, null_mut());
+        let same_thread = target_tid != 0 && target_tid == GetCurrentThreadId();
+        let show_cmd = if IsIconic(hwnd) != 0 {
+            SW_RESTORE
+        } else {
+            SW_SHOW
+        };
 
-        let attached_fg =
-            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
-        let attached_tgt = target_tid != 0
-            && target_tid != cur_tid
-            && target_tid != fg_tid
-            && AttachThreadInput(cur_tid, target_tid, 1) != 0;
-
-        SetWindowPos(
-            hwnd,
-            HWND_TOP,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
-        BringWindowToTop(hwnd);
-        SetForegroundWindow(hwnd);
-
-        if attached_tgt {
-            AttachThreadInput(cur_tid, target_tid, 0);
-        }
-        if attached_fg {
-            AttachThreadInput(cur_tid, fg_tid, 0);
+        if same_thread {
+            ShowWindow(hwnd, show_cmd);
+            SetWindowPos(
+                hwnd,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        } else {
+            ShowWindowAsync(hwnd, show_cmd);
+            SetWindowPos(
+                hwnd,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+            );
+            let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
         }
         true
     }
@@ -129,7 +130,7 @@ pub fn is_main_window_visible() -> bool {
 }
 
 /// Ensures only one DeskDo instance runs per Windows user session.
-/// If an instance is already running, restores & focuses its main window and returns `false`.
+/// If an instance is already running, asynchronously restores & focuses its main window and returns `false`.
 pub fn acquire_single_instance_or_activate() -> bool {
     unsafe {
         let name = to_wide_null("Local\\DeskDoSingleInstanceMutex");
@@ -138,7 +139,27 @@ pub fn acquire_single_instance_or_activate() -> bool {
             return true;
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            let _ = restore_and_focus_main_window();
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let hwnd = find_main_window_hwnd();
+            if !hwnd.is_null() {
+                let show_cmd = if IsIconic(hwnd) != 0 {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                };
+                ShowWindowAsync(hwnd, show_cmd);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+                );
+                let _ = SetForegroundWindow(hwnd);
+                let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
+            }
             return false;
         }
         SINGLE_INSTANCE_MUTEX.store(handle as usize, Ordering::SeqCst);
@@ -174,55 +195,67 @@ pub fn cleanup_platform_services() {
     }
 }
 
-/// Dynamically updates the Windows system tray hover tooltip (e.g. today's task count & Pomodoro).
+/// Non-blocking tray hover tooltip update: posts `WM_APP_UPDATE_TIP` to the tray thread
+/// so the Main UI thread NEVER blocks on synchronous `Shell_NotifyIconW` RPC to explorer.exe!
 pub fn update_tray_tooltip(tip: &str) {
     let raw = TRAY_HWND.load(Ordering::SeqCst);
     if raw == 0 {
         return;
     }
-    let hwnd = raw as HWND;
+    if let Ok(mut guard) = PENDING_TOOLTIP.get_or_init(|| Mutex::new(None)).lock() {
+        *guard = Some(tip.to_string());
+    }
     unsafe {
-        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
-        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = hwnd;
-        nid.uID = 1;
-        nid.uFlags = NIF_TIP;
-        let tip_w = to_wide_null(tip);
-        for (dst, src) in nid.szTip.iter_mut().zip(tip_w.iter()) {
-            *dst = *src;
-        }
-        if let Some(last) = nid.szTip.last_mut() {
-            *last = 0;
-        }
-        Shell_NotifyIconW(NIM_MODIFY, &nid);
+        let _ = PostMessageW(raw as HWND, WM_APP_UPDATE_TIP, 0, 0);
     }
 }
 
-/// Sends a native Windows notification balloon through our existing system tray icon
-/// (zero extra crates or COM overhead).
+/// Non-blocking Windows notification balloon via the tray thread.
 pub fn send_desktop_notification(title: &str, body: &str) {
     let raw = TRAY_HWND.load(Ordering::SeqCst);
     if raw == 0 {
         return;
     }
-    let hwnd = raw as HWND;
-    unsafe {
-        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
-        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = hwnd;
-        nid.uID = 1;
-        nid.uFlags = NIF_INFO;
-        nid.dwInfoFlags = NIIF_INFO;
-        let title_w = to_wide_null(title);
-        for (dst, src) in nid.szInfoTitle.iter_mut().zip(title_w.iter()) {
-            *dst = *src;
-        }
-        let body_w = to_wide_null(body);
-        for (dst, src) in nid.szInfo.iter_mut().zip(body_w.iter()) {
-            *dst = *src;
-        }
-        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    if let Ok(mut guard) = PENDING_NOTIFY.get_or_init(|| Mutex::new(None)).lock() {
+        *guard = Some((title.to_string(), body.to_string()));
     }
+    unsafe {
+        let _ = PostMessageW(raw as HWND, WM_APP_NOTIFY, 0, 0);
+    }
+}
+
+unsafe fn apply_tray_tooltip_on_tray_thread(hwnd: HWND, tip: &str) {
+    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_TIP;
+    let tip_w = to_wide_null(tip);
+    for (dst, src) in nid.szTip.iter_mut().zip(tip_w.iter()) {
+        *dst = *src;
+    }
+    if let Some(last) = nid.szTip.last_mut() {
+        *last = 0;
+    }
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+unsafe fn apply_tray_notification_on_tray_thread(hwnd: HWND, title: &str, body: &str) {
+    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    let title_w = to_wide_null(title);
+    for (dst, src) in nid.szInfoTitle.iter_mut().zip(title_w.iter()) {
+        *dst = *src;
+    }
+    let body_w = to_wide_null(body);
+    for (dst, src) in nid.szInfo.iter_mut().zip(body_w.iter()) {
+        *dst = *src;
+    }
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
 fn emit_event(ev: PlatformEvent) {
@@ -318,7 +351,7 @@ unsafe fn run_win32_message_loop() {
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
     nid.hIcon = hicon;
-    let tip = to_wide_null("DeskDo — Google Calendar & Tasks");
+    let tip = to_wide_null(MAIN_WINDOW_TITLE);
     for (dst, src) in nid.szTip.iter_mut().zip(tip.iter()) {
         *dst = *src;
     }
@@ -380,6 +413,28 @@ unsafe extern "system" fn tray_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_APP_UPDATE_TIP => {
+            if let Some(tip) = PENDING_TOOLTIP
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+            {
+                apply_tray_tooltip_on_tray_thread(hwnd, &tip);
+            }
+            0
+        }
+        WM_APP_NOTIFY => {
+            if let Some((title, body)) = PENDING_NOTIFY
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+            {
+                apply_tray_notification_on_tray_thread(hwnd, &title, &body);
+            }
+            0
+        }
         WM_TIMER => {
             if wparam == TIMER_DESKTOP_PIN {
                 if WIDGET_PIN_ACTIVE.load(Ordering::Relaxed) {
@@ -439,7 +494,6 @@ unsafe extern "system" fn tray_wnd_proc(
                 MENU_SYNC_NOW => emit_event(PlatformEvent::TraySyncNow),
                 MENU_QUIT => {
                     emit_event(PlatformEvent::TrayQuit);
-                    // Fallback in case the main window is hidden & eframe doesn't pump update()
                     let _ = std::thread::Builder::new()
                         .name("deskdo-quit-watchdog".to_string())
                         .spawn(|| {
