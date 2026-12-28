@@ -4,7 +4,8 @@ use crate::nlp::parse_quick_add;
 use crate::platform::WIDGET_WINDOW_TITLE;
 use crate::theme::{parse_hex_color, Palette};
 use crate::ui::components::{
-    circular_checkbox, discrete_font_size, handle_borderless_window_resize, icon_button,
+    circular_checkbox, discrete_font_size, drive_widget_drag, handle_borderless_window_resize,
+    icon_button,
 };
 use crate::ui::icon::app_icon_data;
 use crate::ui::icons::Icon;
@@ -13,7 +14,7 @@ use crate::ui::{DeskDoApp, TaskEditDraft};
 use chrono::{Datelike, Local, NaiveDate, Utc};
 use eframe::egui::{
     self, Color32, CornerRadius, Margin, Pos2, RichText, Sense, Stroke, StrokeKind, Vec2,
-    ViewportBuilder, ViewportCommand, ViewportId,
+    ViewportBuilder, ViewportId,
 };
 
 /// Flicker-free DeskCal-style Calendar + Tasks desktop widget.
@@ -100,13 +101,21 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                     .inner_margin(outer_margin),
             )
             .show(wctx, |ui| {
-                // Register background right-click menu BEFORE children so egui hit-testing
-                // always lets calendar cells, checkboxes, buttons, and TextEdit win on top!
+                // Register background right-click menu & drag BEFORE children so egui hit-testing
+                // always lets calendar cells, checkboxes, buttons, and TextEdit win on top,
+                // while dragging ANY non-interactive area moves the widget smoothly!
+                let bg_sense = if app.config.widget.locked {
+                    Sense::click()
+                } else {
+                    Sense::click_and_drag()
+                };
                 let bg_resp = ui.interact(
                     ui.max_rect(),
                     ui.id().with("dwidget_bg_ctx_menu"),
-                    Sense::click(),
+                    bg_sense,
                 );
+                let mut drag_trigger = !app.config.widget.locked
+                    && bg_resp.dragged_by(egui::PointerButton::Primary);
                 bg_resp.context_menu(|ui| {
                     if ui
                         .button(i18n.pick("打开 DeskDo 主窗口", "Open DeskDo Main Window"))
@@ -175,19 +184,22 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                 } else {
                                     Sense::drag()
                                 };
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(title)
-                                                .size(discrete_font_size(16.0 * scale))
-                                                .strong()
-                                                .color(p.text),
-                                        )
-                                        .sense(title_sense),
+                                let title_resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(title)
+                                            .size(discrete_font_size(16.0 * scale))
+                                            .strong()
+                                            .color(p.text),
                                     )
-                                    .drag_started()
-                                {
-                                    wctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                                    .sense(title_sense),
+                                );
+                                if !app.config.widget.locked {
+                                    if title_resp.hovered() {
+                                        wctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                    }
+                                    if title_resp.dragged_by(egui::PointerButton::Primary) {
+                                        drag_trigger = true;
+                                    }
                                 }
                                 ui.add_space(4.0);
                                 if icon_button(
@@ -316,10 +328,12 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                     Vec2::new(rem_w, 23.0),
                                                     Sense::drag(),
                                                 );
-                                                if drag_resp.drag_started() {
-                                                    wctx.send_viewport_cmd(
-                                                        ViewportCommand::StartDrag,
-                                                    );
+                                                if drag_resp.hovered() {
+                                                    wctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                                }
+                                                if drag_resp.dragged_by(egui::PointerButton::Primary)
+                                                {
+                                                    drag_trigger = true;
                                                 }
                                             }
                                         }
@@ -774,6 +788,13 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         }
                     });
 
+                drive_widget_drag(
+                    wctx,
+                    WIDGET_WINDOW_TITLE,
+                    app.config.widget.locked,
+                    drag_trigger,
+                    &mut app.widget_drag_anchor,
+                );
                 handle_borderless_window_resize(wctx, ui, app.config.widget.locked, p);
             });
     });

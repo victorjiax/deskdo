@@ -4,7 +4,8 @@ use crate::nlp::parse_quick_add;
 use crate::platform::QUADRANT_WIDGET_WINDOW_TITLE;
 use crate::theme::Palette;
 use crate::ui::components::{
-    circular_checkbox, discrete_font_size, handle_borderless_window_resize, icon_button,
+    circular_checkbox, discrete_font_size, drive_widget_drag, handle_borderless_window_resize,
+    icon_button,
 };
 use crate::ui::icon::app_icon_data;
 use crate::ui::icons::Icon;
@@ -12,7 +13,7 @@ use crate::ui::DeskDoApp;
 use chrono::{Duration, Local, Utc};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Margin, Order, RichText, Sense, Stroke, Vec2,
-    ViewportBuilder, ViewportCommand, ViewportId,
+    ViewportBuilder, ViewportId,
 };
 
 pub fn quadrant_color(q: TaskQuadrant, p: Palette) -> Color32 {
@@ -108,13 +109,21 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                     .inner_margin(outer_margin),
             )
             .show(wctx, |ui| {
-                // Register background right-click menu BEFORE children so egui hit-testing
-                // always lets buttons, Q1–Q4 pills, checkboxes, and TextEdit win on top!
+                // Register background right-click menu & drag BEFORE children so egui hit-testing
+                // always lets buttons, Q1–Q4 pills, checkboxes, and TextEdit win on top,
+                // while dragging ANY non-interactive area moves the widget smoothly!
+                let bg_sense = if app.config.quadrant_widget.locked {
+                    Sense::click()
+                } else {
+                    Sense::click_and_drag()
+                };
                 let bg_resp = ui.interact(
                     ui.max_rect(),
                     ui.id().with("qwidget_bg_ctx_menu"),
-                    Sense::click(),
+                    bg_sense,
                 );
+                let mut drag_trigger = !app.config.quadrant_widget.locked
+                    && bg_resp.dragged_by(egui::PointerButton::Primary);
                 bg_resp.context_menu(|ui| {
                     if ui
                         .button(i18n.pick("打开 DeskDo 主窗口", "Open DeskDo Main Window"))
@@ -178,21 +187,24 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                 } else {
                                     Sense::drag()
                                 };
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(
-                                                i18n.pick("四象限待办", "Eisenhower Matrix"),
-                                            )
-                                            .size(discrete_font_size(15.0 * scale))
-                                            .strong()
-                                            .color(p.text),
+                                let title_resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            i18n.pick("四象限待办", "Eisenhower Matrix"),
                                         )
-                                        .sense(title_sense),
+                                        .size(discrete_font_size(15.0 * scale))
+                                        .strong()
+                                        .color(p.text),
                                     )
-                                    .drag_started()
-                                {
-                                    wctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                                    .sense(title_sense),
+                                );
+                                if !app.config.quadrant_widget.locked {
+                                    if title_resp.hovered() {
+                                        wctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                    }
+                                    if title_resp.dragged_by(egui::PointerButton::Primary) {
+                                        drag_trigger = true;
+                                    }
                                 }
                                 let active_total =
                                     app.cache.tasks.iter().filter(|t| t.is_active()).count();
@@ -278,10 +290,12 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                     Vec2::new(rem_w, 23.0),
                                                     Sense::drag(),
                                                 );
-                                                if drag_resp.drag_started() {
-                                                    wctx.send_viewport_cmd(
-                                                        ViewportCommand::StartDrag,
-                                                    );
+                                                if drag_resp.hovered() {
+                                                    wctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                                }
+                                                if drag_resp.dragged_by(egui::PointerButton::Primary)
+                                                {
+                                                    drag_trigger = true;
                                                 }
                                             }
                                         }
@@ -786,6 +800,13 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                         });
                 }
 
+                drive_widget_drag(
+                    wctx,
+                    QUADRANT_WIDGET_WINDOW_TITLE,
+                    app.config.quadrant_widget.locked,
+                    drag_trigger,
+                    &mut app.quadrant_drag_anchor,
+                );
                 handle_borderless_window_resize(wctx, ui, app.config.quadrant_widget.locked, p);
             });
     });

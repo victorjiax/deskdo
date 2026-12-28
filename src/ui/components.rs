@@ -308,6 +308,63 @@ pub fn soft_badge(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, color: Colo
         });
 }
 
+/// Returns true when the pointer is currently inside the 8-direction borderless resize rim.
+/// Used to prevent window-move drag from conflicting with edge/corner resizing.
+pub fn is_in_borderless_resize_zone(wctx: &egui::Context, locked: bool) -> bool {
+    if locked {
+        return false;
+    }
+    let Some(pos) = wctx.input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos())) else {
+        return false;
+    };
+    let rect = wctx.screen_rect();
+    let edge = 6.0_f32;
+    let corner = 12.0_f32;
+    pos.x <= rect.left() + edge
+        || pos.x >= rect.right() - edge
+        || pos.y <= rect.top() + edge
+        || pos.y >= rect.bottom() - edge
+        || (pos.x >= rect.right() - corner && pos.y >= rect.bottom() - corner)
+        || (pos.x <= rect.left() + corner && pos.y >= rect.bottom() - corner)
+        || (pos.x >= rect.right() - corner && pos.y <= rect.top() + corner)
+        || (pos.x <= rect.left() + corner && pos.y <= rect.top() + corner)
+}
+
+/// Processes widget dragging reliably across Windows (direct physical-pixel Win32 cursor anchor,
+/// never hitting `winit 0.30`'s stuck `guard.dragging` bug or `egui-winit`'s `has_focus()` drop)
+/// and Linux/macOS (`ViewportCommand::StartDrag`).
+pub fn drive_widget_drag(
+    wctx: &egui::Context,
+    window_title: &str,
+    locked: bool,
+    drag_trigger: bool,
+    anchor: &mut Option<(i32, i32, i32, i32)>,
+) {
+    if locked {
+        *anchor = None;
+        return;
+    }
+
+    if cfg!(windows) {
+        if drag_trigger && anchor.is_none() && !is_in_borderless_resize_zone(wctx, locked) {
+            if let Some(a) = crate::platform::begin_widget_drag_anchor(window_title) {
+                tracing::info!("Started dragging widget '{}' from ({}, {})", window_title, a.2, a.3);
+                *anchor = Some(a);
+            }
+        }
+        if let Some((cx0, cy0, wx0, wy0)) = *anchor {
+            if crate::platform::update_widget_drag_anchor(window_title, cx0, cy0, wx0, wy0) {
+                wctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                wctx.request_repaint();
+            } else {
+                *anchor = None;
+            }
+        }
+    } else if drag_trigger && !is_in_borderless_resize_zone(wctx, locked) {
+        wctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+}
+
 /// Enables smooth 8-direction edge & corner resizing on borderless (`with_decorations(false)`)
 /// desktop widgets via `ViewportCommand::BeginResize`, plus draws a subtle bottom-right resize
 /// grip when unlocked so users immediately see the widget is resizable.

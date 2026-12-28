@@ -70,6 +70,20 @@ pub fn apply_desktop_widget_window_style(
 
 pub fn ensure_widget_survives_show_desktop(_window_title: &str, _pin_to_desktop: bool) {}
 
+pub fn begin_widget_drag_anchor(_window_title: &str) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
+pub fn update_widget_drag_anchor(
+    _window_title: &str,
+    _start_cx: i32,
+    _start_cy: i32,
+    _start_wx: i32,
+    _start_wy: i32,
+) -> bool {
+    false
+}
+
 pub fn set_widget_pin_watchdog(_enabled: bool) {}
 
 pub fn set_quadrant_pin_watchdog(_enabled: bool) {}
