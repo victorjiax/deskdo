@@ -120,6 +120,7 @@ impl I18n {
 
     pub fn theme_label(&self, t: ThemePreset) -> &'static str {
         match t {
+            ThemePreset::System => self.pick("跟随系统 (System)", "System"),
             ThemePreset::Dark => self.pick("深色 (Dark)", "Dark"),
             ThemePreset::Light => self.pick("浅色 (Light)", "Light"),
             ThemePreset::Midnight => self.pick("午夜蓝 (Midnight)", "Midnight"),

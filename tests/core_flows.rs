@@ -302,3 +302,195 @@ fn e2e_subtasks_list_crud_and_calendar_event_edit_delete() {
         .iter()
         .any(|q| matches!(&q.op, PendingOp::DeleteCalendarEvent { event_id, .. } if event_id == &ev.id)));
 }
+
+#[test]
+fn e2e_recurrence_metadata_and_auto_spawn_on_complete() {
+    use deskdo::model::TaskRecurrence;
+    use deskdo::storage::extract_recurrence_from_notes;
+
+    // 1. Verify next_date rules including weekend skipping & month-end clamping
+    let fri = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(); // Friday
+    assert_eq!(
+        TaskRecurrence::Daily.next_date(fri),
+        NaiveDate::from_ymd_opt(2026, 12, 26)
+    );
+    assert_eq!(
+        TaskRecurrence::Weekdays.next_date(fri),
+        NaiveDate::from_ymd_opt(2026, 12, 28) // skips Sat/Sun -> Monday
+    );
+    assert_eq!(
+        TaskRecurrence::Weekly.next_date(fri),
+        NaiveDate::from_ymd_opt(2027, 1, 1)
+    );
+    let jan31 = NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
+    assert_eq!(
+        TaskRecurrence::Monthly.next_date(jan31),
+        NaiveDate::from_ymd_opt(2026, 2, 28) // clamps Feb 31 -> Feb 28
+    );
+
+    // 2. Complete recurring task -> next occurrence is auto-spawned with [REC:WEEKDAYS] preserved
+    let mut cache = sample_data::build_demo_data();
+    cache.clear_demo_data();
+    let list_id = cache.ensure_default_list();
+    let task = cache.add_task_in_quadrant(
+        list_id,
+        "每日站会同步".into(),
+        Some("回顾昨日阻塞项".into()),
+        Some(fri),
+        NaiveTime::from_hms_opt(10, 0, 0),
+        TaskPriority::High,
+        TaskQuadrant::Q1UrgentImportant,
+        None,
+        true,
+    );
+    assert!(cache.set_task_recurrence(&task.id, TaskRecurrence::Weekdays, true));
+    let updated = cache.tasks.iter().find(|t| t.id == task.id).unwrap();
+    assert_eq!(
+        extract_recurrence_from_notes(updated.notes.as_deref()),
+        Some(TaskRecurrence::Weekdays)
+    );
+    assert_eq!(
+        strip_metadata_from_notes(updated.notes.as_deref()).as_deref(),
+        Some("回顾昨日阻塞项")
+    );
+
+    let count_before = cache.tasks.len();
+    cache.set_task_status(&task.id, TaskStatus::Completed, true);
+    assert_eq!(cache.tasks.len(), count_before + 1);
+
+    let spawned = cache
+        .tasks
+        .iter()
+        .find(|t| t.id != task.id && t.title == "每日站会同步")
+        .expect("next recurring occurrence should be spawned");
+    assert!(spawned.is_active());
+    assert_eq!(spawned.due_date, NaiveDate::from_ymd_opt(2026, 12, 28));
+    assert_eq!(spawned.recurrence, TaskRecurrence::Weekdays);
+    assert_eq!(spawned.quadrant, TaskQuadrant::Q1UrgentImportant);
+}
+
+#[test]
+fn e2e_overdue_batch_reschedule_and_unscheduled_scheduling() {
+    let mut cache = sample_data::build_demo_data();
+    cache.clear_demo_data();
+    let list_id = cache.ensure_default_list();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+    let yesterday = today - Duration::days(1);
+    let last_week = today - Duration::days(7);
+    let tomorrow = today + Duration::days(1);
+
+    let ov1 = cache.add_task(
+        list_id.clone(),
+        "过期任务1".into(),
+        None,
+        Some(yesterday),
+        None,
+        TaskPriority::High,
+        None,
+        false,
+    );
+    let ov2 = cache.add_task(
+        list_id.clone(),
+        "过期任务2".into(),
+        None,
+        Some(last_week),
+        None,
+        TaskPriority::Medium,
+        None,
+        false,
+    );
+    let future = cache.add_task(
+        list_id.clone(),
+        "未来任务".into(),
+        None,
+        Some(tomorrow),
+        None,
+        TaskPriority::Low,
+        None,
+        false,
+    );
+    let unscheduled = cache.add_task(
+        list_id,
+        "未安排日期的任务".into(),
+        None,
+        None,
+        None,
+        TaskPriority::Medium,
+        None,
+        false,
+    );
+
+    let moved = cache.reschedule_overdue_tasks(today, today, true);
+    assert_eq!(moved, 2);
+    assert_eq!(
+        cache.tasks.iter().find(|t| t.id == ov1.id).unwrap().due_date,
+        Some(today)
+    );
+    assert_eq!(
+        cache.tasks.iter().find(|t| t.id == ov2.id).unwrap().due_date,
+        Some(today)
+    );
+    assert_eq!(
+        cache.tasks.iter().find(|t| t.id == future.id).unwrap().due_date,
+        Some(tomorrow)
+    );
+    assert_eq!(
+        cache.tasks.iter().find(|t| t.id == unscheduled.id).unwrap().due_date,
+        None
+    );
+
+    // 1-click schedule unscheduled task onto selected calendar day
+    assert!(cache.set_task_due_date(&unscheduled.id, Some(tomorrow), true));
+    assert_eq!(
+        cache.tasks.iter().find(|t| t.id == unscheduled.id).unwrap().due_date,
+        Some(tomorrow)
+    );
+}
+
+#[test]
+fn e2e_ics_feed_merge_quick_add_hash_picker_and_shortcut_parser() {
+    use deskdo::model::ics::parse_ics_events;
+    use deskdo::ui::parse_egui_shortcut;
+    use deskdo::ui::quick_add::extract_trailing_hash_query;
+
+    // 1. Parse pure-Rust ICS feed & merge into cache.all_events() without touching cache.events
+    let ics_raw = "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:cn-2027-newyear\r\n\
+DTSTART;VALUE=DATE:20270101\r\n\
+DTEND;VALUE=DATE:20270102\r\n\
+SUMMARY:元旦假期\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+    let parsed_ics = parse_ics_events(ics_raw, "holidays", "#10B981");
+    assert_eq!(parsed_ics.len(), 1);
+    assert_eq!(parsed_ics[0].summary, "元旦假期");
+    assert!(parsed_ics[0].id.starts_with("ics:"));
+
+    let mut cache = sample_data::build_demo_data();
+    cache.clear_demo_data();
+    cache.ics_events = parsed_ics;
+    assert_eq!(cache.events.len(), 0);
+    assert_eq!(cache.all_events().count(), 1);
+
+    // 2. Quick Add `空格 + #` live list-picker query extraction
+    assert_eq!(extract_trailing_hash_query("写周报 #工"), Some((10, "工")));
+    assert_eq!(extract_trailing_hash_query("买牛奶 #"), Some((10, "")));
+    assert_eq!(extract_trailing_hash_query("#工作"), Some((0, "工作")));
+    assert_eq!(extract_trailing_hash_query("无空格#工作"), None);
+    assert_eq!(extract_trailing_hash_query("写周报 #工作 明天"), None);
+
+    // 3. Custom shortcut parser
+    let (m1, k1) = parse_egui_shortcut("Ctrl+K").expect("Ctrl+K should parse");
+    assert!(m1.ctrl && !m1.alt && !m1.shift);
+    assert_eq!(k1, eframe::egui::Key::K);
+
+    let (m2, k2) = parse_egui_shortcut("Ctrl+Shift+Space").expect("Ctrl+Shift+Space should parse");
+    assert!(m2.ctrl && m2.shift);
+    assert_eq!(k2, eframe::egui::Key::Space);
+
+    assert!(parse_egui_shortcut("InvalidKeyName").is_none());
+}
+

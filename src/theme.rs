@@ -25,6 +25,17 @@ pub struct Palette {
 
 impl Palette {
     pub fn from_config(theme: ThemePreset, accent: AccentPreset) -> Self {
+        let effective_theme = match theme {
+            ThemePreset::System => {
+                if crate::platform::detect_system_dark_mode() {
+                    ThemePreset::Dark
+                } else {
+                    ThemePreset::Light
+                }
+            }
+            other => other,
+        };
+
         let mut accent_color = match accent {
             AccentPreset::Emerald => Color32::from_rgb(16, 185, 129),
             AccentPreset::Ocean => Color32::from_rgb(56, 189, 248),
@@ -34,7 +45,7 @@ impl Palette {
             AccentPreset::Slate => Color32::from_rgb(148, 163, 184),
         };
 
-        let is_light = matches!(theme, ThemePreset::Light | ThemePreset::Paper);
+        let is_light = matches!(effective_theme, ThemePreset::Light | ThemePreset::Paper);
         if is_light {
             accent_color = match accent {
                 AccentPreset::Emerald => Color32::from_rgb(13, 148, 108),
@@ -59,8 +70,8 @@ impl Palette {
             225,
         );
 
-        match theme {
-            ThemePreset::Dark => Self {
+        match effective_theme {
+            ThemePreset::System | ThemePreset::Dark => Self {
                 is_dark: true,
                 bg: Color32::from_rgb(12, 14, 18),
                 sidebar_bg: Color32::from_rgb(17, 20, 26),

@@ -112,6 +112,12 @@ pub fn is_main_window_visible() -> bool {
 
 pub fn update_tray_tooltip(_tip: &str) {}
 
+pub fn update_global_hotkeys(_quick_add: &str, _toggle_main: &str) {}
+
+pub fn detect_system_dark_mode() -> bool {
+    true
+}
+
 pub fn detect_system_proxy() -> Option<String> {
     for key in [
         "HTTPS_PROXY",

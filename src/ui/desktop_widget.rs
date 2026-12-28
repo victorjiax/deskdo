@@ -35,7 +35,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         .with_min_inner_size([280.0, 340.0]);
 
     ctx.show_viewport_immediate(widget_id, builder, |wctx, _class| {
-        let theme_key = (app.config.theme, app.config.accent);
+        let theme_key = (app.config.theme, app.config.accent, p.is_dark);
         if app.applied_widget_theme != Some(theme_key) {
             p.apply_to_ctx(wctx);
             app.applied_widget_theme = Some(theme_key);
@@ -455,8 +455,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
 
                                         let mut dot_colors: Vec<Color32> = app
                                             .cache
-                                            .events
-                                            .iter()
+                                            .all_events()
                                             .filter(|e| {
                                                 e.occurs_on(day)
                                                     && !app
@@ -536,8 +535,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
 
                                 let day_events: Vec<_> = app
                                     .cache
-                                    .events
-                                    .iter()
+                                    .all_events()
                                     .filter(|e| {
                                         e.occurs_on(sel)
                                             && !app

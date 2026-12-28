@@ -1,4 +1,4 @@
-use crate::config::{AccentPreset, Language, ThemePreset};
+use crate::config::{AccentPreset, IcsSubscription, Language, ShortcutConfig, ThemePreset};
 use crate::google::auth::{
     auto_detect_credentials_in_downloads, builtin_google_client_id, parse_google_credentials_json,
     GOOGLE_CALENDAR_API_URL, GOOGLE_CLOUD_CREDENTIALS_URL, GOOGLE_OAUTH_AUDIENCE_URL,
@@ -625,6 +625,165 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             },
         );
     }
+
+    ui.add_space(10.0);
+    section_card(
+        ui,
+        p,
+        i18n.pick(".ics 日历订阅与本地导入（只读）", ".ics Calendar Feeds & Local Files (Read-Only)"),
+        |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(i18n.pick(
+                        "支持订阅任何标准 iCalendar (.ics) 网址（如节假日、企业/高校日历）或直接填写本地 .ics 文件路径，自动合并显示到月/周视图及桌面日历插件。",
+                        "Subscribe to any standard iCalendar (.ics) URL or local .ics file path. Events automatically merge into Month/Week views and the Desktop Calendar Widget.",
+                    ))
+                    .size(11.5)
+                    .color(p.muted),
+                )
+                .wrap(),
+            );
+            ui.add_space(6.0);
+
+            // Existing subscriptions list
+            let mut remove_idx: Option<usize> = None;
+            let mut changed_any = false;
+            for (idx, sub) in app.config.ics_subscriptions.iter_mut().enumerate() {
+                egui::Frame::NONE
+                    .fill(p.bg)
+                    .stroke(Stroke::new(1.0_f32, p.hairline))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (dot, _) =
+                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().circle_filled(
+                                dot.center(),
+                                4.5,
+                                parse_hex_color(&sub.color_hex),
+                            );
+                            if ui.checkbox(&mut sub.enabled, "").changed() {
+                                changed_any = true;
+                            }
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(RichText::new(&sub.name).size(12.5).strong().color(p.text));
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&sub.url).size(10.5).color(p.muted),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .small_button(
+                                            RichText::new(i18n.pick("删除", "Remove"))
+                                                .color(p.danger),
+                                        )
+                                        .clicked()
+                                    {
+                                        remove_idx = Some(idx);
+                                    }
+                                },
+                            );
+                        });
+                    });
+            }
+            if let Some(idx) = remove_idx {
+                app.config.ics_subscriptions.remove(idx);
+                changed_any = true;
+            }
+            if changed_any {
+                app.save_config();
+                app.trigger_ics_sync();
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.ics_name_input)
+                        .desired_width(115.0)
+                        .hint_text(i18n.pick("名称（如：中国节假日）", "Name (e.g. Holidays)")),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.ics_url_input)
+                        .desired_width(240.0)
+                        .hint_text(i18n.pick("https://... 或本地 .ics 路径", "https://... or local .ics path")),
+                );
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(i18n.pick("颜色：", "Color:")).size(11.5).color(p.muted));
+                for hex in ["#10B981", "#3B82F6", "#F59E0B", "#EF4444", "#8B5CF6"] {
+                    let col = parse_hex_color(hex);
+                    let active = app.ics_color_input.eq_ignore_ascii_case(hex);
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    if active {
+                        ui.painter().circle_stroke(r.center(), 8.5, Stroke::new(1.5_f32, p.text));
+                    }
+                    ui.painter().circle_filled(r.center(), 6.0, col);
+                    if resp.clicked() {
+                        app.ics_color_input = hex.to_string();
+                    }
+                }
+                ui.add_space(6.0);
+                let can_add = !app.ics_url_input.trim().is_empty();
+                if accent_button(ui, Some(Icon::Plus), i18n.pick("添加订阅", "Add Feed"), p)
+                    .clicked()
+                    && can_add
+                {
+                    let url = app.ics_url_input.trim().to_string();
+                    let name = if app.ics_name_input.trim().is_empty() {
+                        i18n.pick("自定义 .ics 日历", "Custom .ics Feed").to_string()
+                    } else {
+                        app.ics_name_input.trim().to_string()
+                    };
+                    let color = if app.ics_color_input.trim().is_empty() {
+                        "#10B981".to_string()
+                    } else {
+                        app.ics_color_input.trim().to_string()
+                    };
+                    app.config.ics_subscriptions.push(IcsSubscription {
+                        id: format!("ics-{}", uuid::Uuid::new_v4()),
+                        name,
+                        url,
+                        color_hex: color,
+                        enabled: true,
+                    });
+                    app.ics_name_input.clear();
+                    app.ics_url_input.clear();
+                    app.save_config();
+                    app.trigger_ics_sync();
+                }
+                if surface_button(
+                    ui,
+                    Some(Icon::Sync),
+                    i18n.pick("立即刷新 .ics", "Refresh .ics"),
+                    !app.config.ics_subscriptions.is_empty(),
+                    p,
+                )
+                .clicked()
+                {
+                    app.trigger_ics_sync();
+                }
+            });
+            if !app.cache.ics_events.is_empty() {
+                ui.label(
+                    RichText::new(if i18n.is_zh() {
+                        format!("✓ 已加载 {} 条 .ics 订阅日程", app.cache.ics_events.len())
+                    } else {
+                        format!("✓ Loaded {} .ics calendar events", app.cache.ics_events.len())
+                    })
+                    .size(11.0)
+                    .color(p.success),
+                );
+            }
+        },
+    );
 }
 
 fn render_appearance_tab(
@@ -645,7 +804,7 @@ fn render_appearance_tab(
                     .color(p.muted),
             );
             ui.add_space(4.0);
-            // 3x2 Visual Theme Swatch Cards
+            // Visual Theme Swatch Grid (includes System auto half-dark/half-light card)
             for row in ThemePreset::ALL.chunks(3) {
                 ui.columns(3, |cols| {
                     for (ci, &preset) in row.iter().enumerate() {
@@ -657,34 +816,72 @@ fn render_appearance_tab(
                             Sense::click(),
                         );
                         let border_col = if active { p.accent } else { p.hairline };
-                        card_ui.painter().rect(
-                            rect,
-                            CornerRadius::same(10),
-                            preview.bg,
-                            Stroke::new(if active { 1.8_f32 } else { 1.0_f32 }, border_col),
-                            StrokeKind::Inside,
-                        );
-                        // Mini sidebar preview strip inside theme card
-                        let sb = Rect::from_min_size(
-                            rect.left_top() + Vec2::new(2.0, 2.0),
-                            Vec2::new(22.0, rect.height() - 4.0),
-                        );
-                        card_ui
-                            .painter()
-                            .rect_filled(sb, CornerRadius::same(7), preview.sidebar_bg);
-                        // Accent dot inside preview
-                        card_ui.painter().circle_filled(
-                            Pos2::new(rect.right() - 14.0, rect.top() + 14.0),
-                            4.5,
-                            preview.accent,
-                        );
-                        card_ui.painter().text(
-                            Pos2::new(rect.left() + 30.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            i18n.theme_label(preset),
-                            egui::FontId::proportional(11.5),
-                            preview.text,
-                        );
+                        if preset == ThemePreset::System {
+                            let light_p = Palette::from_config(ThemePreset::Light, app.config.accent);
+                            let dark_p = Palette::from_config(ThemePreset::Dark, app.config.accent);
+                            card_ui.painter().rect_filled(rect, CornerRadius::same(10), dark_p.bg);
+                            let left_half = Rect::from_min_max(
+                                rect.left_top(),
+                                Pos2::new(rect.left() + 26.0, rect.bottom()),
+                            );
+                            card_ui.painter().rect_filled(
+                                left_half,
+                                CornerRadius {
+                                    nw: 10,
+                                    ne: 0,
+                                    sw: 10,
+                                    se: 0,
+                                },
+                                light_p.bg,
+                            );
+                            card_ui.painter().rect_stroke(
+                                rect,
+                                CornerRadius::same(10),
+                                Stroke::new(if active { 1.8_f32 } else { 1.0_f32 }, border_col),
+                                StrokeKind::Inside,
+                            );
+                            card_ui.painter().circle_filled(
+                                Pos2::new(rect.right() - 14.0, rect.top() + 14.0),
+                                4.5,
+                                preview.accent,
+                            );
+                            card_ui.painter().text(
+                                Pos2::new(rect.left() + 32.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                i18n.theme_label(preset),
+                                egui::FontId::proportional(11.5),
+                                dark_p.text,
+                            );
+                        } else {
+                            card_ui.painter().rect(
+                                rect,
+                                CornerRadius::same(10),
+                                preview.bg,
+                                Stroke::new(if active { 1.8_f32 } else { 1.0_f32 }, border_col),
+                                StrokeKind::Inside,
+                            );
+                            // Mini sidebar preview strip inside theme card
+                            let sb = Rect::from_min_size(
+                                rect.left_top() + Vec2::new(2.0, 2.0),
+                                Vec2::new(22.0, rect.height() - 4.0),
+                            );
+                            card_ui
+                                .painter()
+                                .rect_filled(sb, CornerRadius::same(7), preview.sidebar_bg);
+                            // Accent dot inside preview
+                            card_ui.painter().circle_filled(
+                                Pos2::new(rect.right() - 14.0, rect.top() + 14.0),
+                                4.5,
+                                preview.accent,
+                            );
+                            card_ui.painter().text(
+                                Pos2::new(rect.left() + 30.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                i18n.theme_label(preset),
+                                egui::FontId::proportional(11.5),
+                                preview.text,
+                            );
+                        }
                         if resp.clicked() {
                             app.config.theme = preset;
                             app.save_config();
@@ -1075,31 +1272,137 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 app.save_config();
             }
 
-            ui.add_space(6.0);
-            egui::Frame::NONE
-                .fill(p.bg)
-                .stroke(Stroke::new(1.0_f32, p.hairline))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(10, 7))
+        },
+    );
+
+    ui.add_space(10.0);
+
+    section_card(
+        ui,
+        p,
+        i18n.pick("自定义快捷键（全局 + 应用内）", "Custom Shortcuts (Global & In-App)"),
+        |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(i18n.pick(
+                        "格式示例：Ctrl+Alt+N、Ctrl+Shift+K、Ctrl+N、Alt+Space。修改后点击「应用快捷键」立即生效。",
+                        "Format examples: Ctrl+Alt+N, Ctrl+Shift+K, Ctrl+N, Alt+Space. Click Apply Shortcuts to activate immediately.",
+                    ))
+                    .size(11.5)
+                    .color(p.muted),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
+
+            egui::Grid::new("deskdo_shortcuts_grid")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!(
-                                "{}: {}  ·  {}: {}  ·  {}: Ctrl+N  ·  {}: Ctrl+F",
-                                i18n.pick("全局快速添加", "Global Quick Add"),
-                                app.config.shortcuts.quick_add_global,
-                                i18n.pick("显示/隐藏主窗", "Toggle Main"),
-                                app.config.shortcuts.toggle_main_global,
-                                i18n.pick("快速添加", "Quick Add"),
-                                i18n.pick("搜索", "Search"),
-                            ))
-                            .size(11.5)
-                            .color(p.muted),
-                        )
-                        .wrap(),
+                    ui.label(
+                        RichText::new(i18n.pick("全局快速添加：", "Global Quick Add:"))
+                            .size(12.0)
+                            .color(p.text_secondary),
                     );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.config.shortcuts.quick_add_global)
+                            .desired_width(160.0),
+                    );
+                    ui.end_row();
+
+                    ui.label(
+                        RichText::new(i18n.pick("全局显示/隐藏主窗：", "Global Toggle Window:"))
+                            .size(12.0)
+                            .color(p.text_secondary),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.config.shortcuts.toggle_main_global)
+                            .desired_width(160.0),
+                    );
+                    ui.end_row();
+
+                    ui.label(
+                        RichText::new(i18n.pick("应用内快速添加：", "In-App Quick Add:"))
+                            .size(12.0)
+                            .color(p.text_secondary),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.config.shortcuts.quick_add_in_app)
+                            .desired_width(160.0),
+                    );
+                    ui.end_row();
+
+                    ui.label(
+                        RichText::new(i18n.pick("应用内搜索任务：", "In-App Search:"))
+                            .size(12.0)
+                            .color(p.text_secondary),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.config.shortcuts.search_in_app)
+                            .desired_width(160.0),
+                    );
+                    ui.end_row();
+
+                    ui.label(
+                        RichText::new(i18n.pick("应用内命令面板：", "In-App Command Palette:"))
+                            .size(12.0)
+                            .color(p.text_secondary),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(
+                            &mut app.config.shortcuts.command_palette_in_app,
+                        )
+                        .desired_width(160.0),
+                    );
+                    ui.end_row();
                 });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if accent_button(
+                    ui,
+                    Some(Icon::Check),
+                    i18n.pick("应用快捷键", "Apply Shortcuts"),
+                    p,
+                )
+                .clicked()
+                {
+                    app.save_config();
+                    platform::update_global_hotkeys(
+                        &app.config.shortcuts.quick_add_global,
+                        &app.config.shortcuts.toggle_main_global,
+                    );
+                    app.set_banner(i18n.pick(
+                        "已保存并重新注册自定义快捷键（含 Windows 全局热键）",
+                        "Custom shortcuts saved and re-registered",
+                    ));
+                }
+                if surface_button(
+                    ui,
+                    None,
+                    i18n.pick("恢复默认快捷键", "Reset Defaults"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    app.config.shortcuts = ShortcutConfig::default();
+                    app.save_config();
+                    platform::update_global_hotkeys(
+                        &app.config.shortcuts.quick_add_global,
+                        &app.config.shortcuts.toggle_main_global,
+                    );
+                    app.set_banner(i18n.pick("已恢复默认快捷键", "Restored default shortcuts"));
+                }
+            });
+            ui.label(
+                RichText::new(i18n.pick(
+                    "另支持内置快捷键：Ctrl+\\ 收起/展开侧边栏 · Ctrl+1~4 切换视图 · Esc 关闭弹窗",
+                    "Also built-in: Ctrl+\\ toggle sidebar · Ctrl+1~4 switch views · Esc close modal",
+                ))
+                .size(11.0)
+                .color(p.muted),
+            );
         },
     );
 }

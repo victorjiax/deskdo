@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
 };
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
@@ -37,6 +37,7 @@ const WM_TRAYICON: u32 = WM_APP + 10;
 const WM_APP_UPDATE_TIP: u32 = WM_APP + 11;
 const WM_APP_NOTIFY: u32 = WM_APP + 12;
 const WM_APP_ACTIVATE_MAIN: u32 = WM_APP + 13;
+const WM_APP_UPDATE_HOTKEYS: u32 = WM_APP + 14;
 
 const HOTKEY_QUICK_ADD: i32 = 1001;
 const HOTKEY_TOGGLE_MAIN: i32 = 1002;
@@ -67,6 +68,7 @@ static SAVED_MAIN_POS: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
 
 static PENDING_TOOLTIP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static PENDING_NOTIFY: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
+static PENDING_HOTKEYS: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
 
 unsafe fn find_main_window_hwnd() -> HWND {
     let primary = to_wide_null(MAIN_WINDOW_TITLE);
@@ -345,6 +347,60 @@ pub fn send_desktop_notification(title: &str, body: &str) {
     }
 }
 
+/// Non-blocking dynamic global hotkey update (e.g. `"Ctrl+Alt+N"`, `"Ctrl+Alt+D"`).
+pub fn update_global_hotkeys(quick_add: &str, toggle_main: &str) {
+    if let Ok(mut guard) = PENDING_HOTKEYS.get_or_init(|| Mutex::new(None)).lock() {
+        *guard = Some((quick_add.to_string(), toggle_main.to_string()));
+    }
+    let raw = TRAY_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(raw as HWND, WM_APP_UPDATE_HOTKEYS, 0, 0);
+        }
+    }
+}
+
+fn parse_win32_hotkey(spec: &str) -> Option<(u32, u32)> {
+    let mut mods: u32 = MOD_NOREPEAT;
+    let mut vk: Option<u32> = None;
+    for raw in spec.split('+') {
+        let tok = raw.trim().to_ascii_uppercase();
+        match tok.as_str() {
+            "CTRL" | "CONTROL" => mods |= MOD_CONTROL,
+            "ALT" => mods |= MOD_ALT,
+            "SHIFT" => mods |= MOD_SHIFT,
+            "WIN" | "SUPER" | "META" => mods |= MOD_WIN,
+            s if s.len() == 1 => {
+                let b = s.as_bytes()[0];
+                if b.is_ascii_alphanumeric() {
+                    vk = Some(b as u32);
+                }
+            }
+            s if s.starts_with('F') && s.len() <= 3 => {
+                if let Ok(n) = s[1..].parse::<u32>() {
+                    if (1..=12).contains(&n) {
+                        vk = Some(0x6F + n); // VK_F1 = 0x70
+                    }
+                }
+            }
+            "SPACE" => vk = Some(0x20),
+            _ => {}
+        }
+    }
+    vk.map(|k| (mods, k))
+}
+
+unsafe fn apply_hotkeys_on_tray_thread(hwnd: HWND, quick_add: &str, toggle_main: &str) {
+    let _ = UnregisterHotKey(hwnd, HOTKEY_QUICK_ADD);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_MAIN);
+    if let Some((mods, vk)) = parse_win32_hotkey(quick_add) {
+        let _ = RegisterHotKey(hwnd, HOTKEY_QUICK_ADD, mods, vk);
+    }
+    if let Some((mods, vk)) = parse_win32_hotkey(toggle_main) {
+        let _ = RegisterHotKey(hwnd, HOTKEY_TOGGLE_MAIN, mods, vk);
+    }
+}
+
 unsafe fn apply_tray_tooltip_on_tray_thread(hwnd: HWND, tip: &str) {
     let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -559,6 +615,17 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_APP_ACTIVATE_MAIN => {
             let _ = restore_and_focus_main_window();
             emit_event(PlatformEvent::TrayOpenMain);
+            0
+        }
+        WM_APP_UPDATE_HOTKEYS => {
+            if let Some((qa, toggle)) = PENDING_HOTKEYS
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+            {
+                apply_hotkeys_on_tray_thread(hwnd, &qa, &toggle);
+            }
             0
         }
         WM_TIMER => {

@@ -1,3 +1,4 @@
+pub mod command_palette;
 pub mod components;
 pub mod desktop_widget;
 pub mod icon;
@@ -12,7 +13,7 @@ use crate::google::sync::{spawn_sync_worker, SyncCommand, SyncEvent, SyncRequest
 use crate::i18n::I18n;
 use crate::model::{
     CachedData, CalendarLayoutMode, MainTab, PendingUndo, PomodoroState, SidebarFilter, SyncStatus,
-    TaskPriority, TaskQuadrant, TaskStatus,
+    TaskPriority, TaskQuadrant, TaskRecurrence, TaskStatus,
 };
 use crate::platform::{self, PlatformEvent, QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW_TITLE};
 use crate::storage::LocalStore;
@@ -43,6 +44,7 @@ pub struct TaskEditDraft {
     pub time_text: String,
     pub priority: TaskPriority,
     pub quadrant: TaskQuadrant,
+    pub recurrence: TaskRecurrence,
 }
 
 pub struct EventEditDraft {
@@ -67,6 +69,8 @@ pub struct QuickAddState {
     pub manual_time: Option<NaiveTime>,
     pub manual_priority: Option<TaskPriority>,
     pub manual_quadrant: Option<TaskQuadrant>,
+    pub manual_recurrence: TaskRecurrence,
+    pub hash_picker_idx: usize,
     pub notes: String,
 }
 
@@ -88,9 +92,18 @@ pub struct DeskDoApp {
     pub focus_search_requested: bool,
     pub show_settings: bool,
     pub settings_tab: SettingsTab,
+    pub show_sync_panel: bool,
+    pub command_palette_open: bool,
+    pub command_palette_query: String,
+    pub command_palette_focus: bool,
+    pub command_palette_index: usize,
+    pub board_drag_task_id: Option<String>,
     pub show_oauth_wizard: bool,
     pub oauth_json_paste: String,
     pub data_dir_input: String,
+    pub ics_name_input: String,
+    pub ics_url_input: String,
+    pub ics_color_input: String,
     pub new_list_name: String,
     pub rename_list_target: Option<(String, String)>,
     pub inline_list_quick_add: String,
@@ -133,9 +146,11 @@ pub struct DeskDoApp {
     pub quadrant_boot_size: [f32; 2],
     pub widget_drag_anchor: Option<(i32, i32, i32, i32)>,
     pub quadrant_drag_anchor: Option<(i32, i32, i32, i32)>,
-    pub applied_main_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset)>,
-    pub applied_widget_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset)>,
-    pub applied_quadrant_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset)>,
+    pub applied_main_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
+    pub applied_widget_theme:
+        Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
+    pub applied_quadrant_theme:
+        Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
     pub initial_ram_trimmed: bool,
     pub frame_count: u32,
     pub hide_grace_until: Option<Instant>,
@@ -212,9 +227,18 @@ impl DeskDoApp {
             focus_search_requested: false,
             show_settings: false,
             settings_tab: SettingsTab::Account,
+            show_sync_panel: false,
+            command_palette_open: false,
+            command_palette_query: String::new(),
+            command_palette_focus: false,
+            command_palette_index: 0,
+            board_drag_task_id: None,
             show_oauth_wizard: false,
             oauth_json_paste: String::new(),
             data_dir_input,
+            ics_name_input: String::new(),
+            ics_url_input: String::new(),
+            ics_color_input: "#F59E0B".to_string(),
             new_list_name: String::new(),
             rename_list_target: None,
             inline_list_quick_add: String::new(),
@@ -265,6 +289,11 @@ impl DeskDoApp {
             should_quit: false,
         };
 
+        platform::update_global_hotkeys(
+            &app.config.shortcuts.quick_add_global,
+            &app.config.shortcuts.toggle_main_global,
+        );
+
         // Automatically recover Google OAuth Client ID/Secret from Windows Credential Manager,
         // legacy AppData config, or Downloads/exe folder when moving portable deskdo.exe.
         let _ = app.try_auto_recover_google_credentials();
@@ -272,6 +301,9 @@ impl DeskDoApp {
         let (cid, _) = app.effective_google_credentials();
         if platform::has_saved_tokens() && !cid.is_empty() {
             app.trigger_sync();
+        }
+        if !app.config.ics_subscriptions.is_empty() {
+            app.trigger_ics_sync();
         }
 
         if start_minimized && !cfg!(windows) {
@@ -528,7 +560,15 @@ impl DeskDoApp {
         }
         let ctx = self.build_sync_context();
         let _ = self.sync_tx.send(SyncCommand::SyncNow(ctx));
+        self.trigger_ics_sync();
         self.last_auto_sync = Instant::now();
+    }
+
+    pub fn trigger_ics_sync(&self) {
+        let _ = self.sync_tx.send(SyncCommand::SyncIcsFeeds {
+            proxy_url: self.config.proxy_url.clone(),
+            subscriptions: self.config.ics_subscriptions.clone(),
+        });
     }
 
     pub fn open_quick_add(&mut self, as_event: bool) {
@@ -739,6 +779,16 @@ impl DeskDoApp {
                         }
                     }
                 }
+                SyncEvent::IcsSynced { events, warning } => {
+                    let count = events.len();
+                    self.cache.ics_events = events;
+                    self.save_cache();
+                    if let Some(warn) = warning {
+                        self.set_banner(format!("ICS 订阅部分刷新失败：{warn}"));
+                    } else if count > 0 {
+                        tracing::info!("Updated {count} subscribed ICS events");
+                    }
+                }
                 SyncEvent::Offline(msg) => {
                     self.sync_status = SyncStatus::Offline(msg.clone());
                     self.set_banner(msg);
@@ -858,20 +908,53 @@ impl DeskDoApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::N)) {
+        if consume_shortcut_spec(ctx, &self.config.shortcuts.command_palette_in_app) {
+            self.command_palette_open = !self.command_palette_open;
+            if self.command_palette_open {
+                self.command_palette_query.clear();
+                self.command_palette_focus = true;
+                self.command_palette_index = 0;
+            }
+            return;
+        }
+        if consume_shortcut_spec(ctx, &self.config.shortcuts.quick_add_in_app) {
             self.open_quick_add(false);
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F)) {
+        if consume_shortcut_spec(ctx, &self.config.shortcuts.search_in_app) {
+            if self.config.sidebar_collapsed {
+                self.config.sidebar_collapsed = false;
+                self.save_config();
+            }
             self.focus_search_requested = true;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Backslash)) {
+            self.config.sidebar_collapsed = !self.config.sidebar_collapsed;
+            self.save_config();
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Comma)) {
             self.show_settings = !self.show_settings;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Num1)) {
+            self.active_tab = MainTab::List;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Num2)) {
+            self.active_tab = MainTab::Matrix;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Num3)) {
+            self.active_tab = MainTab::Board;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Num4)) {
+            self.active_tab = MainTab::Calendar;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::R)) {
             self.trigger_sync();
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            if self.quick_add.open {
+            if self.command_palette_open {
+                self.command_palette_open = false;
+            } else if self.show_sync_panel {
+                self.show_sync_panel = false;
+            } else if self.quick_add.open {
                 self.quick_add.open = false;
             } else if self.show_settings {
                 self.show_settings = false;
@@ -882,6 +965,37 @@ impl DeskDoApp {
             }
         }
     }
+}
+
+pub fn parse_egui_shortcut(spec: &str) -> Option<(egui::Modifiers, egui::Key)> {
+    let mut mods = egui::Modifiers::NONE;
+    let mut key = None;
+    for raw in spec.split('+') {
+        let tok = raw.trim().to_ascii_uppercase();
+        match tok.as_str() {
+            "CTRL" | "CONTROL" => mods.ctrl = true,
+            "ALT" => mods.alt = true,
+            "SHIFT" => mods.shift = true,
+            "CMD" | "WIN" | "SUPER" | "META" => mods.command = true,
+            "SPACE" => key = Some(egui::Key::Space),
+            "ENTER" => key = Some(egui::Key::Enter),
+            "," | "COMMA" => key = Some(egui::Key::Comma),
+            "\\" | "BACKSLASH" => key = Some(egui::Key::Backslash),
+            other => {
+                if let Some(k) = egui::Key::from_name(other) {
+                    key = Some(k);
+                }
+            }
+        }
+    }
+    key.map(|k| (mods, k))
+}
+
+fn consume_shortcut_spec(ctx: &egui::Context, spec: &str) -> bool {
+    let Some((mods, key)) = parse_egui_shortcut(spec) else {
+        return false;
+    };
+    ctx.input_mut(|i| i.consume_key(mods, key))
 }
 
 impl eframe::App for DeskDoApp {
@@ -1001,7 +1115,7 @@ impl eframe::App for DeskDoApp {
         }
 
         let palette = self.palette();
-        let theme_key = (self.config.theme, self.config.accent);
+        let theme_key = (self.config.theme, self.config.accent, palette.is_dark);
         if self.applied_main_theme != Some(theme_key) {
             palette.apply_to_ctx(ctx);
             self.applied_main_theme = Some(theme_key);
@@ -1016,6 +1130,9 @@ impl eframe::App for DeskDoApp {
             }
             if self.show_settings {
                 settings::render_settings_modal(self, ctx, palette);
+            }
+            if self.command_palette_open {
+                command_palette::render_command_palette(self, ctx, palette);
             }
         }
 

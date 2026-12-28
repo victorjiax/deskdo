@@ -45,7 +45,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
         .with_min_inner_size([340.0, 360.0]);
 
     ctx.show_viewport_immediate(widget_id, builder, |wctx, _class| {
-        let theme_key = (app.config.theme, app.config.accent);
+        let theme_key = (app.config.theme, app.config.accent, p.is_dark);
         if app.applied_quadrant_theme != Some(theme_key) {
             p.apply_to_ctx(wctx);
             app.applied_quadrant_theme = Some(theme_key);

@@ -1,13 +1,30 @@
-use crate::model::TaskPriority;
+use crate::model::{TaskPriority, TaskRecurrence};
 use crate::nlp::parse_quick_add;
 use crate::theme::Palette;
-use crate::ui::components::{accent_button, segmented_tabs, soft_badge};
+use crate::ui::components::{accent_button, list_dot_color, segmented_tabs, soft_badge};
 use crate::ui::icons::Icon;
 use crate::ui::DeskDoApp;
 use chrono::{Duration, Local};
-use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, RichText, Sense, Stroke, Vec2};
 
-/// Refined Go2Do Quick Add modal with vector segmented mode toggle and live NLP preview.
+/// Detects a trailing `#query` token preceded by start-of-string or whitespace (no spaces after `#`).
+pub fn extract_trailing_hash_query(input: &str) -> Option<(usize, &str)> {
+    let hash_idx = input.rfind('#')?;
+    if hash_idx > 0 {
+        let prev_char = input[..hash_idx].chars().next_back()?;
+        if !prev_char.is_whitespace() {
+            return None;
+        }
+    }
+    let query = &input[hash_idx + 1..];
+    if query.chars().any(|c| c.is_whitespace()) {
+        return None;
+    }
+    Some((hash_idx, query))
+}
+
+/// Refined Go2Do Quick Add modal with vector segmented mode toggle, live `空格 + #` list-picker popover,
+/// recurrence selector, multiline notes, and live NLP preview.
 pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
     let i18n = app.i18n();
     let today = Local::now().date_naive();
@@ -19,8 +36,8 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::CENTER_TOP, [0.0, 90.0])
-        .fixed_size([540.0, 305.0])
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 80.0])
+        .fixed_size([560.0, 360.0])
         .frame(
             egui::Frame::NONE
                 .fill(p.card_bg)
@@ -41,9 +58,82 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
 
             ui.add_space(10.0);
 
+            // Detect active `空格 + #` list-picker popover BEFORE consuming Enter key
+            let hash_match = if !app.quick_add.create_as_event {
+                extract_trailing_hash_query(&app.quick_add.input)
+                    .map(|(idx, q)| (idx, q.to_string()))
+            } else {
+                None
+            };
+            let filtered_lists: Vec<(usize, String, String, usize)> =
+                if let Some((_, ref query)) = hash_match {
+                    let ql = query.to_lowercase();
+                    app.cache
+                        .task_lists
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, l)| ql.is_empty() || l.title.to_lowercase().contains(&ql))
+                        .map(|(i, l)| {
+                            let cnt = app
+                                .cache
+                                .tasks
+                                .iter()
+                                .filter(|t| t.is_active() && t.list_id == l.id)
+                                .count();
+                            (i, l.id.clone(), l.title.clone(), cnt)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let hash_popover_active = hash_match.is_some() && !filtered_lists.is_empty();
+
+            if hash_popover_active {
+                if app.quick_add.hash_picker_idx >= filtered_lists.len() {
+                    app.quick_add.hash_picker_idx = 0;
+                }
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+                    app.quick_add.hash_picker_idx =
+                        (app.quick_add.hash_picker_idx + 1) % filtered_lists.len();
+                }
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                    app.quick_add.hash_picker_idx = app
+                        .quick_add
+                        .hash_picker_idx
+                        .checked_sub(1)
+                        .unwrap_or(filtered_lists.len() - 1);
+                }
+            } else {
+                app.quick_add.hash_picker_idx = 0;
+            }
+
+            let mut chosen_list: Option<(usize, String)> = None;
+            if hash_popover_active {
+                if ui.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                        || (i.modifiers.is_none()
+                            && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                }) {
+                    if let (Some((hash_idx, _)), Some((_, lid, _, _))) = (
+                        &hash_match,
+                        filtered_lists.get(app.quick_add.hash_picker_idx),
+                    ) {
+                        chosen_list = Some((*hash_idx, lid.clone()));
+                    }
+                } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                {
+                    if let Some((hash_idx, _)) = hash_match {
+                        app.quick_add.input.truncate(hash_idx);
+                    }
+                }
+            }
+
             egui::Frame::NONE
                 .fill(p.input_bg)
-                .stroke(Stroke::new(1.0_f32, p.border))
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if hash_popover_active { p.accent } else { p.border },
+                ))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
@@ -53,30 +143,120 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             .desired_width(f32::INFINITY)
                             .font(egui::FontId::proportional(16.0))
                             .hint_text(i18n.pick(
-                                "例：明天下午三点开会 #工作 !高  或  Send proposal tomorrow at 9 am",
-                                "e.g. Send proposal tomorrow at 9 am #Work !high",
+                                "输入任务... 空格后输入 # 弹出清单选择，如：明天下午3点开会 #工作 !高",
+                                "Type task... space + # opens list picker, e.g. Review tomorrow 3pm #Work !high",
                             )),
                     );
                     if app.quick_add.focus_requested {
                         input_resp.request_focus();
                         app.quick_add.focus_requested = false;
                     }
-                    if input_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if !hash_popover_active
+                        && input_resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
                         submitted = true;
                     }
                 });
 
+            // Live `空格 + #` list-picker dropdown popover (Go2Do style)
+            if hash_popover_active {
+                if let Some((hash_idx, _)) = &hash_match {
+                    ui.add_space(4.0);
+                    egui::Frame::NONE
+                        .fill(p.sidebar_bg)
+                        .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.55)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(i18n.pick(
+                                        "选择清单（↑/↓ 切换 · Enter/Tab 确认 · Esc 取消）",
+                                        "Pick List (↑/↓ move · Enter/Tab select · Esc cancel)",
+                                    ))
+                                    .size(10.5)
+                                    .color(p.muted),
+                                );
+                            });
+                            ui.add_space(4.0);
+                            for (row_idx, (list_idx, lid, title, cnt)) in
+                                filtered_lists.iter().enumerate()
+                            {
+                                let is_sel = row_idx == app.quick_add.hash_picker_idx;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 28.0),
+                                    Sense::click(),
+                                );
+                                if is_sel || resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        CornerRadius::same(7),
+                                        if is_sel {
+                                            p.accent_soft
+                                        } else {
+                                            p.card_hover
+                                        },
+                                    );
+                                }
+                                let dot_col = list_dot_color(*list_idx, p);
+                                ui.painter().circle_filled(
+                                    Pos2::new(rect.left() + 14.0, rect.center().y),
+                                    4.2,
+                                    dot_col,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(rect.left() + 26.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    title,
+                                    egui::FontId::proportional(12.5),
+                                    if is_sel { p.text } else { p.text_secondary },
+                                );
+                                if *cnt > 0 {
+                                    ui.painter().text(
+                                        Pos2::new(rect.right() - 10.0, rect.center().y),
+                                        egui::Align2::RIGHT_CENTER,
+                                        cnt.to_string(),
+                                        egui::FontId::proportional(11.0),
+                                        p.muted,
+                                    );
+                                }
+                                if resp.hovered() {
+                                    app.quick_add.hash_picker_idx = row_idx;
+                                }
+                                if resp.clicked() {
+                                    chosen_list = Some((*hash_idx, lid.clone()));
+                                }
+                            }
+                        });
+                }
+            }
+
+            if let Some((hash_idx, lid)) = chosen_list {
+                app.quick_add.selected_list_id = Some(lid);
+                let trimmed = app.quick_add.input[..hash_idx].trim_end().to_string();
+                app.quick_add.input = if trimmed.is_empty() {
+                    String::new()
+                } else {
+                    format!("{trimmed} ")
+                };
+                app.quick_add.focus_requested = true;
+                app.quick_add.hash_picker_idx = 0;
+            }
+
             let parsed = parse_quick_add(&app.quick_add.input, today);
 
-            if let Some(hint) = &parsed.list_hint {
-                let lower = hint.to_lowercase();
-                if let Some(matched) = app
-                    .cache
-                    .task_lists
-                    .iter()
-                    .find(|l| l.title.to_lowercase().contains(&lower))
-                {
-                    app.quick_add.selected_list_id = Some(matched.id.clone());
+            if !hash_popover_active {
+                if let Some(hint) = &parsed.list_hint {
+                    let lower = hint.to_lowercase();
+                    if let Some(matched) = app
+                        .cache
+                        .task_lists
+                        .iter()
+                        .find(|l| l.title.to_lowercase().contains(&lower))
+                    {
+                        app.quick_add.selected_list_id = Some(matched.id.clone());
+                    }
                 }
             }
 
@@ -128,6 +308,14 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             );
                         }
                         if !app.quick_add.create_as_event {
+                            if app.quick_add.manual_recurrence != TaskRecurrence::None {
+                                soft_badge(
+                                    ui,
+                                    Some(Icon::Repeat),
+                                    app.quick_add.manual_recurrence.label(i18n.is_zh()),
+                                    p.accent,
+                                );
+                            }
                             soft_badge(
                                 ui,
                                 None,
@@ -139,7 +327,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 });
 
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(i18n.pick("日期：", "Date:")).size(12.0).color(p.muted));
                 if ui.small_button(i18n.today()).clicked() {
                     app.quick_add.manual_date = Some(today);
@@ -154,7 +342,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     app.quick_add.manual_date = None;
                 }
                 if !app.quick_add.create_as_event {
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                     ui.label(RichText::new(i18n.pick("象限：", "Quad:")).size(12.0).color(p.muted));
                     for q in crate::model::TaskQuadrant::ALL.iter().copied() {
                         if ui
@@ -166,6 +354,28 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     }
                 }
             });
+
+            if !app.quick_add.create_as_event {
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(i18n.pick("重复：", "Repeat:"))
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                    for rec in TaskRecurrence::ALL.iter().copied() {
+                        if ui
+                            .selectable_label(
+                                app.quick_add.manual_recurrence == rec,
+                                rec.label(i18n.is_zh()),
+                            )
+                            .clicked()
+                        {
+                            app.quick_add.manual_recurrence = rec;
+                        }
+                    }
+                });
+            }
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -201,15 +411,18 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             .color(p.muted),
                     );
                     let sel_id = app.quick_add.selected_list_id.clone().unwrap_or_default();
-                    let sel_name = app
+                    let sel_info = app
                         .cache
                         .task_lists
                         .iter()
-                        .find(|l| l.id == sel_id)
-                        .map(|l| l.title.clone())
-                        .unwrap_or_else(|| "My Tasks".to_string());
+                        .enumerate()
+                        .find(|(_, l)| l.id == sel_id)
+                        .map(|(idx, l)| (l.title.clone(), list_dot_color(idx, p)))
+                        .unwrap_or_else(|| ("My Tasks".to_string(), p.accent));
+                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter().circle_filled(dot_rect.center(), 4.0, sel_info.1);
                     egui::ComboBox::from_id_salt("qa_list_combo")
-                        .selected_text(sel_name)
+                        .selected_text(sel_info.0)
                         .show_ui(ui, |ui| {
                             for list in &app.cache.task_lists {
                                 ui.selectable_value(
@@ -223,13 +436,22 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             });
 
             ui.add_space(6.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut app.quick_add.notes)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(i18n.pick("可选备注...", "Optional notes...")),
-            );
+            egui::Frame::NONE
+                .fill(p.input_bg)
+                .stroke(Stroke::new(1.0_f32, p.hairline))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut app.quick_add.notes)
+                            .frame(false)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(i18n.pick("可选备注（多行）...", "Optional notes (multiline)...")),
+                    );
+                });
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
                 submitted = true;
             }
@@ -237,14 +459,21 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(i18n.pick(
-                        "支持 #清单、!q1~q4 与 !高/!中/!低 · Ctrl+Enter 保存",
-                        "Supports #list, !q1~q4 & !high/!med/!low · Ctrl+Enter to save",
+                        "空格+# 选清单 · !q1~q4 / !高 · Ctrl+Enter 立即创建",
+                        "Space+# list picker · !q1~q4 / !high · Ctrl+Enter to create",
                     ))
                     .size(11.0)
                     .color(p.muted),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if accent_button(ui, Some(Icon::Check), i18n.pick("保存", "Save"), p).clicked()
+                    let btn_col = if app.quick_add.input.trim().is_empty() {
+                        Color32::TRANSPARENT
+                    } else {
+                        p.accent
+                    };
+                    let _ = btn_col;
+                    if accent_button(ui, Some(Icon::Check), i18n.pick("创建", "Create"), p)
+                        .clicked()
                     {
                         submitted = true;
                     }
@@ -283,7 +512,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         .selected_list_id
                         .clone()
                         .unwrap_or_else(|| app.cache.ensure_default_list());
-                    app.cache.add_task_in_quadrant(
+                    let created = app.cache.add_task_in_quadrant(
                         list_id,
                         parsed.clean_title,
                         notes,
@@ -294,6 +523,13 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         None,
                         enqueue,
                     );
+                    if app.quick_add.manual_recurrence != TaskRecurrence::None {
+                        app.cache.set_task_recurrence(
+                            &created.id,
+                            app.quick_add.manual_recurrence,
+                            enqueue,
+                        );
+                    }
                 }
                 app.save_cache();
                 app.trigger_sync();
@@ -303,6 +539,8 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 app.quick_add.manual_time = None;
                 app.quick_add.manual_priority = None;
                 app.quick_add.manual_quadrant = None;
+                app.quick_add.manual_recurrence = TaskRecurrence::None;
+                app.quick_add.hash_picker_idx = 0;
                 should_close = true;
             }
         });

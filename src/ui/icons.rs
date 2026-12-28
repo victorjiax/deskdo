@@ -30,6 +30,11 @@ pub enum Icon {
     Pause,
     Copy,
     Power,
+    Sidebar,
+    Cloud,
+    Repeat,
+    Command,
+    Grip,
 }
 
 /// Paints razor-sharp anti-aliased vector icons directly via `egui::Painter`
@@ -295,6 +300,59 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 [Pos2::new(c.x, c.y - s * 0.42), Pos2::new(c.x, c.y - s * 0.04)],
                 stroke,
             );
+        }
+        Icon::Sidebar => {
+            let r = Rect::from_center_size(c, Vec2::new(s * 0.78, s * 0.68));
+            painter.rect_stroke(r, CornerRadius::same(2), stroke, StrokeKind::Middle);
+            let div_x = r.left() + r.width() * 0.34;
+            painter.line_segment([Pos2::new(div_x, r.top()), Pos2::new(div_x, r.bottom())], stroke);
+        }
+        Icon::Cloud => {
+            // Crisp minimal cloud outline using 3 overlapping arcs/circles + flat base
+            let base_y = c.y + s * 0.22;
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.28, base_y), Pos2::new(c.x + s * 0.28, base_y)],
+                stroke,
+            );
+            painter.circle_stroke(Pos2::new(c.x - s * 0.20, c.y + s * 0.08), s * 0.14, stroke);
+            painter.circle_stroke(Pos2::new(c.x + s * 0.22, c.y + s * 0.10), s * 0.12, stroke);
+            painter.circle_stroke(Pos2::new(c.x - s * 0.01, c.y - s * 0.04), s * 0.20, stroke);
+        }
+        Icon::Repeat => {
+            let y1 = c.y - s * 0.18;
+            let y2 = c.y + s * 0.18;
+            painter.line_segment([Pos2::new(c.x - s * 0.30, y1), Pos2::new(c.x + s * 0.30, y1)], stroke);
+            painter.line_segment([Pos2::new(c.x + s * 0.16, y1 - s * 0.14), Pos2::new(c.x + s * 0.30, y1)], stroke);
+            painter.line_segment([Pos2::new(c.x + s * 0.16, y1 + s * 0.14), Pos2::new(c.x + s * 0.30, y1)], stroke);
+            painter.line_segment([Pos2::new(c.x - s * 0.30, y2), Pos2::new(c.x + s * 0.30, y2)], stroke);
+            painter.line_segment([Pos2::new(c.x - s * 0.16, y2 - s * 0.14), Pos2::new(c.x - s * 0.30, y2)], stroke);
+            painter.line_segment([Pos2::new(c.x - s * 0.16, y2 + s * 0.14), Pos2::new(c.x - s * 0.30, y2)], stroke);
+        }
+        Icon::Command => {
+            // Crisp >_ terminal / command glyph
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.30, c.y - s * 0.22), Pos2::new(c.x - s * 0.04, c.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.30, c.y + s * 0.22), Pos2::new(c.x - s * 0.04, c.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + s * 0.04, c.y + s * 0.22), Pos2::new(c.x + s * 0.34, c.y + s * 0.22)],
+                stroke,
+            );
+        }
+        Icon::Grip => {
+            // 6-dot Kanban drag handle (2 cols x 3 rows)
+            let dx = s * 0.16;
+            let dy = s * 0.24;
+            let r = (s * 0.07).max(1.2);
+            for cx in [c.x - dx, c.x + dx] {
+                for cy in [c.y - dy, c.y, c.y + dy] {
+                    painter.circle_filled(Pos2::new(cx, cy), r, color);
+                }
+            }
         }
     }
 }

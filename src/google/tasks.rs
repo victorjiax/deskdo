@@ -254,6 +254,9 @@ impl<'a> GoogleTasksClient<'a> {
                     .unwrap_or_else(|| {
                         crate::model::TaskQuadrant::infer(priority, due_date, today)
                     });
+                let recurrence =
+                    crate::storage::extract_recurrence_from_notes(item.notes.as_deref())
+                        .unwrap_or(crate::model::TaskRecurrence::None);
                 let assignment_source = item
                     .assignment_info
                     .and_then(|a| a.surface_type)
@@ -288,6 +291,7 @@ impl<'a> GoogleTasksClient<'a> {
                     position: item.position,
                     priority,
                     quadrant,
+                    recurrence,
                     assignment_source,
                     deleted: false,
                     is_local_only: false,

@@ -29,6 +29,10 @@ pub enum SyncCommand {
     SignIn(SyncRequestContext),
     SignOut,
     SyncNow(SyncRequestContext),
+    SyncIcsFeeds {
+        proxy_url: String,
+        subscriptions: Vec<crate::config::IcsSubscription>,
+    },
 }
 
 #[derive(Debug)]
@@ -51,6 +55,10 @@ pub enum SyncEvent {
     SignedIn,
     SignedOut,
     SyncSucceeded(SyncSnapshot),
+    IcsSynced {
+        events: Vec<CalendarEvent>,
+        warning: Option<String>,
+    },
     SyncFailed(String),
     Offline(String),
 }
@@ -251,6 +259,70 @@ pub fn spawn_sync_worker(
                                     emit(classify_error(e));
                                 }
                             }
+                        }
+                        SyncCommand::SyncIcsFeeds {
+                            proxy_url,
+                            subscriptions,
+                        } => {
+                            let enabled: Vec<_> = subscriptions
+                                .into_iter()
+                                .filter(|s| s.enabled && !s.url.trim().is_empty())
+                                .collect();
+                            if enabled.is_empty() {
+                                emit(SyncEvent::IcsSynced {
+                                    events: Vec::new(),
+                                    warning: None,
+                                });
+                                continue;
+                            }
+                            let http = get_http(&mut http_slot, &proxy_url);
+                            let mut all_events = Vec::new();
+                            let mut warns = Vec::new();
+                            for sub in enabled {
+                                let url = sub.url.trim();
+                                let cal_id = format!("ics:{}", sub.id);
+                                let raw_res: Result<String, String> = if url.starts_with("http://")
+                                    || url.starts_with("https://")
+                                {
+                                    match http.get(url).send().await {
+                                        Ok(resp) if resp.status().is_success() => {
+                                            resp.text().await.map_err(|e| e.to_string())
+                                        }
+                                        Ok(resp) => Err(format!("HTTP {}", resp.status())),
+                                        Err(e) => Err(e.to_string()),
+                                    }
+                                } else {
+                                    let path = url.strip_prefix("file://").unwrap_or(url);
+                                    std::fs::read_to_string(path).map_err(|e| e.to_string())
+                                };
+                                match raw_res {
+                                    Ok(text) => {
+                                        let parsed = crate::model::ics::parse_ics_events(
+                                            &text,
+                                            &cal_id,
+                                            &sub.color_hex,
+                                        );
+                                        tracing::info!(
+                                            "ICS feed '{}' loaded {} events",
+                                            sub.name,
+                                            parsed.len()
+                                        );
+                                        all_events.extend(parsed);
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!("ICS feed '{}' failed: {e}", sub.name);
+                                        warns.push(format!("{}: {e}", sub.name));
+                                    }
+                                }
+                            }
+                            emit(SyncEvent::IcsSynced {
+                                events: all_events,
+                                warning: if warns.is_empty() {
+                                    None
+                                } else {
+                                    Some(warns.join("；"))
+                                },
+                            });
                         }
                     }
                 }

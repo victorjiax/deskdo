@@ -10,6 +10,7 @@ pub enum Language {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemePreset {
+    System,
     #[default]
     Dark,
     Light,
@@ -21,6 +22,7 @@ pub enum ThemePreset {
 
 impl ThemePreset {
     pub const ALL: &'static [ThemePreset] = &[
+        ThemePreset::System,
         ThemePreset::Dark,
         ThemePreset::Light,
         ThemePreset::Midnight,
@@ -125,6 +127,29 @@ impl Default for QuadrantWidgetConfig {
     }
 }
 
+/// Read-only `.ics` (iCalendar) subscription feed (e.g. holidays, team schedule).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct IcsSubscription {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub color_hex: String,
+    pub enabled: bool,
+}
+
+impl Default for IcsSubscription {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            url: String::new(),
+            color_hex: "#F59E0B".to_string(),
+            enabled: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShortcutConfig {
@@ -132,6 +157,7 @@ pub struct ShortcutConfig {
     pub toggle_main_global: String,
     pub quick_add_in_app: String,
     pub search_in_app: String,
+    pub command_palette_in_app: String,
 }
 
 impl Default for ShortcutConfig {
@@ -141,6 +167,7 @@ impl Default for ShortcutConfig {
             toggle_main_global: "Ctrl+Alt+D".to_string(),
             quick_add_in_app: "Ctrl+N".to_string(),
             search_in_app: "Ctrl+F".to_string(),
+            command_palette_in_app: "Ctrl+K".to_string(),
         }
     }
 }
@@ -151,6 +178,7 @@ pub struct AppConfig {
     pub language: Language,
     pub theme: ThemePreset,
     pub accent: AccentPreset,
+    pub sidebar_collapsed: bool,
     pub start_with_windows: bool,
     /// When false (default), clicking Close on taskbar or window cleanly quits the entire app.
     /// Users can opt in to hide to system tray instead.
@@ -170,6 +198,7 @@ pub struct AppConfig {
     pub proxy_url: String,
     pub calendar_read_only: bool,
     pub hidden_calendar_ids: HashSet<String>,
+    pub ics_subscriptions: Vec<IcsSubscription>,
     pub widget: WidgetConfig,
     pub quadrant_widget: QuadrantWidgetConfig,
     pub shortcuts: ShortcutConfig,
@@ -181,6 +210,7 @@ impl Default for AppConfig {
             language: Language::ZhCn,
             theme: ThemePreset::Dark,
             accent: AccentPreset::Emerald,
+            sidebar_collapsed: false,
             start_with_windows: false,
             minimize_to_tray_on_close: false,
             auto_sync_interval_secs: 300,
@@ -194,6 +224,7 @@ impl Default for AppConfig {
             proxy_url: String::new(),
             calendar_read_only: false,
             hidden_calendar_ids: HashSet::new(),
+            ics_subscriptions: Vec::new(),
             widget: WidgetConfig::default(),
             quadrant_widget: QuadrantWidgetConfig::default(),
             shortcuts: ShortcutConfig::default(),

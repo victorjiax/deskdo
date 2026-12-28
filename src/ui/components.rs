@@ -290,6 +290,168 @@ pub fn sidebar_row_resp(
     resp
 }
 
+/// Deterministic Go2Do-style vibrant color for a task list index.
+pub fn list_dot_color(idx: usize, p: Palette) -> Color32 {
+    const PALETTE: [Color32; 6] = [
+        Color32::from_rgb(59, 130, 246),  // Blue
+        Color32::from_rgb(16, 185, 129),  // Emerald
+        Color32::from_rgb(245, 158, 11),  // Amber / Orange
+        Color32::from_rgb(168, 85, 247),  // Purple
+        Color32::from_rgb(236, 72, 153),  // Pink
+        Color32::from_rgb(20, 184, 166),  // Teal
+    ];
+    let _ = p;
+    PALETTE[idx % PALETTE.len()]
+}
+
+/// Go2Do-style task list sidebar row with colored indicator dot and right-aligned count pill.
+pub fn sidebar_list_row_resp(
+    ui: &mut egui::Ui,
+    dot_color: Color32,
+    label: &str,
+    count: usize,
+    selected: bool,
+    p: Palette,
+) -> Response {
+    let desired = Vec2::new(ui.available_width(), 32.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+
+    let bg = if selected {
+        p.accent_soft
+    } else if resp.hovered() {
+        p.card_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
+
+    if selected {
+        let indicator = Rect::from_min_size(
+            Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
+            Vec2::new(3.0, rect.height() - 14.0),
+        );
+        ui.painter()
+            .rect_filled(indicator, CornerRadius::same(2), p.accent);
+    }
+
+    ui.painter()
+        .circle_filled(Pos2::new(rect.left() + 17.0, rect.center().y), 4.0, dot_color);
+
+    let max_text_w = (rect.width() - if count > 0 { 64.0 } else { 40.0 }).max(32.0);
+    let mut clipped = label.to_string();
+    let font = egui::FontId::proportional(13.0);
+    let text_col = if selected { p.text } else { p.text_secondary };
+    let galley = ui.painter().layout(clipped.clone(), font.clone(), text_col, max_text_w);
+    if galley.rows.len() > 1 {
+        let mut chars: Vec<char> = label.chars().collect();
+        while chars.len() > 1 {
+            chars.pop();
+            clipped = format!("{}…", chars.iter().collect::<String>());
+            if ui.painter().layout_no_wrap(clipped.clone(), font.clone(), text_col).size().x
+                <= max_text_w
+            {
+                break;
+            }
+        }
+    }
+    let final_galley = ui.painter().layout_no_wrap(clipped, font, text_col);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 31.0, rect.center().y - final_galley.size().y * 0.5),
+        final_galley,
+        text_col,
+    );
+
+    if count > 0 {
+        let pill_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - 17.0, rect.center().y),
+            Vec2::new(24.0, 18.0),
+        );
+        ui.painter().rect_filled(
+            pill_rect,
+            CornerRadius::same(9),
+            Palette::with_alpha(dot_color, 0.14),
+        );
+        ui.painter().text(
+            pill_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            count.to_string(),
+            egui::FontId::proportional(11.0),
+            dot_color,
+        );
+    }
+
+    resp
+}
+
+/// Compact 40x38 collapsed-sidebar rail button showing an icon (or colored dot) + task-count badge.
+#[allow(clippy::too_many_arguments)]
+pub fn sidebar_rail_item(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    dot_color: Option<Color32>,
+    count: usize,
+    selected: bool,
+    icon_color: Color32,
+    badge_color: Color32,
+    tooltip: &str,
+    p: Palette,
+) -> Response {
+    let desired = Vec2::new(ui.available_width(), 38.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+
+    let bg = if selected {
+        p.accent_soft
+    } else if resp.hovered() {
+        p.card_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
+
+    if selected {
+        let ind = Rect::from_min_size(
+            Pos2::new(rect.left() + 1.0, rect.top() + 8.0),
+            Vec2::new(3.0, rect.height() - 16.0),
+        );
+        ui.painter().rect_filled(ind, CornerRadius::same(2), p.accent);
+    }
+
+    let center = Pos2::new(rect.center().x - if count > 0 { 4.0 } else { 0.0 }, rect.center().y);
+    if let Some(ic) = icon {
+        let ir = Rect::from_center_size(center, Vec2::splat(16.0));
+        paint_icon(ui.painter(), ir, ic, if selected { p.accent } else { icon_color });
+    } else if let Some(dc) = dot_color {
+        ui.painter().circle_filled(center, 5.0, dc);
+    }
+
+    if count > 0 {
+        let count_str = if count > 99 {
+            "99+".to_string()
+        } else {
+            count.to_string()
+        };
+        let pill_w = if count_str.len() >= 3 { 24.0 } else if count_str.len() == 2 { 19.0 } else { 15.0 };
+        let pill = Rect::from_center_size(
+            Pos2::new(rect.right() - pill_w * 0.5 - 2.0, rect.top() + 10.0),
+            Vec2::new(pill_w, 14.0),
+        );
+        ui.painter().rect_filled(
+            pill,
+            CornerRadius::same(7),
+            Palette::with_alpha(badge_color, 0.22),
+        );
+        ui.painter().text(
+            pill.center(),
+            egui::Align2::CENTER_CENTER,
+            count_str,
+            egui::FontId::proportional(9.5),
+            badge_color,
+        );
+    }
+
+    resp.on_hover_text(tooltip)
+}
+
 /// Compact soft tinted metadata chip (date, time, list, priority, source).
 pub fn soft_badge(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, color: Color32) {
     egui::Frame::NONE

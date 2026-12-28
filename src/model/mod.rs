@@ -1,8 +1,96 @@
+pub mod ics;
 pub mod sample_data;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// Lightweight task recurrence synced via compact `[REC:daily|weekdays|weekly|monthly]` metadata tags in notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum TaskRecurrence {
+    #[default]
+    None,
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+}
+
+impl TaskRecurrence {
+    pub const ALL: &'static [TaskRecurrence] = &[
+        TaskRecurrence::None,
+        TaskRecurrence::Daily,
+        TaskRecurrence::Weekdays,
+        TaskRecurrence::Weekly,
+        TaskRecurrence::Monthly,
+    ];
+
+    pub fn tag(self) -> Option<&'static str> {
+        match self {
+            TaskRecurrence::None => None,
+            TaskRecurrence::Daily => Some("[REC:daily]"),
+            TaskRecurrence::Weekdays => Some("[REC:weekdays]"),
+            TaskRecurrence::Weekly => Some("[REC:weekly]"),
+            TaskRecurrence::Monthly => Some("[REC:monthly]"),
+        }
+    }
+
+    pub fn from_tag(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "[rec:daily]" | "daily" => Some(TaskRecurrence::Daily),
+            "[rec:weekdays]" | "weekdays" => Some(TaskRecurrence::Weekdays),
+            "[rec:weekly]" | "weekly" => Some(TaskRecurrence::Weekly),
+            "[rec:monthly]" | "monthly" => Some(TaskRecurrence::Monthly),
+            _ => None,
+        }
+    }
+
+    pub fn label(self, is_zh: bool) -> &'static str {
+        match (self, is_zh) {
+            (TaskRecurrence::None, true) => "不重复",
+            (TaskRecurrence::None, false) => "No repeat",
+            (TaskRecurrence::Daily, true) => "每天",
+            (TaskRecurrence::Daily, false) => "Daily",
+            (TaskRecurrence::Weekdays, true) => "工作日",
+            (TaskRecurrence::Weekdays, false) => "Weekdays",
+            (TaskRecurrence::Weekly, true) => "每周",
+            (TaskRecurrence::Weekly, false) => "Weekly",
+            (TaskRecurrence::Monthly, true) => "每月",
+            (TaskRecurrence::Monthly, false) => "Monthly",
+        }
+    }
+
+    pub fn next_date(self, from: NaiveDate) -> Option<NaiveDate> {
+        match self {
+            TaskRecurrence::None => None,
+            TaskRecurrence::Daily => Some(from + Duration::days(1)),
+            TaskRecurrence::Weekdays => {
+                let mut d = from + Duration::days(1);
+                while matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
+                    d += Duration::days(1);
+                }
+                Some(d)
+            }
+            TaskRecurrence::Weekly => Some(from + Duration::days(7)),
+            TaskRecurrence::Monthly => {
+                let (ny, nm) = if from.month() == 12 {
+                    (from.year() + 1, 1)
+                } else {
+                    (from.year(), from.month() + 1)
+                };
+                // Clamp day to last valid day of target month (e.g. Jan 31 -> Feb 28/29)
+                let mut day = from.day();
+                while day >= 28 {
+                    if let Some(d) = NaiveDate::from_ymd_opt(ny, nm, day) {
+                        return Some(d);
+                    }
+                    day -= 1;
+                }
+                NaiveDate::from_ymd_opt(ny, nm, day)
+            }
+        }
+    }
+}
 
 /// Priority stored locally (Go2Do-style priority board metadata).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
@@ -132,6 +220,8 @@ pub struct TaskItem {
     pub priority: TaskPriority,
     #[serde(default)]
     pub quadrant: TaskQuadrant,
+    #[serde(default)]
+    pub recurrence: TaskRecurrence,
     pub assignment_source: Option<String>,
     pub deleted: bool,
     pub is_local_only: bool,
@@ -275,9 +365,11 @@ pub struct CachedData {
     pub tasks: Vec<TaskItem>,
     pub calendars: Vec<CalendarInfo>,
     pub events: Vec<CalendarEvent>,
+    pub ics_events: Vec<CalendarEvent>,
     pub local_priorities: HashMap<String, TaskPriority>,
     pub local_quadrants: HashMap<String, TaskQuadrant>,
     pub local_reminder_times: HashMap<String, NaiveTime>,
+    pub local_recurrences: HashMap<String, TaskRecurrence>,
     pub pending_ops: Vec<PendingOpRecord>,
     pub last_sync_utc: Option<DateTime<Utc>>,
     pub account_email: Option<String>,

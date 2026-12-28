@@ -1,7 +1,7 @@
 use crate::config::AppConfig;
 use crate::model::{
     sample_data, CachedData, CalendarEvent, CalendarInfo, PendingOp, PendingOpRecord, TaskItem,
-    TaskList, TaskPriority, TaskQuadrant, TaskStatus,
+    TaskList, TaskPriority, TaskQuadrant, TaskRecurrence, TaskStatus,
 };
 use chrono::{Local, NaiveDate, NaiveTime, Utc};
 use directories::ProjectDirs;
@@ -268,9 +268,11 @@ impl CachedData {
                 access_role: "owner".to_string(),
             }],
             events: Vec::new(),
+            ics_events: Vec::new(),
             local_priorities: Default::default(),
             local_quadrants: Default::default(),
             local_reminder_times: Default::default(),
+            local_recurrences: Default::default(),
             pending_ops: Vec::new(),
             last_sync_utc: None,
             is_demo_data: false,
@@ -463,6 +465,7 @@ impl CachedData {
             position: None,
             priority,
             quadrant,
+            recurrence: TaskRecurrence::None,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -512,6 +515,34 @@ impl CachedData {
                 status: t.status,
             });
         }
+
+        // If transitioning from NeedsAction -> Completed on a recurring task, automatically
+        // create the next scheduled occurrence so recurring habits roll forward seamlessly!
+        if prev == TaskStatus::NeedsAction && status == TaskStatus::Completed {
+            let rec = self.tasks[idx].recurrence;
+            if rec != TaskRecurrence::None {
+                let base_date = self.tasks[idx]
+                    .due_date
+                    .unwrap_or_else(|| Local::now().date_naive());
+                if let Some(next_due) = rec.next_date(base_date) {
+                    let src = self.tasks[idx].clone();
+                    let clean_notes = strip_metadata_from_notes(src.notes.as_deref());
+                    let next_task = self.add_task_in_quadrant(
+                        src.list_id,
+                        src.title,
+                        clean_notes,
+                        Some(next_due),
+                        src.reminder_time,
+                        src.priority,
+                        src.quadrant,
+                        src.parent_id,
+                        enqueue_sync,
+                    );
+                    self.set_task_recurrence(&next_task.id, rec, enqueue_sync);
+                }
+            }
+        }
+
         Some((title, prev))
     }
 
@@ -530,7 +561,9 @@ impl CachedData {
         let Some(idx) = self.tasks.iter().position(|t| t.id == task_id) else {
             return false;
         };
-        let merged_notes = merge_metadata_into_notes(notes, reminder_time, Some(quadrant));
+        let rec = self.tasks[idx].recurrence;
+        let merged_notes =
+            merge_metadata_into_notes_with_recurrence(notes, reminder_time, Some(quadrant), rec);
         self.tasks[idx].title = title.clone();
         self.tasks[idx].notes = merged_notes.clone();
         self.tasks[idx].due_date = due_date;
@@ -561,6 +594,90 @@ impl CachedData {
         true
     }
 
+    /// Updates a task's recurrence rule and embeds `[REC:...]` into Google Tasks `notes`.
+    pub fn set_task_recurrence(
+        &mut self,
+        task_id: &str,
+        recurrence: TaskRecurrence,
+        enqueue_sync: bool,
+    ) -> bool {
+        let Some(idx) = self.tasks.iter().position(|t| t.id == task_id) else {
+            return false;
+        };
+        let clean = strip_metadata_from_notes(self.tasks[idx].notes.as_deref());
+        let rt = self.tasks[idx].reminder_time;
+        let q = self.tasks[idx].quadrant;
+        let merged = merge_metadata_into_notes_with_recurrence(clean, rt, Some(q), recurrence);
+        self.tasks[idx].recurrence = recurrence;
+        self.tasks[idx].notes = merged;
+        self.tasks[idx].updated_at = Utc::now();
+        if recurrence == TaskRecurrence::None {
+            self.local_recurrences.remove(task_id);
+        } else {
+            self.local_recurrences
+                .insert(task_id.to_string(), recurrence);
+        }
+        if enqueue_sync && !self.is_demo_data {
+            let t = self.tasks[idx].clone();
+            self.enqueue(PendingOp::UpdateTask {
+                list_id: t.list_id,
+                task_id: t.id,
+                title: t.title,
+                notes: t.notes,
+                due_date: t.due_date,
+                status: t.status,
+            });
+        }
+        true
+    }
+
+    /// Updates a task's due date (used by Calendar Unscheduled one-click scheduling & batch overdue move).
+    pub fn set_task_due_date(
+        &mut self,
+        task_id: &str,
+        due_date: Option<NaiveDate>,
+        enqueue_sync: bool,
+    ) -> bool {
+        let Some(idx) = self.tasks.iter().position(|t| t.id == task_id) else {
+            return false;
+        };
+        self.tasks[idx].due_date = due_date;
+        self.tasks[idx].updated_at = Utc::now();
+        if enqueue_sync && !self.is_demo_data {
+            let t = self.tasks[idx].clone();
+            self.enqueue(PendingOp::UpdateTask {
+                list_id: t.list_id,
+                task_id: t.id,
+                title: t.title,
+                notes: t.notes,
+                due_date: t.due_date,
+                status: t.status,
+            });
+        }
+        true
+    }
+
+    /// Batch-reschedules all active overdue tasks to `target_date` (e.g. Today or Tomorrow).
+    /// Returns the number of rescheduled tasks.
+    pub fn reschedule_overdue_tasks(
+        &mut self,
+        today: NaiveDate,
+        target_date: NaiveDate,
+        enqueue_sync: bool,
+    ) -> usize {
+        let overdue_ids: Vec<String> = self
+            .tasks
+            .iter()
+            .filter(|t| t.is_overdue(today))
+            .map(|t| t.id.clone())
+            .collect();
+        let count = overdue_ids.len();
+        for id in overdue_ids {
+            self.set_task_due_date(&id, Some(target_date), enqueue_sync);
+        }
+        count
+    }
+
     pub fn set_task_priority(&mut self, task_id: &str, priority: TaskPriority) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == task_id) {
             t.priority = priority;
@@ -581,7 +698,9 @@ impl CachedData {
         };
         let clean_notes = strip_metadata_from_notes(self.tasks[idx].notes.as_deref());
         let rt = self.tasks[idx].reminder_time;
-        let merged = merge_metadata_into_notes(clean_notes, rt, Some(quadrant));
+        let rec = self.tasks[idx].recurrence;
+        let merged =
+            merge_metadata_into_notes_with_recurrence(clean_notes, rt, Some(quadrant), rec);
         self.tasks[idx].quadrant = quadrant;
         self.tasks[idx].notes = merged;
         self.tasks[idx].priority = match quadrant {
@@ -824,6 +943,11 @@ impl CachedData {
         md
     }
 
+    /// Iterates over all Google Calendar / local events plus any subscribed read-only `.ics` events.
+    pub fn all_events(&self) -> impl Iterator<Item = &CalendarEvent> {
+        self.events.iter().chain(self.ics_events.iter())
+    }
+
     fn enqueue(&mut self, op: PendingOp) {
         self.pending_ops.push(PendingOpRecord {
             op_id: Uuid::new_v4().to_string(),
@@ -835,7 +959,7 @@ impl CachedData {
     }
 }
 
-/// Checks if a line is a DeskDo metadata header line (`[Q1]`..`[Q4]` and/or `⏰ HH:MM`).
+/// Checks if a line is a DeskDo metadata header line (`[Q1]`..`[Q4]`, `[REC:...]`, and/or `⏰ HH:MM`).
 fn is_metadata_line(line: &str) -> bool {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -845,11 +969,12 @@ fn is_metadata_line(line: &str) -> bool {
         || trimmed.starts_with("[Q2]")
         || trimmed.starts_with("[Q3]")
         || trimmed.starts_with("[Q4]")
+        || trimmed.starts_with("[REC:")
         || trimmed.starts_with("⏰ ")
         || trimmed.starts_with("[DeskDo Time:")
 }
 
-/// Removes DeskDo's synced metadata header (`[Q1]`–`[Q4]`, `⏰ HH:MM`) so the UI displays clean user notes.
+/// Removes DeskDo's synced metadata header (`[Q1]`–`[Q4]`, `[REC:...]`, `⏰ HH:MM`) so the UI displays clean user notes.
 pub fn strip_metadata_from_notes(notes: Option<&str>) -> Option<String> {
     let notes = notes?;
     let body: Vec<&str> = notes.lines().filter(|l| !is_metadata_line(l)).collect();
@@ -862,12 +987,21 @@ pub fn strip_metadata_from_notes(notes: Option<&str>) -> Option<String> {
     }
 }
 
-/// Embeds Eisenhower quadrant (`[Q1]`..`[Q4]`) and optional reminder time (`⏰ HH:MM`)
-/// into Google Tasks `notes` so both sync natively across all devices!
+/// Embeds Eisenhower quadrant (`[Q1]`..`[Q4]`), optional reminder time (`⏰ HH:MM`),
+/// and optional recurrence (`[REC:...]`) into Google Tasks `notes`.
 pub fn merge_metadata_into_notes(
     notes: Option<String>,
     reminder_time: Option<NaiveTime>,
     quadrant: Option<TaskQuadrant>,
+) -> Option<String> {
+    merge_metadata_into_notes_with_recurrence(notes, reminder_time, quadrant, TaskRecurrence::None)
+}
+
+pub fn merge_metadata_into_notes_with_recurrence(
+    notes: Option<String>,
+    reminder_time: Option<NaiveTime>,
+    quadrant: Option<TaskQuadrant>,
+    recurrence: TaskRecurrence,
 ) -> Option<String> {
     let clean_body = strip_metadata_from_notes(notes.as_deref());
     let mut header_parts = Vec::new();
@@ -876,6 +1010,9 @@ pub fn merge_metadata_into_notes(
     }
     if let Some(t) = reminder_time {
         header_parts.push(format!("⏰ {}", t.format("%H:%M")));
+    }
+    if let Some(rtag) = recurrence.tag() {
+        header_parts.push(rtag.to_string());
     }
 
     match (header_parts.is_empty(), clean_body) {
@@ -906,6 +1043,18 @@ pub fn extract_quadrant_from_notes(notes: Option<&str>) -> Option<TaskQuadrant> 
         for tok in line.split_whitespace() {
             if let Some(q) = TaskQuadrant::from_tag(tok) {
                 return Some(q);
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_recurrence_from_notes(notes: Option<&str>) -> Option<TaskRecurrence> {
+    let notes = notes?;
+    for line in notes.lines() {
+        for tok in line.split_whitespace() {
+            if let Some(r) = TaskRecurrence::from_tag(tok) {
+                return Some(r);
             }
         }
     }
