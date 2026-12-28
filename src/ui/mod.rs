@@ -136,6 +136,7 @@ pub struct DeskDoApp {
     pub applied_quadrant_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset)>,
     pub initial_ram_trimmed: bool,
     pub frame_count: u32,
+    pub hide_grace_until: Option<Instant>,
     pub should_quit: bool,
 }
 
@@ -250,8 +251,17 @@ impl DeskDoApp {
             applied_quadrant_theme: None,
             initial_ram_trimmed: false,
             frame_count: 0,
+            hide_grace_until: if start_minimized {
+                Some(Instant::now() + StdDuration::from_millis(800))
+            } else {
+                None
+            },
             should_quit: false,
         };
+
+        // Automatically recover Google OAuth Client ID/Secret from Windows Credential Manager,
+        // legacy AppData config, or Downloads/exe folder when moving portable deskdo.exe.
+        let _ = app.try_auto_recover_google_credentials();
 
         let (cid, _) = app.effective_google_credentials();
         if platform::has_saved_tokens() && !cid.is_empty() {
@@ -302,6 +312,67 @@ impl DeskDoApp {
         std::process::exit(0);
     }
 
+    pub fn save_recovered_google_credentials(&mut self, id: String, secret: String) {
+        let id_t = id.trim().to_string();
+        let sec_t = secret.trim().to_string();
+        if id_t.is_empty() {
+            return;
+        }
+        self.config.google_client_id = id_t.clone();
+        self.config.google_client_secret = sec_t.clone();
+        self.save_config();
+
+        // Also mirror into Windows Credential Manager alongside tokens so moving deskdo.exe never loses Client ID
+        if let Ok(Some(mut tokens)) = platform::load_oauth_tokens() {
+            let needs_update = tokens.client_id.as_deref() != Some(id_t.as_str())
+                || tokens.client_secret.as_deref().unwrap_or("") != sec_t.as_str();
+            if needs_update {
+                tokens.client_id = Some(id_t);
+                tokens.client_secret = if sec_t.is_empty() { None } else { Some(sec_t) };
+                let _ = platform::save_oauth_tokens(&tokens);
+            }
+        }
+    }
+
+    pub fn try_auto_recover_google_credentials(&mut self) -> bool {
+        let (existing_id, _) = self.effective_google_credentials();
+        if !existing_id.is_empty() {
+            // Ensure existing Credential Manager tokens also store the Client ID
+            if !self.config.google_client_id.trim().is_empty() {
+                let id = self.config.google_client_id.clone();
+                let sec = self.config.google_client_secret.clone();
+                self.save_recovered_google_credentials(id, sec);
+            }
+            return true;
+        }
+
+        // 1. Check Credential Manager StoredTokens
+        if let Ok(Some(tokens)) = platform::load_oauth_tokens() {
+            if let Some(saved_id) = tokens.client_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                self.config.google_client_id = saved_id.to_string();
+                self.config.google_client_secret = tokens.client_secret.unwrap_or_default();
+                self.save_config();
+                return true;
+            }
+        }
+
+        // 2. Check legacy OS AppData config.json from earlier DeskDo builds
+        if let Some((id, secret)) = crate::google::auth::auto_detect_credentials_from_legacy_config() {
+            self.save_recovered_google_credentials(id, secret);
+            return true;
+        }
+
+        // 3. Check client_secret*.json in data_dir, exe folder, Downloads, or Desktop
+        if let Some((id, secret, _)) =
+            crate::google::auth::auto_detect_credentials_in_downloads(Some(self.store.data_dir()))
+        {
+            self.save_recovered_google_credentials(id, secret);
+            return true;
+        }
+
+        false
+    }
+
     pub fn effective_google_credentials(&self) -> (String, String) {
         let user_id = self.config.google_client_id.trim();
         if !user_id.is_empty() {
@@ -331,15 +402,13 @@ impl DeskDoApp {
         if let Some((id, secret, path)) =
             crate::google::auth::auto_detect_credentials_in_downloads(Some(self.store.data_dir()))
         {
-            self.config.google_client_id = id;
-            self.config.google_client_secret = secret;
-            self.save_config();
+            self.save_recovered_google_credentials(id, secret);
             let fname = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("client_secret.json");
             let msg = if self.i18n().is_zh() {
-                format!("已自动导入 {fname}，正在拉起浏览器完成 Google 授权...")
+                format!("已自动导入 {fname}，正在打开网页完成 Google 授权...")
             } else {
                 format!("Auto-imported {fname}, launching browser for Google sign-in...")
             };
@@ -350,6 +419,7 @@ impl DeskDoApp {
         }
 
         self.show_settings = true;
+        self.settings_tab = SettingsTab::Account;
         self.show_oauth_wizard = true;
     }
 
@@ -416,7 +486,7 @@ impl DeskDoApp {
         let msg = self
             .i18n()
             .pick(
-                "已拉起默认浏览器，请在浏览器中完成 Google 账号授权...",
+                "已打开默认网页，请在网页中完成 Google 账号授权...",
                 "Browser opened — please complete Google sign-in...",
             )
             .to_string();
@@ -431,6 +501,23 @@ impl DeskDoApp {
 
     pub fn trigger_sync(&mut self) {
         if !platform::has_saved_tokens() {
+            return;
+        }
+        if self.effective_google_credentials().0.is_empty()
+            && !self.try_auto_recover_google_credentials()
+        {
+            let msg = self
+                .i18n()
+                .pick(
+                    "检测到已登录令牌，但缺少 OAuth Client ID：请在「设置 → 账号与同步」导入或粘贴 client_secret.json。",
+                    "Saved Google token found, but OAuth Client ID is missing. Import or paste client_secret.json in Settings.",
+                )
+                .to_string();
+            self.sync_status = SyncStatus::Error(msg.clone());
+            self.set_banner(msg);
+            self.show_settings = true;
+            self.settings_tab = SettingsTab::Account;
+            self.show_oauth_wizard = true;
             return;
         }
         let ctx = self.build_sync_context();
@@ -658,27 +745,39 @@ impl DeskDoApp {
         }
     }
 
+    /// Unhides, un-minimizes, raises, and focuses the main DeskDo window reliably on Windows.
+    pub fn show_and_focus_main(&mut self, ctx: &egui::Context) {
+        self.main_visible = true;
+        self.hide_grace_until = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        let _ = platform::restore_and_focus_main_window();
+        ctx.request_repaint();
+    }
+
+    fn hide_main_to_tray(&mut self, ctx: &egui::Context) {
+        self.main_visible = false;
+        self.hide_grace_until = Some(Instant::now() + StdDuration::from_millis(500));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        platform::trim_process_working_set();
+    }
+
     fn poll_platform_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.platform_rx.try_recv() {
             match ev {
                 PlatformEvent::TrayOpenMain => {
-                    self.main_visible = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.show_and_focus_main(ctx);
                 }
                 PlatformEvent::HotkeyToggleMain => {
-                    self.main_visible = !self.main_visible;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.main_visible));
-                    if self.main_visible {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    if self.main_visible && platform::is_main_window_visible() {
+                        self.hide_main_to_tray(ctx);
                     } else {
-                        platform::trim_process_working_set();
+                        self.show_and_focus_main(ctx);
                     }
                 }
                 PlatformEvent::TrayQuickAdd | PlatformEvent::HotkeyQuickAdd => {
-                    self.main_visible = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.show_and_focus_main(ctx);
                     self.open_quick_add(false);
                 }
                 PlatformEvent::TrayToggleWidget => {
@@ -769,6 +868,21 @@ impl eframe::App for DeskDoApp {
         self.poll_sync_events();
         self.poll_platform_events(ctx);
 
+        // If the OS / Taskbar / second-instance mutex restored our hidden window directly via Win32,
+        // automatically flip `main_visible = true` so the workspace renders immediately (never blank!).
+        if !self.main_visible {
+            let grace_elapsed = self
+                .hide_grace_until
+                .is_none_or(|until| Instant::now() >= until);
+            if grace_elapsed
+                && (ctx.input(|i| i.viewport().focused == Some(true))
+                    || platform::is_main_window_visible())
+            {
+                self.main_visible = true;
+                self.hide_grace_until = None;
+            }
+        }
+
         if !self.initial_ram_trimmed && self.frame_count >= 5 {
             self.initial_ram_trimmed = true;
             self.sync_tray_tooltip();
@@ -833,6 +947,7 @@ impl eframe::App for DeskDoApp {
 
         if self.config.auto_sync_interval_secs >= 30
             && platform::has_saved_tokens()
+            && !self.effective_google_credentials().0.is_empty()
             && self.sync_status == SyncStatus::Idle
             && self.last_auto_sync.elapsed()
                 >= StdDuration::from_secs(self.config.auto_sync_interval_secs)
@@ -844,9 +959,7 @@ impl eframe::App for DeskDoApp {
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.config.minimize_to_tray_on_close && !self.should_quit && cfg!(windows) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.main_visible = false;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                platform::trim_process_working_set();
+                self.hide_main_to_tray(ctx);
             } else {
                 self.quit_cleanly();
             }

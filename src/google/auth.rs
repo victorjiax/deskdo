@@ -61,16 +61,47 @@ pub fn parse_google_credentials_json(raw: &str) -> Option<(String, String)> {
     Some((id, secret))
 }
 
-/// Automatically scans the user's Downloads folder and DeskDo data directory for the newest
+/// Scans legacy OS AppData config (`%APPDATA%\deskdo\DeskDo\data\config.json` etc.) for saved
+/// Google OAuth Client ID & Secret from pre-portable DeskDo versions.
+pub fn auto_detect_credentials_from_legacy_config() -> Option<(String, String)> {
+    let proj = directories::ProjectDirs::from("io", "deskdo", "DeskDo")?;
+    let candidates = [
+        proj.data_dir().join("config.json"),
+        proj.config_dir().join("config.json"),
+    ];
+    for path in candidates {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(cfg) = serde_json::from_str::<crate::config::AppConfig>(&raw) {
+                let id = cfg.google_client_id.trim().to_string();
+                if !id.is_empty() {
+                    return Some((id, cfg.google_client_secret.trim().to_string()));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Automatically scans DeskDo's data dir, executable folder, Downloads, and Desktop for the newest
 /// Google Cloud `client_secret*.json` file so users don't have to copy-paste Client IDs manually.
-pub fn auto_detect_credentials_in_downloads(extra_dir: Option<&std::path::Path>) -> Option<(String, String, std::path::PathBuf)> {
+pub fn auto_detect_credentials_in_downloads(
+    extra_dir: Option<&std::path::Path>,
+) -> Option<(String, String, std::path::PathBuf)> {
     let mut dirs = Vec::new();
     if let Some(d) = extra_dir {
         dirs.push(d.to_path_buf());
     }
+    if let Some(exe_dir) = crate::storage::LocalStore::exe_dir() {
+        if !dirs.contains(&exe_dir) {
+            dirs.push(exe_dir);
+        }
+    }
     if let Some(user_dirs) = directories::UserDirs::new() {
         if let Some(dl) = user_dirs.download_dir() {
             dirs.push(dl.to_path_buf());
+        }
+        if let Some(desk) = user_dirs.desktop_dir() {
+            dirs.push(desk.to_path_buf());
         }
     }
 
@@ -131,6 +162,12 @@ pub struct StoredTokens {
     pub refresh_token: Option<String>,
     pub expires_at: DateTime<Utc>,
     pub scope: String,
+    /// Saved alongside tokens in Windows Credential Manager (DPAPI) so refreshing never
+    /// loses the OAuth Client ID/Secret even if `deskdo.exe` is moved to a new portable folder.
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub client_secret: Option<String>,
 }
 
 impl StoredTokens {
@@ -385,6 +422,12 @@ async fn exchange_code(
         refresh_token: body.refresh_token,
         expires_at: Utc::now() + Duration::seconds(body.expires_in.max(60)),
         scope: body.scope.unwrap_or_else(|| default_scope.to_string()),
+        client_id: Some(client_id.to_string()),
+        client_secret: if client_secret.is_empty() {
+            None
+        } else {
+            Some(client_secret.to_string())
+        },
     })
 }
 
@@ -394,8 +437,25 @@ pub async fn refresh_access_token(
     client_secret: &str,
     tokens: &StoredTokens,
 ) -> Result<StoredTokens, AuthError> {
-    let client_id = client_id.trim();
-    if client_id.is_empty() {
+    let mut eff_id = client_id.trim().to_string();
+    let mut eff_secret = client_secret.trim().to_string();
+
+    if eff_id.is_empty() {
+        if let Some(saved_id) = tokens.client_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            eff_id = saved_id.to_string();
+            if eff_secret.is_empty() {
+                eff_secret = tokens.client_secret.clone().unwrap_or_default();
+            }
+        } else if let Some((id, sec)) = auto_detect_credentials_from_legacy_config() {
+            eff_id = id;
+            eff_secret = sec;
+        } else if let Some((id, sec, _)) = auto_detect_credentials_in_downloads(None) {
+            eff_id = id;
+            eff_secret = sec;
+        }
+    }
+
+    if eff_id.is_empty() {
         return Err(AuthError::MissingClientId);
     }
     let Some(refresh_token) = tokens.refresh_token.as_deref() else {
@@ -403,12 +463,12 @@ pub async fn refresh_access_token(
     };
 
     let mut form: Vec<(&str, &str)> = vec![
-        ("client_id", client_id),
+        ("client_id", eff_id.as_str()),
         ("refresh_token", refresh_token),
         ("grant_type", "refresh_token"),
     ];
-    if !client_secret.trim().is_empty() {
-        form.push(("client_secret", client_secret.trim()));
+    if !eff_secret.is_empty() {
+        form.push(("client_secret", eff_secret.as_str()));
     }
 
     let resp = http.post(TOKEN_ENDPOINT).form(&form).send().await?;
@@ -424,6 +484,12 @@ pub async fn refresh_access_token(
         refresh_token: body.refresh_token.or_else(|| tokens.refresh_token.clone()),
         expires_at: Utc::now() + Duration::seconds(body.expires_in.max(60)),
         scope: body.scope.unwrap_or_else(|| tokens.scope.clone()),
+        client_id: Some(eff_id),
+        client_secret: if eff_secret.is_empty() {
+            None
+        } else {
+            Some(eff_secret)
+        },
     })
 }
 
@@ -454,5 +520,29 @@ mod tests {
         let (id, secret) = parse_google_credentials_json(json).unwrap();
         assert_eq!(id, "123-abc.apps.googleusercontent.com");
         assert_eq!(secret, "GOCSPX-xyz");
+    }
+
+    #[test]
+    fn stored_tokens_client_id_backcompat_roundtrip() {
+        // Legacy token JSON saved by older builds (without client_id/client_secret fields)
+        let legacy = r#"{"access_token":"at","refresh_token":"rt","expires_at":"2026-12-28T00:00:00Z","scope":"tasks"}"#;
+        let parsed: StoredTokens = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.access_token, "at");
+        assert_eq!(parsed.client_id, None);
+        assert_eq!(parsed.client_secret, None);
+
+        // New token JSON preserves client_id & client_secret across portable exe moves
+        let modern = StoredTokens {
+            access_token: "at2".into(),
+            refresh_token: Some("rt2".into()),
+            expires_at: Utc::now(),
+            scope: "tasks".into(),
+            client_id: Some("cid-123.apps.googleusercontent.com".into()),
+            client_secret: Some("sec-456".into()),
+        };
+        let ser = serde_json::to_string(&modern).unwrap();
+        let back: StoredTokens = serde_json::from_str(&ser).unwrap();
+        assert_eq!(back.client_id.as_deref(), Some("cid-123.apps.googleusercontent.com"));
+        assert_eq!(back.client_secret.as_deref(), Some("sec-456"));
     }
 }

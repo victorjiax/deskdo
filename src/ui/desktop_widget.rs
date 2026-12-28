@@ -112,9 +112,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         .button(i18n.pick("打开 DeskDo 主窗口", "Open DeskDo Main Window"))
                         .clicked()
                     {
-                        app.main_visible = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        app.show_and_focus_main(ctx);
                         ui.close_menu();
                     }
                     let lock_lbl = if app.config.widget.locked {
@@ -241,11 +239,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             .clicked()
                                             {
                                                 app.show_settings = true;
-                                                app.main_visible = true;
-                                                ctx.send_viewport_cmd(ViewportCommand::Visible(
-                                                    true,
-                                                ));
-                                                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                                                app.show_and_focus_main(ctx);
                                             }
                                             if icon_button(
                                                 ui,
@@ -649,11 +643,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                         Some(TaskEditDraft::from_task(&t));
                                                     app.event_edit_draft = None;
                                                     app.subtask_input.clear();
-                                                    app.main_visible = true;
-                                                    ctx.send_viewport_cmd(ViewportCommand::Visible(
-                                                        true,
-                                                    ));
-                                                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                                                    app.show_and_focus_main(ctx);
                                                     ui.close_menu();
                                                 }
                                                 if ui

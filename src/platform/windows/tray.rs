@@ -1,6 +1,8 @@
 use super::desktop_pin::{ensure_widget_survives_show_desktop, trim_process_working_set};
 use super::to_wide_null;
-use crate::platform::{PlatformEvent, QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW_TITLE};
+use crate::platform::{
+    PlatformEvent, MAIN_WINDOW_TITLE, QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW_TITLE,
+};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
@@ -8,7 +10,9 @@ use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{
+    AttachThreadInput, CreateMutexW, GetCurrentThreadId,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
@@ -17,12 +21,14 @@ use windows_sys::Win32::UI::Shell::{
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    FindWindowW, GetCursorPos, GetMessageW, KillTimer, LoadIconW, PostMessageW, RegisterClassW,
-    SetForegroundWindow, SetTimer, ShowWindow, TrackPopupMenu, TranslateMessage, HWND_MESSAGE,
-    IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+    DispatchMessageW, FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, LoadIconW, PostMessageW,
+    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu,
+    TranslateMessage, HWND_MESSAGE, HWND_TOP, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
 const WM_TRAYICON: u32 = WM_APP + 10;
@@ -51,6 +57,77 @@ static SINGLE_INSTANCE_MUTEX: AtomicUsize = AtomicUsize::new(0);
 static WIDGET_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
 static QUADRANT_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
 
+unsafe fn find_main_window_hwnd() -> HWND {
+    let primary = to_wide_null(MAIN_WINDOW_TITLE);
+    let hwnd = FindWindowW(null(), primary.as_ptr());
+    if !hwnd.is_null() {
+        return hwnd;
+    }
+    let fallback = to_wide_null("DeskDo");
+    FindWindowW(null(), fallback.as_ptr())
+}
+
+/// Reliably unhides, un-minimizes, raises, and focuses DeskDo's main Win32 window.
+/// Directly waking the HWND via Win32 guarantees `eframe`/`winit` exits hidden-window
+/// sleep immediately (even when `request_repaint()` alone wouldn't dispatch `WM_PAINT`).
+pub fn restore_and_focus_main_window() -> bool {
+    unsafe {
+        let hwnd = find_main_window_hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.is_null() {
+            GetWindowThreadProcessId(fg, null_mut())
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, null_mut());
+
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached_tgt = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+
+        if attached_tgt {
+            AttachThreadInput(cur_tid, target_tid, 0);
+        }
+        if attached_fg {
+            AttachThreadInput(cur_tid, fg_tid, 0);
+        }
+        true
+    }
+}
+
+/// Returns true when the main Win32 window is currently visible and not minimized.
+pub fn is_main_window_visible() -> bool {
+    unsafe {
+        let hwnd = find_main_window_hwnd();
+        !hwnd.is_null() && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
+    }
+}
+
 /// Ensures only one DeskDo instance runs per Windows user session.
 /// If an instance is already running, restores & focuses its main window and returns `false`.
 pub fn acquire_single_instance_or_activate() -> bool {
@@ -61,13 +138,7 @@ pub fn acquire_single_instance_or_activate() -> bool {
             return true;
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            let main_title = to_wide_null("DeskDo — Google Calendar & Tasks");
-            let hwnd = FindWindowW(null(), main_title.as_ptr());
-            if !hwnd.is_null() {
-                ShowWindow(hwnd, SW_SHOW);
-                ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
-            }
+            let _ = restore_and_focus_main_window();
             return false;
         }
         SINGLE_INSTANCE_MUTEX.store(handle as usize, Ordering::SeqCst);
@@ -298,6 +369,7 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         hwnd,
         null(),
     );
+    PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
 }
 
@@ -323,8 +395,16 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         WM_HOTKEY => {
             match wparam as i32 {
-                HOTKEY_QUICK_ADD => emit_event(PlatformEvent::HotkeyQuickAdd),
-                HOTKEY_TOGGLE_MAIN => emit_event(PlatformEvent::HotkeyToggleMain),
+                HOTKEY_QUICK_ADD => {
+                    let _ = restore_and_focus_main_window();
+                    emit_event(PlatformEvent::HotkeyQuickAdd);
+                }
+                HOTKEY_TOGGLE_MAIN => {
+                    if !is_main_window_visible() {
+                        let _ = restore_and_focus_main_window();
+                    }
+                    emit_event(PlatformEvent::HotkeyToggleMain);
+                }
                 _ => {}
             }
             0
@@ -332,7 +412,10 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_TRAYICON => {
             let mouse_msg = (lparam as u32) & 0xFFFF;
             match mouse_msg {
-                WM_LBUTTONUP | WM_LBUTTONDBLCLK => emit_event(PlatformEvent::TrayOpenMain),
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                    let _ = restore_and_focus_main_window();
+                    emit_event(PlatformEvent::TrayOpenMain);
+                }
                 WM_RBUTTONUP => show_tray_context_menu(hwnd),
                 _ => {}
             }
@@ -341,15 +424,29 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_COMMAND => {
             let cmd = wparam & 0xFFFF;
             match cmd {
-                MENU_OPEN_MAIN => emit_event(PlatformEvent::TrayOpenMain),
+                MENU_OPEN_MAIN => {
+                    let _ = restore_and_focus_main_window();
+                    emit_event(PlatformEvent::TrayOpenMain);
+                }
                 MENU_TOGGLE_WIDGET => emit_event(PlatformEvent::TrayToggleWidget),
                 MENU_TOGGLE_QUADRANT => emit_event(PlatformEvent::TrayToggleQuadrantWidget),
                 MENU_TOGGLE_LOCK => emit_event(PlatformEvent::TrayToggleWidgetLock),
                 MENU_TOGGLE_POMODORO => emit_event(PlatformEvent::TrayTogglePomodoro),
-                MENU_QUICK_ADD => emit_event(PlatformEvent::TrayQuickAdd),
+                MENU_QUICK_ADD => {
+                    let _ = restore_and_focus_main_window();
+                    emit_event(PlatformEvent::TrayQuickAdd);
+                }
                 MENU_SYNC_NOW => emit_event(PlatformEvent::TraySyncNow),
                 MENU_QUIT => {
                     emit_event(PlatformEvent::TrayQuit);
+                    // Fallback in case the main window is hidden & eframe doesn't pump update()
+                    let _ = std::thread::Builder::new()
+                        .name("deskdo-quit-watchdog".to_string())
+                        .spawn(|| {
+                            std::thread::sleep(std::time::Duration::from_millis(450));
+                            cleanup_platform_services();
+                            std::process::exit(0);
+                        });
                 }
                 _ => {}
             }

@@ -84,6 +84,14 @@ pub fn acquire_single_instance_or_activate() -> bool {
     true
 }
 
+pub fn restore_and_focus_main_window() -> bool {
+    false
+}
+
+pub fn is_main_window_visible() -> bool {
+    false
+}
+
 pub fn update_tray_tooltip(_tip: &str) {}
 
 pub fn detect_system_proxy() -> Option<String> {

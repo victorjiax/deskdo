@@ -244,6 +244,43 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     {
                         app.trigger_sync();
                     }
+                    if eff_id.is_empty()
+                        && surface_button(
+                            ui,
+                            None,
+                            i18n.pick("自动导入下载目录 JSON", "Auto-import Downloads JSON"),
+                            !busy,
+                            p,
+                        )
+                        .clicked()
+                    {
+                        if let Some((id, secret, path)) =
+                            auto_detect_credentials_in_downloads(Some(app.store.data_dir()))
+                        {
+                            app.save_recovered_google_credentials(id, secret);
+                            let fname = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("client_secret.json");
+                            let msg = if i18n.is_zh() {
+                                format!("已导入 {fname} 并写入凭据管理器，正在刷新同步...")
+                            } else {
+                                format!("Imported {fname}, refreshing sync...")
+                            };
+                            app.set_banner(msg);
+                            app.show_oauth_wizard = false;
+                            app.trigger_sync();
+                        } else {
+                            app.show_oauth_wizard = true;
+                            let msg = i18n
+                                .pick(
+                                    "未在下载目录/桌面/exe 目录找到 client_secret_*.json，请在下方粘贴 JSON 或手动填入 Client ID。",
+                                    "No client_secret_*.json found in Downloads/Desktop/exe folder. Paste JSON or enter Client ID below.",
+                                )
+                                .to_string();
+                            app.set_banner(msg);
+                        }
+                    }
                     if ui
                         .button(
                             RichText::new(i18n.pick("退出并切换本地模式", "Sign Out (Keep Local)"))
@@ -278,8 +315,8 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     });
             }
 
-            // Guided Browser OAuth Setup Wizard
-            if !has_tokens && (eff_id.is_empty() || app.show_oauth_wizard) {
+            // Guided Browser OAuth Setup Wizard (also shown if signed in but missing Client ID!)
+            if eff_id.is_empty() || (!has_tokens && app.show_oauth_wizard) {
                 ui.add_space(8.0);
                 egui::Frame::NONE
                     .fill(p.bg)
@@ -289,21 +326,29 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new(i18n.pick(
+                            let wizard_title = if has_tokens {
+                                i18n.pick(
+                                    "补充 OAuth Client ID（检测到已登录令牌，缺少桌面应用凭据）",
+                                    "Restore OAuth Client ID (tokens found, missing Client ID)",
+                                )
+                            } else {
+                                i18n.pick(
                                     "首次使用快捷向导（Google OAuth 需要一个桌面应用凭据）",
                                     "Quick Setup Wizard (Google OAuth requires a Desktop App credential)",
-                                ))
-                                .size(12.5)
-                                .strong()
-                                .color(p.text),
+                                )
+                            };
+                            ui.label(
+                                RichText::new(wizard_title)
+                                    .size(12.5)
+                                    .strong()
+                                    .color(p.text),
                             );
                             ui.add_space(4.0);
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(i18n.pick(
-                                        "下载一次 client_secret_*.json 后点击「自动导入」即可全自动打开网页登录。",
-                                        "Download client_secret_*.json once, then click Auto-import to launch browser sign-in automatically.",
+                                        "下载一次 client_secret_*.json 后点击「自动导入」，或在下方直接粘贴 JSON 内容，今后将加密随令牌保存不再丢失。",
+                                        "Download client_secret_*.json once, click Auto-import, or paste JSON below — it will be saved securely alongside your tokens.",
                                     ))
                                     .size(11.5)
                                     .color(p.muted),
@@ -374,8 +419,8 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                             ui.add_space(8.0);
                             ui.label(
                                 RichText::new(i18n.pick(
-                                    "或直接粘贴 client_secret_*.json 内容（粘贴后自动解析并打开网页登录）：",
-                                    "Or paste client_secret_*.json content (auto-parses and launches browser):",
+                                    "或直接粘贴 client_secret_*.json 内容（粘贴后自动保存并同步）：",
+                                    "Or paste client_secret_*.json content (auto-saves and syncs):",
                                 ))
                                 .size(11.5)
                                 .color(p.text_secondary),
@@ -392,12 +437,14 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                                 if let Some((id, secret)) =
                                     parse_google_credentials_json(&app.oauth_json_paste)
                                 {
-                                    app.config.google_client_id = id;
-                                    app.config.google_client_secret = secret;
+                                    app.save_recovered_google_credentials(id, secret);
                                     app.oauth_json_paste.clear();
-                                    app.save_config();
                                     app.show_oauth_wizard = false;
-                                    app.trigger_sign_in();
+                                    if has_tokens {
+                                        app.trigger_sync();
+                                    } else {
+                                        app.trigger_sign_in();
+                                    }
                                 }
                             }
                         });
@@ -435,7 +482,9 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         )
                         .changed()
                     {
-                        app.save_config();
+                        let id = app.config.google_client_id.clone();
+                        let sec = app.config.google_client_secret.clone();
+                        app.save_recovered_google_credentials(id, sec);
                     }
                 });
                 ui.horizontal(|ui| {
@@ -449,7 +498,9 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         )
                         .changed()
                     {
-                        app.save_config();
+                        let id = app.config.google_client_id.clone();
+                        let sec = app.config.google_client_secret.clone();
+                        app.save_recovered_google_credentials(id, sec);
                     }
                 });
                 if ui

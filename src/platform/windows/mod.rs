@@ -10,9 +10,9 @@ pub use desktop_pin::{
     trim_process_working_set,
 };
 pub use tray::{
-    acquire_single_instance_or_activate, cleanup_platform_services, send_desktop_notification,
-    set_quadrant_pin_watchdog, set_widget_pin_watchdog, spawn_platform_services,
-    update_tray_tooltip,
+    acquire_single_instance_or_activate, cleanup_platform_services, is_main_window_visible,
+    restore_and_focus_main_window, send_desktop_notification, set_quadrant_pin_watchdog,
+    set_widget_pin_watchdog, spawn_platform_services, update_tray_tooltip,
 };
 
 pub(crate) fn to_wide_null(s: &str) -> Vec<u16> {

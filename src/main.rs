@@ -37,7 +37,7 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("DeskDo — Google Calendar & Tasks")
+            .with_title(deskdo::platform::MAIN_WINDOW_TITLE)
             .with_icon(app_icon_data())
             .with_inner_size([1140.0, 740.0])
             .with_min_inner_size([840.0, 540.0])
