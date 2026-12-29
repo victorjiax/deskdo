@@ -248,9 +248,13 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
         }
     }
 
+    let palette_w = (screen.width() - 40.0).clamp(340.0, 520.0);
+    let top_y = (screen.height() * 0.08).clamp(16.0, 64.0);
+    let scroll_max_h = (screen.height() - top_y - 140.0).clamp(140.0, 330.0);
+
     egui::Area::new(egui::Id::new("deskdo_cmd_palette_window"))
         .order(Order::Foreground)
-        .anchor(egui::Align2::CENTER_TOP, [0.0, 74.0])
+        .anchor(egui::Align2::CENTER_TOP, [0.0, top_y])
         .show(ctx, |ui| {
             egui::Frame::NONE
                 .fill(p.card_bg)
@@ -258,7 +262,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 .corner_radius(CornerRadius::same(16))
                 .inner_margin(Margin::same(14))
                 .show(ui, |ui| {
-                    ui.set_width(520.0);
+                    ui.set_width(palette_w);
 
                     // Search bar
                     egui::Frame::NONE
@@ -292,7 +296,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
 
                     egui::ScrollArea::vertical()
                         .id_salt("cmd_palette_scroll")
-                        .max_height(330.0)
+                        .max_height(scroll_max_h)
                         .show(ui, |ui| {
                             if filtered.is_empty() {
                                 ui.label(

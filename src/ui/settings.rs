@@ -18,12 +18,19 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
     let i18n = app.i18n();
     let mut open = app.show_settings;
 
+    let screen = ctx.screen_rect().size();
+    let max_w = (screen.x - 32.0).max(460.0);
+    let max_h = (screen.y - 44.0).max(320.0);
+    let win_w = 700.0_f32.min(max_w);
+    let win_h = 520.0_f32.min(max_h);
+
     egui::Window::new(i18n.settings())
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_size([700.0, 540.0])
-        .min_size([560.0, 420.0])
+        .default_size([win_w, win_h])
+        .min_size([460.0_f32.min(max_w), 320.0_f32.min(max_h)])
+        .max_size([max_w, max_h])
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(
             egui::Frame::NONE
@@ -33,9 +40,13 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                 .inner_margin(Margin::same(0)),
         )
         .show(ctx, |ui| {
-            let total_h = ui.available_height().max(380.0);
-            let rail_w = 164.0;
-            let content_w = (ui.available_width() - rail_w - 1.0).max(340.0);
+            let total_h = ui.available_height().clamp(260.0, max_h);
+            let rail_w = if ui.available_width() < 560.0 {
+                138.0
+            } else {
+                164.0
+            };
+            let content_w = (ui.available_width() - rail_w - 1.0).max(280.0);
 
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -199,9 +210,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         if let Some((id, secret, path)) =
                             auto_detect_credentials_in_downloads(Some(app.store.data_dir()))
                         {
-                            app.config.google_client_id = id;
-                            app.config.google_client_secret = secret;
-                            app.save_config();
+                            app.save_recovered_google_credentials(id, secret);
                             let fname = path
                                 .file_name()
                                 .and_then(|n| n.to_str())
@@ -809,14 +818,8 @@ fn accent_display_name(acc: AccentPreset, is_zh: bool) -> &'static str {
     }
 }
 
-fn format_widget_opacity(v: f64, is_zh: bool) -> String {
-    if v <= 0.02 {
-        if is_zh {
-            "0% (纯透明背景)".to_string()
-        } else {
-            "0% (Transparent)".to_string()
-        }
-    } else if v >= 0.995 {
+fn format_opacity_pct(v: f64, is_zh: bool) -> String {
+    if v >= 0.995 {
         if is_zh {
             "100% (不透明)".to_string()
         } else {
@@ -1147,113 +1150,103 @@ fn render_appearance_tab(
     section_card(
         ui,
         p,
-        i18n.pick("窗口透明度与清晰度（透明 ↔ 不透明）", "Window Opacity & Sharpness"),
+        i18n.pick("窗口不透明度与清晰度（半透明 ↔ 不透明）", "Window Opacity & Sharpness"),
         |ui| {
-            // Main window opacity (20% translucent -> 100% opaque)
+            ui.spacing_mut().slider_width = (ui.available_width() - 120.0).clamp(180.0, 340.0);
+            // Main window opacity (50% translucent -> 100% opaque; safe floor prevents invisibility)
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(i18n.pick("主窗口不透明度：", "Main Window Opacity:"))
                         .size(12.0)
                         .color(p.text_secondary),
                 );
-                if ui
-                    .add(
-                        egui::Slider::new(&mut app.config.main_window_opacity, 0.20..=1.0)
-                            .custom_formatter(|v, _| {
-                                if v >= 0.995 {
-                                    if is_zh {
-                                        "100% (不透明)".to_string()
-                                    } else {
-                                        "100% (Opaque)".to_string()
-                                    }
-                                } else {
-                                    format!("{:.0}%", v * 100.0)
-                                }
-                            }),
-                    )
-                    .changed()
-                {
-                    app.applied_main_opacity = None;
-                    app.save_config();
-                }
-                for (lbl, val) in [("50%", 0.50_f32), ("85%", 0.85_f32), ("100%", 1.0_f32)] {
-                    if ui.small_button(lbl).clicked() {
-                        app.config.main_window_opacity = val;
-                        app.applied_main_opacity = None;
-                        app.save_config();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (lbl, val) in [("100%", 1.0_f32), ("85%", 0.85_f32), ("65%", 0.65_f32)] {
+                        if ui.small_button(lbl).clicked() {
+                            app.config.main_window_opacity = val;
+                            app.applied_main_opacity = None;
+                            app.save_config();
+                        }
                     }
-                }
+                });
             });
+            if ui
+                .add(
+                    egui::Slider::new(
+                        &mut app.config.main_window_opacity,
+                        crate::config::MAIN_WINDOW_OPACITY_MIN..=1.0,
+                    )
+                    .custom_formatter(|v, _| format_opacity_pct(v, is_zh)),
+                )
+                .changed()
+            {
+                app.applied_main_opacity = None;
+                app.save_config();
+            }
 
-            // Calendar Desktop Widget opacity (0% pure transparent -> 100% opaque)
+            ui.add_space(2.0);
+            // Calendar Desktop Widget opacity (30% translucent -> 100% opaque)
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(i18n.pick("日历桌面插件：", "Calendar Widget:"))
                         .size(12.0)
                         .color(p.text_secondary),
                 );
-                if ui
-                    .add(
-                        egui::Slider::new(&mut app.config.widget.opacity, 0.0..=1.0)
-                            .custom_formatter(|v, _| format_widget_opacity(v, is_zh)),
-                    )
-                    .changed()
-                {
-                    app.widget_style_applied = false;
-                    app.save_config();
-                }
-                if ui
-                    .small_button(i18n.pick("全透明", "0%"))
-                    .clicked()
-                {
-                    app.config.widget.opacity = 0.0;
-                    app.widget_style_applied = false;
-                    app.save_config();
-                }
-                if ui
-                    .small_button(i18n.pick("不透明", "100%"))
-                    .clicked()
-                {
-                    app.config.widget.opacity = 1.0;
-                    app.widget_style_applied = false;
-                    app.save_config();
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (lbl, val) in [("100%", 1.0_f32), ("75%", 0.75_f32), ("45%", 0.45_f32)] {
+                        if ui.small_button(lbl).clicked() {
+                            app.config.widget.opacity = val;
+                            app.widget_style_applied = false;
+                            app.save_config();
+                        }
+                    }
+                });
             });
+            if ui
+                .add(
+                    egui::Slider::new(
+                        &mut app.config.widget.opacity,
+                        crate::config::WIDGET_OPACITY_MIN..=1.0,
+                    )
+                    .custom_formatter(|v, _| format_opacity_pct(v, is_zh)),
+                )
+                .changed()
+            {
+                app.widget_style_applied = false;
+                app.save_config();
+            }
 
-            // Quadrant Desktop Widget opacity (0% pure transparent -> 100% opaque)
+            ui.add_space(2.0);
+            // Quadrant Desktop Widget opacity (30% translucent -> 100% opaque)
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(i18n.pick("四象限桌面插件：", "Quadrant Widget:"))
                         .size(12.0)
                         .color(p.text_secondary),
                 );
-                if ui
-                    .add(
-                        egui::Slider::new(&mut app.config.quadrant_widget.opacity, 0.0..=1.0)
-                            .custom_formatter(|v, _| format_widget_opacity(v, is_zh)),
-                    )
-                    .changed()
-                {
-                    app.quadrant_widget_style_applied = false;
-                    app.save_config();
-                }
-                if ui
-                    .small_button(i18n.pick("全透明", "0%"))
-                    .clicked()
-                {
-                    app.config.quadrant_widget.opacity = 0.0;
-                    app.quadrant_widget_style_applied = false;
-                    app.save_config();
-                }
-                if ui
-                    .small_button(i18n.pick("不透明", "100%"))
-                    .clicked()
-                {
-                    app.config.quadrant_widget.opacity = 1.0;
-                    app.quadrant_widget_style_applied = false;
-                    app.save_config();
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (lbl, val) in [("100%", 1.0_f32), ("75%", 0.75_f32), ("45%", 0.45_f32)] {
+                        if ui.small_button(lbl).clicked() {
+                            app.config.quadrant_widget.opacity = val;
+                            app.quadrant_widget_style_applied = false;
+                            app.save_config();
+                        }
+                    }
+                });
             });
+            if ui
+                .add(
+                    egui::Slider::new(
+                        &mut app.config.quadrant_widget.opacity,
+                        crate::config::WIDGET_OPACITY_MIN..=1.0,
+                    )
+                    .custom_formatter(|v, _| format_opacity_pct(v, is_zh)),
+                )
+                .changed()
+            {
+                app.quadrant_widget_style_applied = false;
+                app.save_config();
+            }
 
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -1262,30 +1255,35 @@ fn render_appearance_tab(
                         .size(12.0)
                         .color(p.text_secondary),
                 );
-                if ui
-                    .add(
-                        egui::Slider::new(&mut app.config.ui_zoom, 0.85..=1.30)
-                            .step_by(0.05)
-                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                    )
-                    .changed()
-                {
-                    app.applied_ui_zoom = None;
-                    app.save_config();
-                }
-                if ui.small_button("100%").clicked() {
-                    app.config.ui_zoom = 1.0;
-                    app.applied_ui_zoom = None;
-                    app.save_config();
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("100%").clicked() {
+                        app.config.ui_zoom = 1.0;
+                        app.applied_ui_zoom = None;
+                        app.save_config();
+                    }
+                });
             });
-            ui.label(
-                RichText::new(i18n.pick(
-                    "已启用 Windows Per-Monitor V2 高清 DPI 适配与像素对齐绘制；桌面插件拉到 0% 时自动启用纯透明背景（文字保持清晰不透明）。",
-                    "Windows Per-Monitor V2 HiDPI & pixel-snapped text enabled; 0% widget opacity uses a pure-transparent backdrop with crisp opaque text.",
-                ))
-                .size(11.0)
-                .color(p.muted),
+            if ui
+                .add(
+                    egui::Slider::new(&mut app.config.ui_zoom, 0.85..=1.30)
+                        .step_by(0.05)
+                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                )
+                .changed()
+            {
+                app.applied_ui_zoom = None;
+                app.save_config();
+            }
+            ui.add(
+                egui::Label::new(
+                    RichText::new(i18n.pick(
+                        "已启用 Windows Per-Monitor V2 高清 DPI 与像素对齐；不透明度设有安全下限（主窗 50% / 桌面插件 30%），确保文字始终清晰可见、不会隐身。",
+                        "Per-Monitor V2 HiDPI & pixel-snapped text active; safe opacity floors (50% main / 30% widgets) guarantee text stays crisp and never disappears.",
+                    ))
+                    .size(11.0)
+                    .color(p.muted),
+                )
+                .wrap(),
             );
         },
     );
@@ -1411,11 +1409,14 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             }
 
             ui.horizontal(|ui| {
-                ui.label(i18n.pick("背景不透明度（0% 透明 ~ 100% 不透明）：", "Opacity (0%–100%):"));
+                ui.label(i18n.pick("不透明度（30% ~ 100%）：", "Opacity (30%–100%):"));
                 if ui
                     .add(
-                        egui::Slider::new(&mut app.config.widget.opacity, 0.0..=1.0)
-                            .custom_formatter(|v, _| format_widget_opacity(v, is_zh)),
+                        egui::Slider::new(
+                            &mut app.config.widget.opacity,
+                            crate::config::WIDGET_OPACITY_MIN..=1.0,
+                        )
+                        .custom_formatter(|v, _| format_opacity_pct(v, is_zh)),
                     )
                     .changed()
                 {
@@ -1488,11 +1489,14 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 app.save_config();
             }
             ui.horizontal(|ui| {
-                ui.label(i18n.pick("背景不透明度（0% 透明 ~ 100% 不透明）：", "Opacity (0%–100%):"));
+                ui.label(i18n.pick("不透明度（30% ~ 100%）：", "Opacity (30%–100%):"));
                 if ui
                     .add(
-                        egui::Slider::new(&mut app.config.quadrant_widget.opacity, 0.0..=1.0)
-                            .custom_formatter(|v, _| format_widget_opacity(v, is_zh)),
+                        egui::Slider::new(
+                            &mut app.config.quadrant_widget.opacity,
+                            crate::config::WIDGET_OPACITY_MIN..=1.0,
+                        )
+                        .custom_formatter(|v, _| format_opacity_pct(v, is_zh)),
                     )
                     .changed()
                 {

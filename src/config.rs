@@ -208,6 +208,48 @@ pub struct AppConfig {
     pub shortcuts: ShortcutConfig,
 }
 
+/// Minimum allowed main-window opacity so users can never accidentally render the app invisible.
+pub const MAIN_WINDOW_OPACITY_MIN: f32 = 0.50;
+/// Minimum allowed desktop-widget opacity so text and controls always remain legible and clickable.
+pub const WIDGET_OPACITY_MIN: f32 = 0.30;
+
+impl AppConfig {
+    /// Clamps persisted numeric ranges (opacity, zoom, font scale, sync interval) so upgrading
+    /// from an older version or editing config.json manually can never produce an invisible window.
+    pub fn sanitize(&mut self) {
+        self.main_window_opacity = if self.main_window_opacity.is_finite() {
+            self.main_window_opacity.clamp(MAIN_WINDOW_OPACITY_MIN, 1.0)
+        } else {
+            1.0
+        };
+        self.ui_zoom = if self.ui_zoom.is_finite() {
+            self.ui_zoom.clamp(0.85, 1.30)
+        } else {
+            1.0
+        };
+        self.widget.opacity = if self.widget.opacity.is_finite() {
+            self.widget.opacity.clamp(WIDGET_OPACITY_MIN, 1.0)
+        } else {
+            0.90
+        };
+        self.widget.font_scale = if self.widget.font_scale.is_finite() {
+            self.widget.font_scale.clamp(0.85, 1.35)
+        } else {
+            1.0
+        };
+        self.quadrant_widget.opacity = if self.quadrant_widget.opacity.is_finite() {
+            self.quadrant_widget.opacity.clamp(WIDGET_OPACITY_MIN, 1.0)
+        } else {
+            0.90
+        };
+        self.quadrant_widget.font_scale = if self.quadrant_widget.font_scale.is_finite() {
+            self.quadrant_widget.font_scale.clamp(0.85, 1.35)
+        } else {
+            1.0
+        };
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {

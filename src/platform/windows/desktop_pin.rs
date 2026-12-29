@@ -1,9 +1,13 @@
 use super::to_wide_null;
-use crate::platform::{widget_transparent_colorkey_rgb, MAIN_WINDOW_TITLE};
+use crate::config::{MAIN_WINDOW_OPACITY_MIN, WIDGET_OPACITY_MIN};
+use crate::platform::MAIN_WINDOW_TITLE;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
 };
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -12,9 +16,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTT
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsIconic,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT,
-    GWL_EXSTYLE, HWND_BOTTOM, LWA_ALPHA, LWA_COLORKEY, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    GWL_EXSTYLE, HWND_BOTTOM, LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 /// Enables Per-Monitor V2 DPI awareness before any Win32 window is created so Windows 10/11
@@ -30,45 +34,84 @@ unsafe fn find_widget_hwnd(window_title: &str) -> HWND {
     FindWindowW(null(), title_w.as_ptr())
 }
 
-/// Applies native hardware-accelerated DWM transparency to the DeskDo main window
-/// (`0.20` translucent .. `1.0` completely opaque). When `>= 0.995`, removes `WS_EX_LAYERED`
-/// so standard opaque rendering has zero compositor overhead.
+unsafe fn refresh_layered_frame(hwnd: HWND) {
+    SetWindowPos(
+        hwnd,
+        null_mut(),
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    );
+    RedrawWindow(
+        hwnd,
+        null(),
+        null_mut(),
+        RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
+    );
+}
+
+/// Applies safe hardware-accelerated DWM transparency to the DeskDo main window
+/// (`MAIN_WINDOW_OPACITY_MIN` = `0.50` .. `1.0` opaque).
+/// - Guards against interfering while the window is cloaked to tray.
+/// - Issues `SWP_FRAMECHANGED` + `RedrawWindow` whenever `WS_EX_LAYERED` is toggled so DWM
+///   immediately composites the WGL surface instead of leaving an invisible layered frame.
+/// - Automatically rolls back `WS_EX_LAYERED` if `SetLayeredWindowAttributes` ever fails.
 pub fn apply_main_window_opacity(opacity: f32) -> bool {
+    if super::tray::is_main_window_cloaked() {
+        return false;
+    }
     unsafe {
         let hwnd = find_widget_hwnd(MAIN_WINDOW_TITLE);
         if hwnd.is_null() {
             return false;
         }
-        let clamped = opacity.clamp(0.20, 1.0);
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(MAIN_WINDOW_OPACITY_MIN, 1.0)
+        } else {
+            1.0
+        };
         let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let had_layered = (ex_style & (WS_EX_LAYERED as isize)) != 0;
+
         if clamped >= 0.995 {
-            if (ex_style & (WS_EX_LAYERED as isize)) != 0 {
+            if had_layered {
+                let _ = SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
                 ex_style &= !(WS_EX_LAYERED as isize);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+                refresh_layered_frame(hwnd);
             }
         } else {
-            if (ex_style & (WS_EX_LAYERED as isize)) == 0 {
+            let alpha = (clamped * 255.0).round().clamp(128.0, 255.0) as u8;
+            if !had_layered {
                 ex_style |= WS_EX_LAYERED as isize;
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
             }
-            let alpha = (clamped * 255.0).round() as u8;
-            let _ = SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+            if SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA) == 0 {
+                // Roll back WS_EX_LAYERED immediately so the window can NEVER turn invisible
+                ex_style &= !(WS_EX_LAYERED as isize);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+                refresh_layered_frame(hwnd);
+                return false;
+            }
+            if !had_layered {
+                refresh_layered_frame(hwnd);
+            }
         }
         true
     }
 }
 
-/// Applies 100% flicker-free Windows desktop widget styles with full `0%`–`100%` opacity:
-/// - `opacity <= 0.02`: Pure Transparent Backdrop Mode via hardware `LWA_COLORKEY` (punches out ONLY
-///   the theme-matched backdrop to 100% transparent while keeping all text, dates & tasks crisp and
-///   100% opaque — zero OpenGL/WGL alpha-buffer flicker!).
-/// - `0.02 < opacity <= 1.0`: Smooth hardware DWM translucency via `LWA_ALPHA` (`5%` .. `100%`).
+/// Applies 100% flicker-free Windows desktop widget styles with safe DWM translucency
+/// (`WIDGET_OPACITY_MIN` = `0.30` .. `1.0` opaque) using pure `LWA_ALPHA` (never `LWA_COLORKEY`,
+/// which turns hardware WGL OpenGL windows invisible on Windows 10/11 DWM).
 pub fn apply_desktop_widget_window_style(
     window_title: &str,
     pin_to_desktop: bool,
     click_through: bool,
     opacity: f32,
-    is_dark: bool,
+    _is_dark: bool,
 ) -> bool {
     unsafe {
         let hwnd = find_widget_hwnd(window_title);
@@ -88,14 +131,15 @@ pub fn apply_desktop_widget_window_style(
         }
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
 
-        let clamped = opacity.clamp(0.0, 1.0);
-        if clamped <= 0.02 {
-            let (r, g, b) = widget_transparent_colorkey_rgb(is_dark);
-            let colorref = (r as u32) | ((g as u32) << 8) | ((b as u32) << 16);
-            let _ = SetLayeredWindowAttributes(hwnd, colorref, 255, LWA_COLORKEY | LWA_ALPHA);
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(WIDGET_OPACITY_MIN, 1.0)
         } else {
-            let alpha = (clamped.clamp(0.06, 1.0) * 255.0).round() as u8;
-            let _ = SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+            0.90
+        };
+        let alpha = (clamped * 255.0).round().clamp(77.0, 255.0) as u8;
+        if SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA) == 0 {
+            ex_style &= !(WS_EX_LAYERED as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
         }
 
         // Keep window unowned so explorer.exe never breaks our input/IME queue or causes flicker.

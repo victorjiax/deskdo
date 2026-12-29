@@ -833,6 +833,7 @@ impl DeskDoApp {
         self.main_visible = true;
         self.minimized_cloak_applied = true;
         self.hide_grace_until = None;
+        self.applied_main_opacity = None;
         if cfg!(windows) {
             let _ = platform::restore_and_focus_main_window();
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -1243,8 +1244,11 @@ impl eframe::App for DeskDoApp {
             self.applied_ui_zoom = Some(desired_zoom);
         }
 
-        // Apply main window transparency (Win32 native LWA_ALPHA)
-        let desired_main_opacity = self.config.main_window_opacity.clamp(0.20, 1.0);
+        // Apply main window transparency (Win32 native LWA_ALPHA with safe visibility floor)
+        let desired_main_opacity = self
+            .config
+            .main_window_opacity
+            .clamp(crate::config::MAIN_WINDOW_OPACITY_MIN, 1.0);
         if self.main_visible
             && self
                 .applied_main_opacity
@@ -1252,22 +1256,15 @@ impl eframe::App for DeskDoApp {
         {
             if platform::apply_main_window_opacity(desired_main_opacity) || !cfg!(windows) {
                 self.applied_main_opacity = Some(desired_main_opacity);
+                ctx.request_repaint();
             }
         }
 
         let palette = self.palette();
         let theme_key = (self.config.theme, self.config.accent, palette.is_dark);
         if self.applied_main_theme != Some(theme_key) {
-            let dark_changed = self
-                .applied_main_theme
-                .is_some_and(|(_, _, prev_dark)| prev_dark != palette.is_dark);
             palette.apply_to_ctx(ctx);
             self.applied_main_theme = Some(theme_key);
-            if dark_changed {
-                // Re-sync desktop widget colorkey if pure-transparent mode is active
-                self.widget_style_applied = false;
-                self.quadrant_widget_style_applied = false;
-            }
         }
 
         if self.main_visible {

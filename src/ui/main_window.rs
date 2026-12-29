@@ -62,193 +62,233 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             .frame(
                 egui::Frame::NONE
                     .fill(p.sidebar_bg)
-                    .inner_margin(Margin::symmetric(8, 14))
+                    .inner_margin(Margin::ZERO)
                     .stroke(Stroke::new(1.0_f32, p.hairline)),
             )
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    // Brand logo (click to expand sidebar)
-                    let (logo_rect, logo_resp) =
-                        ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-                    paint_icon(ui.painter(), logo_rect, Icon::BrandLogo, p.accent);
-                    if logo_resp
-                        .on_hover_text(i18n.pick("展开侧边栏 (Ctrl+\\)", "Expand Sidebar (Ctrl+\\)"))
-                        .clicked()
-                    {
-                        app.config.sidebar_collapsed = false;
-                        app.save_config();
-                    }
-
-                    ui.add_space(12.0);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-
-                    if sidebar_rail_item(
-                        ui,
-                        Some(Icon::Sun),
-                        None,
-                        count_today,
-                        app.sidebar_filter == SidebarFilter::Today,
-                        p.accent,
-                        p.accent,
-                        &format!("{} · {}", i18n.today(), count_today),
-                        p,
+                // 1. Fixed Top: Brand logo (click to expand sidebar)
+                egui::TopBottomPanel::top("deskdo_rail_top")
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(p.sidebar_bg)
+                            .inner_margin(Margin {
+                                left: 8,
+                                right: 8,
+                                top: 14,
+                                bottom: 8,
+                            }),
                     )
-                    .clicked()
-                    {
-                        app.sidebar_filter = SidebarFilter::Today;
-                    }
-                    if sidebar_rail_item(
-                        ui,
-                        Some(Icon::Tomorrow),
-                        None,
-                        count_tomorrow,
-                        app.sidebar_filter == SidebarFilter::Tomorrow,
-                        p.warning,
-                        p.warning,
-                        &format!("{} · {}", i18n.tomorrow(), count_tomorrow),
-                        p,
-                    )
-                    .clicked()
-                    {
-                        app.sidebar_filter = SidebarFilter::Tomorrow;
-                    }
-                    if sidebar_rail_item(
-                        ui,
-                        Some(Icon::Alert),
-                        None,
-                        count_overdue,
-                        app.sidebar_filter == SidebarFilter::Overdue,
-                        if count_overdue > 0 { p.danger } else { p.muted },
-                        if count_overdue > 0 { p.danger } else { p.muted },
-                        &format!("{} · {}", i18n.overdue(), count_overdue),
-                        p,
-                    )
-                    .clicked()
-                    {
-                        app.sidebar_filter = SidebarFilter::Overdue;
-                    }
-                    if sidebar_rail_item(
-                        ui,
-                        Some(Icon::Inbox),
-                        None,
-                        count_all,
-                        app.sidebar_filter == SidebarFilter::AllTasks,
-                        p.muted,
-                        p.text_secondary,
-                        &format!("{} · {}", i18n.all_tasks(), count_all),
-                        p,
-                    )
-                    .clicked()
-                    {
-                        app.sidebar_filter = SidebarFilter::AllTasks;
-                    }
-
-                    ui.add_space(6.0);
-                    paint_hairline(ui, p.hairline);
-                    ui.add_space(6.0);
-
-                    let lists_max_h = (ui.available_height() - 178.0).clamp(50.0, 240.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("sidebar_rail_lists_scroll")
-                        .max_height(lists_max_h)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            let lists = app.cache.task_lists.clone();
-                            for (idx, list) in lists.into_iter().enumerate() {
-                                let cnt = app
-                                    .cache
-                                    .tasks
-                                    .iter()
-                                    .filter(|t| t.is_active() && t.list_id == list.id)
-                                    .count();
-                                let dc = list_dot_color(idx, p);
-                                let selected =
-                                    app.sidebar_filter == SidebarFilter::List(list.id.clone());
-                                if sidebar_rail_item(
-                                    ui,
-                                    None,
-                                    Some(dc),
-                                    cnt,
-                                    selected,
-                                    dc,
-                                    dc,
-                                    &format!("{} · {}", list.title, cnt),
-                                    p,
-                                )
+                    .show_inside(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            let (logo_rect, logo_resp) =
+                                ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                            paint_icon(ui.painter(), logo_rect, Icon::BrandLogo, p.accent);
+                            if logo_resp
+                                .on_hover_text(i18n.pick(
+                                    "展开侧边栏 (Ctrl+\\)",
+                                    "Expand Sidebar (Ctrl+\\)",
+                                ))
                                 .clicked()
-                                {
-                                    app.sidebar_filter = SidebarFilter::List(list.id);
-                                }
+                            {
+                                app.config.sidebar_collapsed = false;
+                                app.save_config();
                             }
                         });
-                });
+                    });
 
-                // Rail bottom utility controls: Archive, Sync Status, Settings, Expand Sidebar
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    if icon_button(
-                        ui,
-                        Icon::Sidebar,
-                        34.0,
-                        p.text_secondary,
-                        p.card_hover,
-                        i18n.pick("展开侧边栏 (Ctrl+\\)", "Expand Sidebar (Ctrl+\\)"),
+                // 2. Fixed Bottom: Archive, Sync Status, Settings, Expand Sidebar (never overlaps lists)
+                egui::TopBottomPanel::bottom("deskdo_rail_footer")
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(p.sidebar_bg)
+                            .inner_margin(Margin {
+                                left: 8,
+                                right: 8,
+                                top: 6,
+                                bottom: 12,
+                            }),
                     )
-                    .clicked()
-                    {
-                        app.config.sidebar_collapsed = false;
-                        app.save_config();
-                    }
-                    if sidebar_rail_item(
-                        ui,
-                        Some(Icon::Settings),
-                        None,
-                        0,
-                        app.show_settings,
-                        p.text_secondary,
-                        p.accent,
-                        &format!("{} (Ctrl+,)", i18n.settings()),
-                        p,
+                    .show_inside(ui, |ui| {
+                        paint_hairline(ui, p.hairline);
+                        ui.add_space(6.0);
+                        ui.vertical_centered(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            if sidebar_rail_item(
+                                ui,
+                                Some(Icon::Archive),
+                                None,
+                                count_archive,
+                                app.sidebar_filter == SidebarFilter::Archive,
+                                p.muted,
+                                p.muted,
+                                &format!("{} · {}", i18n.archive(), count_archive),
+                                p,
+                            )
+                            .clicked()
+                            {
+                                app.sidebar_filter = SidebarFilter::Archive;
+                            }
+                            if sidebar_rail_item(
+                                ui,
+                                Some(Icon::Cloud),
+                                None,
+                                app.cache.pending_ops.len(),
+                                app.show_sync_panel,
+                                sync_dot_color,
+                                sync_dot_color,
+                                &format!(
+                                    "{}：{}",
+                                    i18n.pick("同步状态", "Sync Status"),
+                                    sync_short_label
+                                ),
+                                p,
+                            )
+                            .clicked()
+                            {
+                                app.show_sync_panel = !app.show_sync_panel;
+                            }
+                            if sidebar_rail_item(
+                                ui,
+                                Some(Icon::Settings),
+                                None,
+                                0,
+                                app.show_settings,
+                                p.text_secondary,
+                                p.accent,
+                                &format!("{} (Ctrl+,)", i18n.settings()),
+                                p,
+                            )
+                            .clicked()
+                            {
+                                app.show_settings = !app.show_settings;
+                            }
+                            if icon_button(
+                                ui,
+                                Icon::Sidebar,
+                                34.0,
+                                p.text_secondary,
+                                p.card_hover,
+                                i18n.pick("展开侧边栏 (Ctrl+\\)", "Expand Sidebar (Ctrl+\\)"),
+                            )
+                            .clicked()
+                            {
+                                app.config.sidebar_collapsed = false;
+                                app.save_config();
+                            }
+                        });
+                    });
+
+                // 3. Scrollable Middle: Smart Views + Task Lists
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(p.sidebar_bg)
+                            .inner_margin(Margin::symmetric(8, 2)),
                     )
-                    .clicked()
-                    {
-                        app.show_settings = !app.show_settings;
-                    }
-                    if sidebar_rail_item(
-                        ui,
-                        Some(Icon::Cloud),
-                        None,
-                        app.cache.pending_ops.len(),
-                        app.show_sync_panel,
-                        sync_dot_color,
-                        sync_dot_color,
-                        &format!(
-                            "{}：{}",
-                            i18n.pick("同步状态", "Sync Status"),
-                            sync_short_label
-                        ),
-                        p,
-                    )
-                    .clicked()
-                    {
-                        app.show_sync_panel = !app.show_sync_panel;
-                    }
-                    if sidebar_rail_item(
-                        ui,
-                        Some(Icon::Archive),
-                        None,
-                        count_archive,
-                        app.sidebar_filter == SidebarFilter::Archive,
-                        p.muted,
-                        p.muted,
-                        &format!("{} · {}", i18n.archive(), count_archive),
-                        p,
-                    )
-                    .clicked()
-                    {
-                        app.sidebar_filter = SidebarFilter::Archive;
-                    }
-                });
+                    .show_inside(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("sidebar_rail_middle_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.vertical_centered(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    if sidebar_rail_item(
+                                        ui,
+                                        Some(Icon::Sun),
+                                        None,
+                                        count_today,
+                                        app.sidebar_filter == SidebarFilter::Today,
+                                        p.accent,
+                                        p.accent,
+                                        &format!("{} · {}", i18n.today(), count_today),
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.sidebar_filter = SidebarFilter::Today;
+                                    }
+                                    if sidebar_rail_item(
+                                        ui,
+                                        Some(Icon::Tomorrow),
+                                        None,
+                                        count_tomorrow,
+                                        app.sidebar_filter == SidebarFilter::Tomorrow,
+                                        p.warning,
+                                        p.warning,
+                                        &format!("{} · {}", i18n.tomorrow(), count_tomorrow),
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.sidebar_filter = SidebarFilter::Tomorrow;
+                                    }
+                                    if sidebar_rail_item(
+                                        ui,
+                                        Some(Icon::Alert),
+                                        None,
+                                        count_overdue,
+                                        app.sidebar_filter == SidebarFilter::Overdue,
+                                        if count_overdue > 0 { p.danger } else { p.muted },
+                                        if count_overdue > 0 { p.danger } else { p.muted },
+                                        &format!("{} · {}", i18n.overdue(), count_overdue),
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.sidebar_filter = SidebarFilter::Overdue;
+                                    }
+                                    if sidebar_rail_item(
+                                        ui,
+                                        Some(Icon::Inbox),
+                                        None,
+                                        count_all,
+                                        app.sidebar_filter == SidebarFilter::AllTasks,
+                                        p.muted,
+                                        p.text_secondary,
+                                        &format!("{} · {}", i18n.all_tasks(), count_all),
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.sidebar_filter = SidebarFilter::AllTasks;
+                                    }
+
+                                    ui.add_space(6.0);
+                                    paint_hairline(ui, p.hairline);
+                                    ui.add_space(6.0);
+
+                                    let lists = app.cache.task_lists.clone();
+                                    for (idx, list) in lists.into_iter().enumerate() {
+                                        let cnt = app
+                                            .cache
+                                            .tasks
+                                            .iter()
+                                            .filter(|t| t.is_active() && t.list_id == list.id)
+                                            .count();
+                                        let dc = list_dot_color(idx, p);
+                                        let selected = app.sidebar_filter
+                                            == SidebarFilter::List(list.id.clone());
+                                        if sidebar_rail_item(
+                                            ui,
+                                            None,
+                                            Some(dc),
+                                            cnt,
+                                            selected,
+                                            dc,
+                                            dc,
+                                            &format!("{} · {}", list.title, cnt),
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            app.sidebar_filter = SidebarFilter::List(list.id);
+                                        }
+                                    }
+                                });
+                            });
+                    });
             });
     } else {
         egui::SidePanel::left("deskdo_sidebar")
@@ -259,586 +299,670 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             .frame(
                 egui::Frame::NONE
                     .fill(p.sidebar_bg)
-                    .inner_margin(Margin::symmetric(14, 14))
+                    .inner_margin(Margin::ZERO)
                     .stroke(Stroke::new(1.0_f32, p.hairline)),
             )
             .show(ctx, |ui| {
-                // Brand & Account Header
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                    paint_icon(ui.painter(), rect, Icon::BrandLogo, p.accent);
-                    ui.add_space(2.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(RichText::new("DeskDo").size(15.5).strong().color(p.text));
-                        let sub = if let Some(email) = &app.cache.account_email {
-                            email.as_str()
-                        } else if app.cache.is_demo_data {
-                            i18n.pick("本地演示模式", "Demo Workspace")
-                        } else {
-                            i18n.pick("本地离线模式", "Local Offline Mode")
-                        };
-                        ui.add(
-                            egui::Label::new(RichText::new(sub).size(11.0).color(p.muted))
-                                .truncate(),
-                        );
+                // 1. Fixed Top Header: Brand + Account + Search Box
+                egui::TopBottomPanel::top("deskdo_sidebar_top")
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(p.sidebar_bg)
+                            .inner_margin(Margin {
+                                left: 14,
+                                right: 14,
+                                top: 14,
+                                bottom: 8,
+                            }),
+                    )
+                    .show_inside(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                            paint_icon(ui.painter(), rect, Icon::BrandLogo, p.accent);
+                            ui.add_space(2.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(RichText::new("DeskDo").size(15.5).strong().color(p.text));
+                                let sub = if let Some(email) = &app.cache.account_email {
+                                    email.as_str()
+                                } else if app.cache.is_demo_data {
+                                    i18n.pick("本地演示模式", "Demo Workspace")
+                                } else {
+                                    i18n.pick("本地离线模式", "Local Offline Mode")
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(sub).size(11.0).color(p.muted),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+
+                        ui.add_space(10.0);
+                        render_toolbar_search(app, ui, p, ui.available_width());
                     });
-                });
 
-                ui.add_space(10.0);
+                // 2. Fixed Bottom Footer: Pomodoro Focus Card + Archive + Sync Status + Settings + Utility Bar
+                // Using TopBottomPanel::bottom makes overlap with the scrollable Lists / "+ 新建清单..." impossible!
+                egui::TopBottomPanel::bottom("deskdo_sidebar_footer")
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(p.sidebar_bg)
+                            .inner_margin(Margin {
+                                left: 14,
+                                right: 14,
+                                top: 6,
+                                bottom: 12,
+                            }),
+                    )
+                    .show_inside(ui, |ui| {
+                        paint_hairline(ui, p.hairline);
+                        ui.add_space(6.0);
 
-                // Go2Do-style Sidebar Search Box (frees up the top toolbar!)
-                render_toolbar_search(app, ui, p, ui.available_width());
+                        // ── Sidebar Pomodoro Focus Card ──
+                        let pomo_col = if app.pomodoro.running {
+                            if app.pomodoro.is_break {
+                                p.success
+                            } else {
+                                p.danger
+                            }
+                        } else {
+                            p.accent
+                        };
+                        let has_focus_progress =
+                            !app.pomodoro.is_break && !app.pomodoro.is_at_full_duration();
+                        let today_pomo_count = app
+                            .cache
+                            .pomodoro_history
+                            .iter()
+                            .filter(|r| r.finished_at.with_timezone(&Local).date_naive() == today)
+                            .count();
 
-                ui.add_space(10.0);
+                        egui::Frame::NONE
+                            .fill(if app.pomodoro.running {
+                                Palette::with_alpha(pomo_col, 0.13)
+                            } else {
+                                p.card_bg
+                            })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if app.pomodoro.running {
+                                    Palette::with_alpha(pomo_col, 0.45)
+                                } else {
+                                    p.hairline
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(11))
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.horizontal(|ui| {
+                                    let state_lbl = if app.pomodoro.is_break {
+                                        i18n.pick("番茄休息", "Break")
+                                    } else if app.pomodoro.running {
+                                        i18n.pick("专注中", "Focusing")
+                                    } else {
+                                        i18n.pick("番茄专注", "Pomodoro")
+                                    };
+                                    ui.label(
+                                        RichText::new(state_lbl)
+                                            .size(11.0)
+                                            .strong()
+                                            .color(if app.pomodoro.running {
+                                                pomo_col
+                                            } else {
+                                                p.muted
+                                            }),
+                                    );
+                                    if today_pomo_count > 0 {
+                                        ui.label(
+                                            RichText::new(format!("×{today_pomo_count}"))
+                                                .size(10.5)
+                                                .color(p.accent),
+                                        );
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if icon_button(
+                                                ui,
+                                                Icon::List,
+                                                18.0,
+                                                p.muted,
+                                                p.card_hover,
+                                                i18n.pick(
+                                                    "选择专注任务 / 查看专注记录",
+                                                    "Pick focus task / history",
+                                                ),
+                                            )
+                                            .clicked()
+                                            {
+                                                app.open_pomodoro_picker();
+                                            }
+                                        },
+                                    );
+                                });
 
-                // Smart views
-                ui.spacing_mut().item_spacing.y = 2.0;
-                if sidebar_row(
-                    ui,
-                    Icon::Sun,
-                    i18n.today(),
-                    count_today,
-                    app.sidebar_filter == SidebarFilter::Today,
-                    p.accent,
-                    p.accent,
-                    p,
-                ) {
-                    app.sidebar_filter = SidebarFilter::Today;
-                }
-                if sidebar_row(
-                    ui,
-                    Icon::Tomorrow,
-                    i18n.tomorrow(),
-                    count_tomorrow,
-                    app.sidebar_filter == SidebarFilter::Tomorrow,
-                    p.warning,
-                    p.muted,
-                    p,
-                ) {
-                    app.sidebar_filter = SidebarFilter::Tomorrow;
-                }
-                if sidebar_row(
-                    ui,
-                    Icon::Alert,
-                    i18n.overdue(),
-                    count_overdue,
-                    app.sidebar_filter == SidebarFilter::Overdue,
-                    if count_overdue > 0 { p.danger } else { p.muted },
-                    if count_overdue > 0 { p.danger } else { p.muted },
-                    p,
-                ) {
-                    app.sidebar_filter = SidebarFilter::Overdue;
-                }
-                if sidebar_row(
-                    ui,
-                    Icon::Inbox,
-                    i18n.all_tasks(),
-                    count_all,
-                    app.sidebar_filter == SidebarFilter::AllTasks,
-                    p.muted,
-                    p.muted,
-                    p,
-                ) {
-                    app.sidebar_filter = SidebarFilter::AllTasks;
-                }
-
-                ui.add_space(10.0);
-                paint_hairline(ui, p.hairline);
-                ui.add_space(8.0);
-
-                ui.label(
-                    RichText::new(i18n.lists_header())
-                        .size(11.0)
-                        .strong()
-                        .color(p.muted),
-                );
-                ui.add_space(4.0);
-
-                let lists_max_h = (ui.available_height() - 238.0).clamp(64.0, 210.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("sidebar_lists_scroll")
-                    .max_height(lists_max_h)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        let lists = app.cache.task_lists.clone();
-                        let can_delete_list = lists.len() > 1;
-                        for (idx, list) in lists.into_iter().enumerate() {
-                            let is_renaming = app
-                                .rename_list_target
-                                .as_ref()
-                                .is_some_and(|(rid, _)| rid == &list.id);
-                            if is_renaming {
-                                let mut commit_rename = false;
-                                let mut cancel_rename = false;
-                                if let Some((_, ref mut draft_name)) = app.rename_list_target {
-                                    egui::Frame::NONE
-                                        .fill(p.input_bg)
-                                        .stroke(Stroke::new(1.2_f32, p.accent))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(7, 4))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                let r = ui.add(
-                                                    egui::TextEdit::singleline(draft_name)
-                                                        .frame(false)
-                                                        .desired_width(
-                                                            (ui.available_width() - 44.0).max(60.0),
-                                                        ),
-                                                );
-                                                if (r.lost_focus() || r.has_focus())
-                                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                                {
-                                                    commit_rename = true;
-                                                }
-                                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                                    cancel_rename = true;
-                                                }
-                                                if icon_button(
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(app.pomodoro.formatted())
+                                            .size(17.5)
+                                            .strong()
+                                            .color(if app.pomodoro.running {
+                                                pomo_col
+                                            } else {
+                                                p.text
+                                            }),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 3.0;
+                                            if icon_button(
+                                                ui,
+                                                Icon::Sync,
+                                                23.0,
+                                                p.muted,
+                                                p.card_hover,
+                                                i18n.pick("重置番茄钟", "Reset timer"),
+                                            )
+                                            .clicked()
+                                            {
+                                                app.pomodoro.reset();
+                                            }
+                                            if has_focus_progress
+                                                && icon_button(
                                                     ui,
                                                     Icon::Check,
-                                                    18.0,
+                                                    23.0,
                                                     p.success,
-                                                    p.card_hover,
-                                                    i18n.pick("保存", "Save"),
-                                                )
-                                                .clicked()
-                                                {
-                                                    commit_rename = true;
-                                                }
-                                                if icon_button(
-                                                    ui,
-                                                    Icon::Close,
-                                                    18.0,
-                                                    p.muted,
-                                                    p.card_hover,
-                                                    i18n.pick("取消", "Cancel"),
-                                                )
-                                                .clicked()
-                                                {
-                                                    cancel_rename = true;
-                                                }
-                                            });
-                                        });
-                                }
-                                if commit_rename {
-                                    if let Some((rid, new_name)) = app.rename_list_target.take() {
-                                        if app.cache.rename_task_list(
-                                            &rid,
-                                            new_name,
-                                            platform::has_saved_tokens(),
-                                        ) {
-                                            app.save_cache();
-                                            app.trigger_sync();
-                                        }
-                                    }
-                                } else if cancel_rename {
-                                    app.rename_list_target = None;
-                                }
-                                continue;
-                            }
-
-                            let cnt = app
-                                .cache
-                                .tasks
-                                .iter()
-                                .filter(|t| t.is_active() && t.list_id == list.id)
-                                .count();
-                            let selected =
-                                app.sidebar_filter == SidebarFilter::List(list.id.clone());
-                            let dc = list_dot_color(idx, p);
-                            let row_resp =
-                                sidebar_list_row_resp(ui, dc, &list.title, cnt, selected, p);
-                            if row_resp.clicked() {
-                                app.sidebar_filter = SidebarFilter::List(list.id.clone());
-                            }
-                            row_resp.context_menu(|ui| {
-                                if ui
-                                    .button(i18n.pick("重命名清单", "Rename List"))
-                                    .clicked()
-                                {
-                                    app.rename_list_target =
-                                        Some((list.id.clone(), list.title.clone()));
-                                    ui.close_menu();
-                                }
-                                ui.add_enabled_ui(can_delete_list, |ui| {
-                                    if ui
-                                        .button(
-                                            RichText::new(i18n.pick("删除清单", "Delete List"))
-                                                .color(p.danger),
-                                        )
-                                        .clicked()
-                                    {
-                                        if app.cache.delete_task_list(
-                                            &list.id,
-                                            platform::has_saved_tokens(),
-                                        ) {
-                                            if app.sidebar_filter
-                                                == SidebarFilter::List(list.id.clone())
-                                            {
-                                                app.sidebar_filter = SidebarFilter::Today;
-                                            }
-                                            app.save_cache();
-                                            app.trigger_sync();
-                                        }
-                                        ui.close_menu();
-                                    }
-                                });
-                            });
-                        }
-                    });
-
-                ui.add_space(6.0);
-                egui::Frame::NONE
-                    .fill(p.input_bg)
-                    .stroke(Stroke::new(1.0_f32, p.hairline))
-                    .corner_radius(CornerRadius::same(9))
-                    .inner_margin(Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut app.new_list_name)
-                                    .frame(false)
-                                    .desired_width(ui.available_width() - 24.0)
-                                    .hint_text(i18n.pick("+ 新建清单...", "+ New list...")),
-                            );
-                            let enter =
-                                resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            let add_click = icon_button(
-                                ui,
-                                Icon::Plus,
-                                20.0,
-                                p.accent,
-                                p.accent_soft,
-                                i18n.pick("添加清单", "Add list"),
-                            )
-                            .clicked();
-                            if (add_click || enter) && !app.new_list_name.trim().is_empty() {
-                                let title = app.new_list_name.trim().to_string();
-                                app.new_list_name.clear();
-                                let list = app
-                                    .cache
-                                    .add_task_list(title, platform::has_saved_tokens());
-                                app.sidebar_filter = SidebarFilter::List(list.id);
-                                app.save_cache();
-                                app.trigger_sync();
-                            }
-                        });
-                    });
-
-                // Footer controls: Collapse toggle + Dual Widgets + Quit + Dedicated Settings + Sync Status + Archive + Pomodoro
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if icon_button(
-                            ui,
-                            Icon::Sidebar,
-                            28.0,
-                            p.text_secondary,
-                            p.card_hover,
-                            i18n.pick("收起侧边栏，仅显任务量 (Ctrl+\\)", "Collapse Sidebar (Ctrl+\\)"),
-                        )
-                        .clicked()
-                        {
-                            app.config.sidebar_collapsed = true;
-                            app.save_config();
-                        }
-                        let cal_w_col = if app.config.widget.enabled {
-                            p.accent
-                        } else {
-                            p.muted
-                        };
-                        if icon_button(
-                            ui,
-                            Icon::Pin,
-                            28.0,
-                            cal_w_col,
-                            p.card_hover,
-                            i18n.pick("显示/隐藏日历桌面插件", "Toggle Calendar Desktop Widget"),
-                        )
-                        .clicked()
-                        {
-                            app.config.widget.enabled = !app.config.widget.enabled;
-                            app.widget_style_applied = false;
-                            app.save_config();
-                        }
-                        let quad_w_col = if app.config.quadrant_widget.enabled {
-                            p.accent
-                        } else {
-                            p.muted
-                        };
-                        if icon_button(
-                            ui,
-                            Icon::Matrix,
-                            28.0,
-                            quad_w_col,
-                            p.card_hover,
-                            i18n.pick("显示/隐藏四象限桌面插件", "Toggle Quadrant Desktop Widget"),
-                        )
-                        .clicked()
-                        {
-                            app.config.quadrant_widget.enabled =
-                                !app.config.quadrant_widget.enabled;
-                            app.quadrant_widget_style_applied = false;
-                            app.save_config();
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icon_button(
-                                ui,
-                                Icon::Power,
-                                28.0,
-                                p.danger,
-                                Palette::with_alpha(p.danger, 0.14),
-                                i18n.pick("彻底退出 DeskDo", "Quit DeskDo"),
-                            )
-                            .clicked()
-                            {
-                                app.quit_cleanly();
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-
-                    // Dedicated, clearly labeled "设置" navigation row
-                    if sidebar_row(
-                        ui,
-                        Icon::Settings,
-                        i18n.settings(),
-                        0,
-                        app.show_settings,
-                        p.muted,
-                        p.accent,
-                        p,
-                    ) {
-                        app.show_settings = !app.show_settings;
-                    }
-
-                    ui.add_space(2.0);
-                    // Dedicated clickable "同步状态" row (Go2Do-style sidebar footer)
-                    render_sidebar_sync_status_row(
-                        ui,
-                        app,
-                        &sync_short_label,
-                        sync_dot_color,
-                        p,
-                    );
-
-                    ui.add_space(2.0);
-                    if sidebar_row(
-                        ui,
-                        Icon::Archive,
-                        i18n.archive(),
-                        count_archive,
-                        app.sidebar_filter == SidebarFilter::Archive,
-                        p.muted,
-                        p.muted,
-                        p,
-                    ) {
-                        app.sidebar_filter = SidebarFilter::Archive;
-                    }
-                    ui.add_space(4.0);
-                    paint_hairline(ui, p.hairline);
-                    ui.add_space(6.0);
-
-                    // ── Sidebar Pomodoro Focus Card (opens Task Picker on Start & Completion Recorder on Finish) ──
-                    let pomo_col = if app.pomodoro.running {
-                        if app.pomodoro.is_break {
-                            p.success
-                        } else {
-                            p.danger
-                        }
-                    } else {
-                        p.accent
-                    };
-                    let has_focus_progress =
-                        !app.pomodoro.is_break && !app.pomodoro.is_at_full_duration();
-                    let today_pomo_count = app
-                        .cache
-                        .pomodoro_history
-                        .iter()
-                        .filter(|r| r.finished_at.with_timezone(&Local).date_naive() == today)
-                        .count();
-                    let card_h = 74.0;
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), card_h),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            egui::Frame::NONE
-                                .fill(if app.pomodoro.running {
-                                    Palette::with_alpha(pomo_col, 0.13)
-                                } else {
-                                    p.card_bg
-                                })
-                                .stroke(Stroke::new(
-                                    1.0_f32,
-                                    if app.pomodoro.running {
-                                        Palette::with_alpha(pomo_col, 0.45)
-                                    } else {
-                                        p.hairline
-                                    },
-                                ))
-                                .corner_radius(CornerRadius::same(11))
-                                .inner_margin(Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    ui.horizontal(|ui| {
-                                        let state_lbl = if app.pomodoro.is_break {
-                                            i18n.pick("番茄休息", "Break")
-                                        } else if app.pomodoro.running {
-                                            i18n.pick("专注中", "Focusing")
-                                        } else {
-                                            i18n.pick("番茄专注", "Pomodoro")
-                                        };
-                                        ui.label(
-                                            RichText::new(state_lbl)
-                                                .size(11.0)
-                                                .strong()
-                                                .color(if app.pomodoro.running {
-                                                    pomo_col
-                                                } else {
-                                                    p.muted
-                                                }),
-                                        );
-                                        if today_pomo_count > 0 {
-                                            ui.label(
-                                                RichText::new(format!("×{today_pomo_count}"))
-                                                    .size(10.5)
-                                                    .color(p.accent),
-                                            );
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if icon_button(
-                                                    ui,
-                                                    Icon::List,
-                                                    18.0,
-                                                    p.muted,
-                                                    p.card_hover,
+                                                    Palette::with_alpha(p.success, 0.16),
                                                     i18n.pick(
-                                                        "选择专注任务 / 查看专注记录",
-                                                        "Pick focus task / history",
+                                                        "提前结束并记录已完成任务",
+                                                        "Finish & log completed task",
                                                     ),
                                                 )
                                                 .clicked()
+                                            {
+                                                let mins = app.pomodoro.elapsed_focus_minutes();
+                                                app.pomodoro.running = false;
+                                                app.pomodoro.completed_sessions += 1;
+                                                app.pomodoro.reset();
+                                                app.open_pomodoro_complete_modal(mins);
+                                            }
+                                            if icon_button(
+                                                ui,
+                                                if app.pomodoro.running {
+                                                    Icon::Pause
+                                                } else {
+                                                    Icon::Play
+                                                },
+                                                23.0,
+                                                pomo_col,
+                                                Palette::with_alpha(pomo_col, 0.16),
+                                                if app.pomodoro.running {
+                                                    i18n.pick("暂停专注", "Pause")
+                                                } else if has_focus_progress
+                                                    || app.pomodoro.is_break
                                                 {
+                                                    i18n.pick("继续计时", "Resume")
+                                                } else {
+                                                    i18n.pick(
+                                                        "选择清单项并开始专注",
+                                                        "Pick task & start focus",
+                                                    )
+                                                },
+                                            )
+                                            .clicked()
+                                            {
+                                                if app.pomodoro.running
+                                                    || has_focus_progress
+                                                    || app.pomodoro.is_break
+                                                {
+                                                    app.pomodoro.toggle();
+                                                    app.sync_tray_tooltip();
+                                                } else {
                                                     app.open_pomodoro_picker();
                                                 }
-                                            },
-                                        );
-                                    });
-
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(app.pomodoro.formatted())
-                                                .size(17.5)
-                                                .strong()
-                                                .color(if app.pomodoro.running {
-                                                    pomo_col
-                                                } else {
-                                                    p.text
-                                                }),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 3.0;
-                                                if icon_button(
-                                                    ui,
-                                                    Icon::Sync,
-                                                    23.0,
-                                                    p.muted,
-                                                    p.card_hover,
-                                                    i18n.pick("重置番茄钟", "Reset timer"),
-                                                )
-                                                .clicked()
-                                                {
-                                                    app.pomodoro.reset();
-                                                }
-                                                if has_focus_progress
-                                                    && icon_button(
-                                                        ui,
-                                                        Icon::Check,
-                                                        23.0,
-                                                        p.success,
-                                                        Palette::with_alpha(p.success, 0.16),
-                                                        i18n.pick(
-                                                            "提前结束并记录已完成任务",
-                                                            "Finish & log completed task",
-                                                        ),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    let mins = app.pomodoro.elapsed_focus_minutes();
-                                                    app.pomodoro.running = false;
-                                                    app.pomodoro.completed_sessions += 1;
-                                                    app.pomodoro.reset();
-                                                    app.open_pomodoro_complete_modal(mins);
-                                                }
-                                                if icon_button(
-                                                    ui,
-                                                    if app.pomodoro.running {
-                                                        Icon::Pause
-                                                    } else {
-                                                        Icon::Play
-                                                    },
-                                                    23.0,
-                                                    pomo_col,
-                                                    Palette::with_alpha(pomo_col, 0.16),
-                                                    if app.pomodoro.running {
-                                                        i18n.pick("暂停专注", "Pause")
-                                                    } else if has_focus_progress || app.pomodoro.is_break {
-                                                        i18n.pick("继续计时", "Resume")
-                                                    } else {
-                                                        i18n.pick("选择清单项并开始专注", "Pick task & start focus")
-                                                    },
-                                                )
-                                                .clicked()
-                                                {
-                                                    if app.pomodoro.running
-                                                        || has_focus_progress
-                                                        || app.pomodoro.is_break
-                                                    {
-                                                        app.pomodoro.toggle();
-                                                        app.sync_tray_tooltip();
-                                                    } else {
-                                                        app.open_pomodoro_picker();
-                                                    }
-                                                }
-                                            },
-                                        );
-                                    });
-
-                                    let task_line = app
-                                        .pomodoro
-                                        .task_title
-                                        .as_deref()
-                                        .unwrap_or_else(|| {
-                                            i18n.pick("点击选择待办开始专注...", "Click to pick a task...")
-                                        });
-                                    if ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new(task_line)
-                                                    .size(10.5)
-                                                    .color(if app.pomodoro.task_title.is_some() {
-                                                        p.text_secondary
-                                                    } else {
-                                                        p.muted
-                                                    }),
-                                            )
-                                            .truncate()
-                                            .sense(Sense::click()),
-                                        )
-                                        .clicked()
-                                    {
-                                        app.open_pomodoro_picker();
-                                    }
+                                            }
+                                        },
+                                    );
                                 });
-                        },
-                    );
-                });
+
+                                let task_line = app
+                                    .pomodoro
+                                    .task_title
+                                    .as_deref()
+                                    .unwrap_or_else(|| {
+                                        i18n.pick(
+                                            "点击选择待办开始专注...",
+                                            "Click to pick a task...",
+                                        )
+                                    });
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(task_line).size(10.5).color(
+                                                if app.pomodoro.task_title.is_some() {
+                                                    p.text_secondary
+                                                } else {
+                                                    p.muted
+                                                },
+                                            ),
+                                        )
+                                        .truncate()
+                                        .sense(Sense::click()),
+                                    )
+                                    .clicked()
+                                {
+                                    app.open_pomodoro_picker();
+                                }
+                            });
+
+                        ui.add_space(6.0);
+                        paint_hairline(ui, p.hairline);
+                        ui.add_space(4.0);
+
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if sidebar_row(
+                            ui,
+                            Icon::Archive,
+                            i18n.archive(),
+                            count_archive,
+                            app.sidebar_filter == SidebarFilter::Archive,
+                            p.muted,
+                            p.muted,
+                            p,
+                        ) {
+                            app.sidebar_filter = SidebarFilter::Archive;
+                        }
+
+                        render_sidebar_sync_status_row(
+                            ui,
+                            app,
+                            &sync_short_label,
+                            sync_dot_color,
+                            p,
+                        );
+
+                        if sidebar_row(
+                            ui,
+                            Icon::Settings,
+                            i18n.settings(),
+                            0,
+                            app.show_settings,
+                            p.muted,
+                            p.accent,
+                            p,
+                        ) {
+                            app.show_settings = !app.show_settings;
+                        }
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if icon_button(
+                                ui,
+                                Icon::Sidebar,
+                                28.0,
+                                p.text_secondary,
+                                p.card_hover,
+                                i18n.pick(
+                                    "收起侧边栏，仅显任务量 (Ctrl+\\)",
+                                    "Collapse Sidebar (Ctrl+\\)",
+                                ),
+                            )
+                            .clicked()
+                            {
+                                app.config.sidebar_collapsed = true;
+                                app.save_config();
+                            }
+                            let cal_w_col = if app.config.widget.enabled {
+                                p.accent
+                            } else {
+                                p.muted
+                            };
+                            if icon_button(
+                                ui,
+                                Icon::Pin,
+                                28.0,
+                                cal_w_col,
+                                p.card_hover,
+                                i18n.pick("显示/隐藏日历桌面插件", "Toggle Calendar Desktop Widget"),
+                            )
+                            .clicked()
+                            {
+                                app.config.widget.enabled = !app.config.widget.enabled;
+                                app.widget_style_applied = false;
+                                app.save_config();
+                            }
+                            let quad_w_col = if app.config.quadrant_widget.enabled {
+                                p.accent
+                            } else {
+                                p.muted
+                            };
+                            if icon_button(
+                                ui,
+                                Icon::Matrix,
+                                28.0,
+                                quad_w_col,
+                                p.card_hover,
+                                i18n.pick(
+                                    "显示/隐藏四象限桌面插件",
+                                    "Toggle Quadrant Desktop Widget",
+                                ),
+                            )
+                            .clicked()
+                            {
+                                app.config.quadrant_widget.enabled =
+                                    !app.config.quadrant_widget.enabled;
+                                app.quadrant_widget_style_applied = false;
+                                app.save_config();
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if icon_button(
+                                        ui,
+                                        Icon::Power,
+                                        28.0,
+                                        p.danger,
+                                        Palette::with_alpha(p.danger, 0.14),
+                                        i18n.pick("彻底退出 DeskDo", "Quit DeskDo"),
+                                    )
+                                    .clicked()
+                                    {
+                                        app.quit_cleanly();
+                                    }
+                                },
+                            );
+                        });
+                    });
+
+                // 3. Scrollable Middle Section: Smart Views + Lists + "+ 新建清单..."
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(p.sidebar_bg)
+                            .inner_margin(Margin::symmetric(14, 2)),
+                    )
+                    .show_inside(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("sidebar_middle_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 2.0;
+
+                                // Smart views
+                                if sidebar_row(
+                                    ui,
+                                    Icon::Sun,
+                                    i18n.today(),
+                                    count_today,
+                                    app.sidebar_filter == SidebarFilter::Today,
+                                    p.accent,
+                                    p.accent,
+                                    p,
+                                ) {
+                                    app.sidebar_filter = SidebarFilter::Today;
+                                }
+                                if sidebar_row(
+                                    ui,
+                                    Icon::Tomorrow,
+                                    i18n.tomorrow(),
+                                    count_tomorrow,
+                                    app.sidebar_filter == SidebarFilter::Tomorrow,
+                                    p.warning,
+                                    p.muted,
+                                    p,
+                                ) {
+                                    app.sidebar_filter = SidebarFilter::Tomorrow;
+                                }
+                                if sidebar_row(
+                                    ui,
+                                    Icon::Alert,
+                                    i18n.overdue(),
+                                    count_overdue,
+                                    app.sidebar_filter == SidebarFilter::Overdue,
+                                    if count_overdue > 0 { p.danger } else { p.muted },
+                                    if count_overdue > 0 { p.danger } else { p.muted },
+                                    p,
+                                ) {
+                                    app.sidebar_filter = SidebarFilter::Overdue;
+                                }
+                                if sidebar_row(
+                                    ui,
+                                    Icon::Inbox,
+                                    i18n.all_tasks(),
+                                    count_all,
+                                    app.sidebar_filter == SidebarFilter::AllTasks,
+                                    p.muted,
+                                    p.muted,
+                                    p,
+                                ) {
+                                    app.sidebar_filter = SidebarFilter::AllTasks;
+                                }
+
+                                ui.add_space(8.0);
+                                paint_hairline(ui, p.hairline);
+                                ui.add_space(6.0);
+
+                                ui.label(
+                                    RichText::new(i18n.lists_header())
+                                        .size(11.0)
+                                        .strong()
+                                        .color(p.muted),
+                                );
+                                ui.add_space(4.0);
+
+                                let lists = app.cache.task_lists.clone();
+                                let can_delete_list = lists.len() > 1;
+                                for (idx, list) in lists.into_iter().enumerate() {
+                                    let is_renaming = app
+                                        .rename_list_target
+                                        .as_ref()
+                                        .is_some_and(|(rid, _)| rid == &list.id);
+                                    if is_renaming {
+                                        let mut commit_rename = false;
+                                        let mut cancel_rename = false;
+                                        if let Some((_, ref mut draft_name)) =
+                                            app.rename_list_target
+                                        {
+                                            egui::Frame::NONE
+                                                .fill(p.input_bg)
+                                                .stroke(Stroke::new(1.2_f32, p.accent))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(Margin::symmetric(7, 4))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        let r = ui.add(
+                                                            egui::TextEdit::singleline(draft_name)
+                                                                .frame(false)
+                                                                .desired_width(
+                                                                    (ui.available_width() - 44.0)
+                                                                        .max(60.0),
+                                                                ),
+                                                        );
+                                                        if (r.lost_focus() || r.has_focus())
+                                                            && ui.input(|i| {
+                                                                i.key_pressed(egui::Key::Enter)
+                                                            })
+                                                        {
+                                                            commit_rename = true;
+                                                        }
+                                                        if ui.input(|i| {
+                                                            i.key_pressed(egui::Key::Escape)
+                                                        }) {
+                                                            cancel_rename = true;
+                                                        }
+                                                        if icon_button(
+                                                            ui,
+                                                            Icon::Check,
+                                                            18.0,
+                                                            p.success,
+                                                            p.card_hover,
+                                                            i18n.pick("保存", "Save"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            commit_rename = true;
+                                                        }
+                                                        if icon_button(
+                                                            ui,
+                                                            Icon::Close,
+                                                            18.0,
+                                                            p.muted,
+                                                            p.card_hover,
+                                                            i18n.pick("取消", "Cancel"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            cancel_rename = true;
+                                                        }
+                                                    });
+                                                });
+                                        }
+                                        if commit_rename {
+                                            if let Some((rid, new_name)) =
+                                                app.rename_list_target.take()
+                                            {
+                                                if app.cache.rename_task_list(
+                                                    &rid,
+                                                    new_name,
+                                                    platform::has_saved_tokens(),
+                                                ) {
+                                                    app.save_cache();
+                                                    app.trigger_sync();
+                                                }
+                                            }
+                                        } else if cancel_rename {
+                                            app.rename_list_target = None;
+                                        }
+                                        continue;
+                                    }
+
+                                    let cnt = app
+                                        .cache
+                                        .tasks
+                                        .iter()
+                                        .filter(|t| t.is_active() && t.list_id == list.id)
+                                        .count();
+                                    let selected = app.sidebar_filter
+                                        == SidebarFilter::List(list.id.clone());
+                                    let dc = list_dot_color(idx, p);
+                                    let row_resp = sidebar_list_row_resp(
+                                        ui,
+                                        dc,
+                                        &list.title,
+                                        cnt,
+                                        selected,
+                                        p,
+                                    );
+                                    if row_resp.clicked() {
+                                        app.sidebar_filter = SidebarFilter::List(list.id.clone());
+                                    }
+                                    row_resp.context_menu(|ui| {
+                                        if ui
+                                            .button(i18n.pick("重命名清单", "Rename List"))
+                                            .clicked()
+                                        {
+                                            app.rename_list_target =
+                                                Some((list.id.clone(), list.title.clone()));
+                                            ui.close_menu();
+                                        }
+                                        ui.add_enabled_ui(can_delete_list, |ui| {
+                                            if ui
+                                                .button(
+                                                    RichText::new(i18n.pick(
+                                                        "删除清单",
+                                                        "Delete List",
+                                                    ))
+                                                    .color(p.danger),
+                                                )
+                                                .clicked()
+                                            {
+                                                if app.cache.delete_task_list(
+                                                    &list.id,
+                                                    platform::has_saved_tokens(),
+                                                ) {
+                                                    if app.sidebar_filter
+                                                        == SidebarFilter::List(list.id.clone())
+                                                    {
+                                                        app.sidebar_filter = SidebarFilter::Today;
+                                                    }
+                                                    if let Some(ref draft) = app.edit_draft {
+                                                        if !app
+                                                            .cache
+                                                            .tasks
+                                                            .iter()
+                                                            .any(|t| t.id == draft.task_id)
+                                                        {
+                                                            app.edit_draft = None;
+                                                        }
+                                                    }
+                                                    app.save_cache();
+                                                    app.trigger_sync();
+                                                }
+                                                ui.close_menu();
+                                            }
+                                        });
+                                    });
+                                }
+
+                                ui.add_space(6.0);
+                                egui::Frame::NONE
+                                    .fill(p.input_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.hairline))
+                                    .corner_radius(CornerRadius::same(9))
+                                    .inner_margin(Margin::symmetric(8, 4))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let resp = ui.add(
+                                                egui::TextEdit::singleline(&mut app.new_list_name)
+                                                    .frame(false)
+                                                    .desired_width(
+                                                        (ui.available_width() - 24.0).max(60.0),
+                                                    )
+                                                    .hint_text(i18n.pick(
+                                                        "+ 新建清单...",
+                                                        "+ New list...",
+                                                    )),
+                                            );
+                                            let enter = resp.lost_focus()
+                                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                            let add_click = icon_button(
+                                                ui,
+                                                Icon::Plus,
+                                                20.0,
+                                                p.accent,
+                                                p.accent_soft,
+                                                i18n.pick("添加清单", "Add list"),
+                                            )
+                                            .clicked();
+                                            if (add_click || enter)
+                                                && !app.new_list_name.trim().is_empty()
+                                            {
+                                                let title = app.new_list_name.trim().to_string();
+                                                app.new_list_name.clear();
+                                                let list = app.cache.add_task_list(
+                                                    title,
+                                                    platform::has_saved_tokens(),
+                                                );
+                                                app.sidebar_filter = SidebarFilter::List(list.id);
+                                                app.save_cache();
+                                                app.trigger_sync();
+                                            }
+                                        });
+                                    });
+                                ui.add_space(4.0);
+                            });
+                    });
             });
     }
 
@@ -1280,12 +1404,18 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
         SyncStatus::Authenticating | SyncStatus::Syncing
     );
 
+    let screen = ctx.screen_rect().size();
+    let win_w = (screen.x - 40.0).clamp(340.0, 440.0);
+    let max_h = (screen.y - 48.0).clamp(260.0, 440.0);
+
     egui::Window::new(i18n.pick("同步状态 · Sync Status", "Sync Status"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .fixed_size([430.0, 320.0])
+        .default_width(win_w)
+        .max_width(win_w)
+        .max_height(max_h)
         .frame(
             egui::Frame::NONE
                 .fill(p.card_bg)
@@ -1294,6 +1424,13 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
                 .inner_margin(Margin::same(18)),
         )
         .show(ctx, |ui| {
+            ui.set_width((win_w - 36.0).max(300.0));
+            egui::ScrollArea::vertical()
+                .id_salt("sync_status_modal_scroll")
+                .auto_shrink([false, true])
+                .max_height((max_h - 48.0).max(200.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
             // Connection summary card
             egui::Frame::NONE
                 .fill(p.sidebar_bg)
@@ -1476,6 +1613,7 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
                     should_close = true;
                 }
             });
+                });
         });
 
     if should_close {
@@ -1499,12 +1637,18 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
         PomodoroModalMode::Closed => return,
     };
 
+    let screen = ctx.screen_rect().size();
+    let win_w = (screen.x - 40.0).clamp(380.0, 520.0);
+    let max_h = (screen.y - 44.0).clamp(320.0, 490.0);
+
     egui::Window::new(win_title)
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .fixed_size([510.0, 440.0])
+        .default_width(win_w)
+        .max_width(win_w)
+        .max_height(max_h)
         .frame(
             egui::Frame::NONE
                 .fill(p.card_bg)
@@ -1512,7 +1656,15 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
                 .corner_radius(CornerRadius::same(16))
                 .inner_margin(Margin::same(18)),
         )
-        .show(ctx, |ui| match mode {
+        .show(ctx, |ui| {
+            ui.set_width((win_w - 36.0).max(340.0));
+            egui::ScrollArea::vertical()
+                .id_salt(("pomodoro_modal_outer_scroll", mode as u8))
+                .auto_shrink([false, true])
+                .max_height((max_h - 48.0).max(260.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    match mode {
             PomodoroModalMode::PickTask => {
                 // Duration selector pills
                 ui.horizontal_wrapped(|ui| {
@@ -1601,9 +1753,14 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
                     .cloned()
                     .collect();
 
+                let task_list_max_h = if app.cache.pomodoro_history.is_empty() {
+                    200.0
+                } else {
+                    150.0
+                };
                 egui::ScrollArea::vertical()
                     .id_salt("pomodoro_pick_task_scroll")
-                    .max_height(195.0)
+                    .max_height(task_list_max_h)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 5.0;
@@ -1739,7 +1896,7 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical()
                         .id_salt("pomodoro_history_scroll")
-                        .max_height(78.0)
+                        .max_height(86.0)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = 3.0;
@@ -1839,7 +1996,7 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
 
                 egui::ScrollArea::vertical()
                     .id_salt("pomodoro_complete_pick_scroll")
-                    .max_height(190.0)
+                    .max_height(170.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 4.0;
@@ -1935,6 +2092,8 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
                 });
             }
             PomodoroModalMode::Closed => {}
+                    }
+                });
         });
 
     if !open || close_now {
@@ -3042,8 +3201,8 @@ fn render_matrix_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today:
     });
     ui.add_space(10.0);
 
-    let avail_h = (ui.available_height() - 12.0).max(300.0);
-    let row_h = ((avail_h - 10.0) * 0.5).max(145.0);
+    let avail_h = (ui.available_height() - 10.0).max(200.0);
+    let row_h = ((avail_h - 8.0) * 0.5).max(96.0);
     let rows = [
         [
             (0usize, TaskQuadrant::Q1UrgentImportant),
@@ -4028,7 +4187,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
     let i18n = app.i18n();
     let start = week_start_date(app.main_selected_date, app.config.week_starts_monday);
     let weekdays = i18n.weekdays_short(app.config.week_starts_monday);
-    let col_h = (ui.available_height() - 6.0).max(300.0);
+    let col_h = (ui.available_height() - 6.0).max(200.0);
 
     ui.columns(7, |cols| {
         for i in 0..7 {

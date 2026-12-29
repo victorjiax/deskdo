@@ -5,7 +5,7 @@ use crate::ui::components::{accent_button, list_dot_color, segmented_tabs, soft_
 use crate::ui::icons::Icon;
 use crate::ui::DeskDoApp;
 use chrono::{Duration, Local};
-use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, CornerRadius, Margin, Pos2, RichText, Sense, Stroke, Vec2};
 
 /// Detects a trailing `#query` token preceded by start-of-string or whitespace (no spaces after `#`).
 pub fn extract_trailing_hash_query(input: &str) -> Option<(usize, &str)> {
@@ -32,20 +32,35 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
     let mut should_close = false;
     let mut submitted = false;
 
+    let screen = ctx.screen_rect().size();
+    let win_w = (screen.x - 40.0).clamp(360.0, 560.0);
+    let top_y = (screen.y * 0.08).clamp(16.0, 64.0);
+    let max_h = (screen.y - top_y - 36.0).max(280.0);
+
     egui::Window::new(i18n.pick("快速添加 · Quick Add", "Quick Add"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::CENTER_TOP, [0.0, 80.0])
-        .fixed_size([560.0, 360.0])
+        .anchor(egui::Align2::CENTER_TOP, [0.0, top_y])
+        .default_width(win_w)
+        .max_width(win_w)
+        .max_height(max_h)
         .frame(
             egui::Frame::NONE
                 .fill(p.card_bg)
                 .stroke(Stroke::new(1.2_f32, Palette::with_alpha(p.accent, 0.75)))
                 .corner_radius(CornerRadius::same(16))
-                .inner_margin(Margin::same(20)),
+                .inner_margin(Margin::same(18)),
         )
         .show(ctx, |ui| {
+            ui.set_width((win_w - 36.0).max(320.0));
+            let (parsed, effective_date, effective_time, effective_priority, effective_quadrant) =
+                egui::ScrollArea::vertical()
+                    .id_salt("quick_add_body_scroll")
+                    .auto_shrink([false, true])
+                    .max_height((max_h - 92.0).max(190.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
             segmented_tabs(
                 ui,
                 &[
@@ -159,7 +174,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     }
                 });
 
-            // Live `空格 + #` list-picker dropdown popover (Go2Do style)
+            // Live `空格 + #` list-picker dropdown popover (Go2Do style, scrollable for many lists)
             if hash_popover_active {
                 if let Some((hash_idx, _)) = &hash_match {
                     ui.add_space(4.0);
@@ -180,54 +195,59 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                                 );
                             });
                             ui.add_space(4.0);
-                            for (row_idx, (list_idx, lid, title, cnt)) in
-                                filtered_lists.iter().enumerate()
-                            {
-                                let is_sel = row_idx == app.quick_add.hash_picker_idx;
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), 28.0),
-                                    Sense::click(),
-                                );
-                                if is_sel || resp.hovered() {
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        CornerRadius::same(7),
-                                        if is_sel {
-                                            p.accent_soft
-                                        } else {
-                                            p.card_hover
-                                        },
-                                    );
-                                }
-                                let dot_col = list_dot_color(*list_idx, p);
-                                ui.painter().circle_filled(
-                                    Pos2::new(rect.left() + 14.0, rect.center().y),
-                                    4.2,
-                                    dot_col,
-                                );
-                                ui.painter().text(
-                                    Pos2::new(rect.left() + 26.0, rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    title,
-                                    egui::FontId::proportional(12.5),
-                                    if is_sel { p.text } else { p.text_secondary },
-                                );
-                                if *cnt > 0 {
-                                    ui.painter().text(
-                                        Pos2::new(rect.right() - 10.0, rect.center().y),
-                                        egui::Align2::RIGHT_CENTER,
-                                        cnt.to_string(),
-                                        egui::FontId::proportional(11.0),
-                                        p.muted,
-                                    );
-                                }
-                                if resp.hovered() {
-                                    app.quick_add.hash_picker_idx = row_idx;
-                                }
-                                if resp.clicked() {
-                                    chosen_list = Some((*hash_idx, lid.clone()));
-                                }
-                            }
+                            egui::ScrollArea::vertical()
+                                .id_salt("qa_hash_picker_scroll")
+                                .max_height(132.0)
+                                .show(ui, |ui| {
+                                    for (row_idx, (list_idx, lid, title, cnt)) in
+                                        filtered_lists.iter().enumerate()
+                                    {
+                                        let is_sel = row_idx == app.quick_add.hash_picker_idx;
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), 28.0),
+                                            Sense::click(),
+                                        );
+                                        if is_sel || resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                CornerRadius::same(7),
+                                                if is_sel {
+                                                    p.accent_soft
+                                                } else {
+                                                    p.card_hover
+                                                },
+                                            );
+                                        }
+                                        let dot_col = list_dot_color(*list_idx, p);
+                                        ui.painter().circle_filled(
+                                            Pos2::new(rect.left() + 14.0, rect.center().y),
+                                            4.2,
+                                            dot_col,
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(rect.left() + 26.0, rect.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                            title,
+                                            egui::FontId::proportional(12.5),
+                                            if is_sel { p.text } else { p.text_secondary },
+                                        );
+                                        if *cnt > 0 {
+                                            ui.painter().text(
+                                                Pos2::new(rect.right() - 10.0, rect.center().y),
+                                                egui::Align2::RIGHT_CENTER,
+                                                cnt.to_string(),
+                                                egui::FontId::proportional(11.0),
+                                                p.muted,
+                                            );
+                                        }
+                                        if resp.hovered() {
+                                            app.quick_add.hash_picker_idx = row_idx;
+                                        }
+                                        if resp.clicked() {
+                                            chosen_list = Some((*hash_idx, lid.clone()));
+                                        }
+                                    }
+                                });
                         });
                 }
             }
@@ -450,6 +470,15 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             .hint_text(i18n.pick("可选备注（多行）...", "Optional notes (multiline)...")),
                     );
                 });
+                    (
+                        parsed,
+                        effective_date,
+                        effective_time,
+                        effective_priority,
+                        effective_quadrant,
+                    )
+                })
+                .inner;
 
             ui.add_space(10.0);
             if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
@@ -466,12 +495,6 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     .color(p.muted),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let btn_col = if app.quick_add.input.trim().is_empty() {
-                        Color32::TRANSPARENT
-                    } else {
-                        p.accent
-                    };
-                    let _ = btn_col;
                     if accent_button(ui, Some(Icon::Check), i18n.pick("创建", "Create"), p)
                         .clicked()
                     {

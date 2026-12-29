@@ -170,7 +170,9 @@ impl LocalStore {
 
     pub fn load_config(&self) -> AppConfig {
         let path = self.config_path();
-        Self::read_json_with_backup(&path).unwrap_or_default()
+        let mut cfg: AppConfig = Self::read_json_with_backup(&path).unwrap_or_default();
+        cfg.sanitize();
+        cfg
     }
 
     pub fn save_config(&self, config: &AppConfig) -> Result<(), StorageError> {

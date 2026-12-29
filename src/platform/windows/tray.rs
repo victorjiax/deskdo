@@ -230,6 +230,11 @@ pub fn restore_and_focus_main_window() -> bool {
     }
 }
 
+/// Returns true while the main window is intentionally cloaked off-screen in tray mode.
+pub fn is_main_window_cloaked() -> bool {
+    MAIN_WINDOW_CLOAKED.load(Ordering::Acquire)
+}
+
 /// Returns true when the main Win32 window is currently visible to the user (not cloaked/minimized).
 pub fn is_main_window_visible() -> bool {
     if MAIN_WINDOW_CLOAKED.load(Ordering::Acquire) {

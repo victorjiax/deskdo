@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version bumped cleanly from 0.1.0 -> 0.2.0
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.0");
+    // 1. Version incremented cleanly to 0.2.1
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.1");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -509,22 +509,29 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     assert!((cfg.main_window_opacity - 1.0).abs() < 1e-6);
     assert!((cfg.ui_zoom - 1.0).abs() < 1e-6);
 
+    // Valid translucent values persist faithfully; legacy/unsafe 0% or extreme values auto-heal to safe visible floors!
     cfg.main_window_opacity = 0.65;
-    cfg.widget.opacity = 0.0; // 0% pure-transparent backdrop
+    cfg.widget.opacity = 0.0; // Legacy v0.2.0 0% -> must heal to WIDGET_OPACITY_MIN (0.30)
     cfg.quadrant_widget.opacity = 1.0; // 100% opaque
     cfg.ui_zoom = 1.15;
     store.save_config(&cfg).unwrap();
     let reloaded_cfg = store.load_config();
     assert!((reloaded_cfg.main_window_opacity - 0.65).abs() < 1e-5);
-    assert!((reloaded_cfg.widget.opacity - 0.0).abs() < 1e-5);
+    assert!((reloaded_cfg.widget.opacity - deskdo::config::WIDGET_OPACITY_MIN).abs() < 1e-5);
     assert!((reloaded_cfg.quadrant_widget.opacity - 1.0).abs() < 1e-5);
     assert!((reloaded_cfg.ui_zoom - 1.15).abs() < 1e-5);
 
-    // 3. Sentinel transparent colorkey differs cleanly between dark and light themes
-    assert_ne!(
-        deskdo::platform::widget_transparent_colorkey_rgb(true),
-        deskdo::platform::widget_transparent_colorkey_rgb(false)
-    );
+    // 3. Extreme or NaN opacity / zoom values also sanitize cleanly
+    let mut broken_cfg = AppConfig::default();
+    broken_cfg.main_window_opacity = 0.05;
+    broken_cfg.widget.opacity = f32::NAN;
+    broken_cfg.quadrant_widget.opacity = -0.5;
+    broken_cfg.ui_zoom = 3.0;
+    broken_cfg.sanitize();
+    assert!((broken_cfg.main_window_opacity - deskdo::config::MAIN_WINDOW_OPACITY_MIN).abs() < 1e-5);
+    assert!((broken_cfg.widget.opacity - 0.90).abs() < 1e-5);
+    assert!((broken_cfg.quadrant_widget.opacity - deskdo::config::WIDGET_OPACITY_MIN).abs() < 1e-5);
+    assert!((broken_cfg.ui_zoom - 1.30).abs() < 1e-5);
 
     // 4. Pomodoro focus with linked task_id + PomodoroRecord persistence
     let mut pomo = PomodoroState::default();

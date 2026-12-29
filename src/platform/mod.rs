@@ -33,16 +33,6 @@ use self::windows as imp;
 #[cfg(not(windows))]
 use self::fallback as imp;
 
-/// Theme-matched sentinel RGB color punched out via Win32 `LWA_COLORKEY` when widget opacity is `0%`.
-/// Chosen 1 LSB away from theme `bg` so anti-aliased text blends cleanly with zero bright/dark halos.
-pub const fn widget_transparent_colorkey_rgb(is_dark: bool) -> (u8, u8, u8) {
-    if is_dark {
-        (12, 14, 17)
-    } else {
-        (247, 248, 251)
-    }
-}
-
 pub use self::imp::{
     acquire_single_instance_or_activate, apply_desktop_widget_window_style,
     apply_main_window_opacity, begin_widget_drag_anchor, cleanup_platform_services,

@@ -43,7 +43,11 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
 
         let i18n = app.i18n();
         let today = Local::now().date_naive();
-        let opacity = app.config.widget.opacity.clamp(0.0, 1.0);
+        let opacity = app
+            .config
+            .widget
+            .opacity
+            .clamp(crate::config::WIDGET_OPACITY_MIN, 1.0);
         let scale = app.config.widget.font_scale.clamp(0.85, 1.35);
 
         // Save position/size ONLY for next launch (NEVER mutate widget_boot_pos/size!)
@@ -66,27 +70,14 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
             }
         }
 
-        // On Windows:
-        // - opacity <= 0.02: paint sentinel colorkey RGB punched out by DWM LWA_COLORKEY (100% transparent backdrop, crisp opaque text!)
-        // - opacity > 0.02: paint solid theme bg & let native DWM LWA_ALPHA control whole-window translucency (zero flicker!).
-        let pure_transparent_bg = opacity <= 0.02;
-        let (ck_r, ck_g, ck_b) = crate::platform::widget_transparent_colorkey_rgb(p.is_dark);
-        let colorkey_color = Color32::from_rgb(ck_r, ck_g, ck_b);
+        // On Windows, native DWM LWA_ALPHA handles whole-window translucency smoothly without WGL flicker.
         let panel_fill = if cfg!(windows) {
-            if pure_transparent_bg {
-                colorkey_color
-            } else {
-                p.bg
-            }
+            p.bg
         } else {
             Palette::with_alpha(p.bg, opacity)
         };
         let card_fill = if cfg!(windows) {
-            if pure_transparent_bg {
-                colorkey_color
-            } else {
-                p.card_bg
-            }
+            p.card_bg
         } else {
             Palette::with_alpha(p.card_bg, (opacity * 0.92).min(0.98))
         };
@@ -726,6 +717,13 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                         &t.id,
                                                         crate::platform::has_saved_tokens(),
                                                     );
+                                                    if app
+                                                        .edit_draft
+                                                        .as_ref()
+                                                        .is_some_and(|d| d.task_id == t.id)
+                                                    {
+                                                        app.edit_draft = None;
+                                                    }
                                                     app.save_cache();
                                                     app.trigger_sync();
                                                     ui.close_menu();
