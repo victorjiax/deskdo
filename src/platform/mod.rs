@@ -44,6 +44,106 @@ pub enum PlatformEvent {
     TaskbarCapsuleHide,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SnapFeedback {
+    pub active: bool,
+    /// Horizontal snapped edge (`-1` = left, `1` = right, `0` = none)
+    pub snap_x_edge: i8,
+    /// Vertical snapped edge (`-1` = top, `1` = bottom, `0` = none)
+    pub snap_y_edge: i8,
+    pub snapped_to_other_widget: bool,
+    pub alt_bypassed: bool,
+}
+
+/// Pure integer-pixel magnetic snap calculation (0 KB allocation, DPI-scaled threshold & gap).
+/// Snaps a dragged widget `(nx, ny, w, h)` to an optional peer widget `(ol, ot, or, ob)` and/or
+/// primary screen work area `(wl, wt, wr, wb)`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_magnetic_widget_snap(
+    nx: i32,
+    ny: i32,
+    w: i32,
+    h: i32,
+    other_rect: Option<(i32, i32, i32, i32)>,
+    work_area: Option<(i32, i32, i32, i32)>,
+    threshold: i32,
+    gap: i32,
+) -> (i32, i32, i8, i8, bool) {
+    let mut best_x = nx;
+    let mut best_x_dist = threshold + 1;
+    let mut snap_x_edge: i8 = 0;
+    let mut snapped_other = false;
+
+    let mut best_y = ny;
+    let mut best_y_dist = threshold + 1;
+    let mut snap_y_edge: i8 = 0;
+
+    if let Some((ol, ot, or, ob)) = other_rect {
+        let x_candidates = [
+            (ol, -1),           // align left edges
+            (or - w, 1),        // align right edges
+            (or + gap, -1),     // dock right of peer with clean gap
+            (ol - gap - w, 1),  // dock left of peer with clean gap
+            (or, -1),           // flush right of peer
+            (ol - w, 1),        // flush left of peer
+        ];
+        for (cand, edge) in x_candidates {
+            let d = (nx - cand).abs();
+            if d < best_x_dist {
+                best_x_dist = d;
+                best_x = cand;
+                snap_x_edge = edge;
+            }
+        }
+        let y_candidates = [
+            (ot, -1),           // align top edges
+            (ob - h, 1),        // align bottom edges
+            (ob + gap, -1),     // dock below peer with clean gap
+            (ot - gap - h, 1),  // dock above peer with clean gap
+            (ob, -1),           // flush below peer
+            (ot - h, 1),        // flush above peer
+        ];
+        for (cand, edge) in y_candidates {
+            let d = (ny - cand).abs();
+            if d < best_y_dist {
+                best_y_dist = d;
+                best_y = cand;
+                snap_y_edge = edge;
+            }
+        }
+        if best_x_dist <= threshold || best_y_dist <= threshold {
+            snapped_other = true;
+        }
+    }
+
+    if let Some((wl, wt, wr, wb)) = work_area {
+        if best_x_dist > threshold {
+            let screen_x = [(wl + gap, -1), (wr - gap - w, 1)];
+            for (cand, edge) in screen_x {
+                let d = (nx - cand).abs();
+                if d < best_x_dist {
+                    best_x_dist = d;
+                    best_x = cand;
+                    snap_x_edge = edge;
+                }
+            }
+        }
+        if best_y_dist > threshold {
+            let screen_y = [(wt + gap, -1), (wb - gap - h, 1)];
+            for (cand, edge) in screen_y {
+                let d = (ny - cand).abs();
+                if d < best_y_dist {
+                    best_y_dist = d;
+                    best_y = cand;
+                    snap_y_edge = edge;
+                }
+            }
+        }
+    }
+
+    (best_x, best_y, snap_x_edge, snap_y_edge, snapped_other)
+}
+
 use std::sync::atomic::{AtomicU8, Ordering};
 
 // 0 = uninitialized, 1 = no tokens, 2 = tokens present
@@ -61,11 +161,12 @@ pub use self::imp::{
     cleanup_platform_services, detect_system_accent_color, detect_system_dark_mode,
     detect_system_proxy, detect_taskbar_dark_mode, ensure_widget_survives_show_desktop,
     hide_main_window_to_tray, init_high_dpi, is_autostart_enabled, is_main_window_visible,
-    primary_work_area_logical, restore_and_focus_main_window, send_desktop_notification,
-    set_autostart_enabled, set_quadrant_pin_watchdog, set_taskbar_clock_intercept,
-    set_tray_click_opens_flyout, set_tray_language, set_widget_pin_watchdog,
-    spawn_platform_services, trim_process_working_set, update_embedded_taskbar_pill,
-    update_global_hotkeys, update_tray_tooltip, update_widget_drag_anchor,
+    match_widget_height_to_peer, primary_work_area_logical, restore_and_focus_main_window,
+    send_desktop_notification, set_autostart_enabled, set_quadrant_pin_watchdog,
+    set_taskbar_clock_intercept, set_tray_click_opens_flyout, set_tray_language,
+    set_widget_pin_watchdog, spawn_platform_services, trim_process_working_set,
+    update_embedded_taskbar_pill, update_global_hotkeys, update_tray_tooltip,
+    update_widget_drag_anchor,
 };
 
 pub fn save_oauth_tokens(tokens: &crate::google::auth::StoredTokens) -> Result<(), String> {

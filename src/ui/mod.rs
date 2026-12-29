@@ -207,6 +207,12 @@ pub struct DeskDoApp {
     pub quadrant_last_size: [i32; 2],
     pub widget_drag_anchor: Option<(i32, i32, i32, i32)>,
     pub quadrant_drag_anchor: Option<(i32, i32, i32, i32)>,
+    /// Session-only toggle for magnetic two-widget snap alignment (not a Settings item; toggled from the ephemeral move/resize HUD or bypassed by holding Alt).
+    pub widget_snap_enabled: bool,
+    pub widget_snap_feedback: platform::SnapFeedback,
+    pub quadrant_snap_feedback: platform::SnapFeedback,
+    pub widget_hud_until: Option<Instant>,
+    pub quadrant_hud_until: Option<Instant>,
     pub applied_main_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
     pub applied_widget_theme:
         Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
@@ -413,6 +419,11 @@ impl DeskDoApp {
             quadrant_last_size: [quadrant_boot_size[0] as i32, quadrant_boot_size[1] as i32],
             widget_drag_anchor: None,
             quadrant_drag_anchor: None,
+            widget_snap_enabled: true,
+            widget_snap_feedback: platform::SnapFeedback::default(),
+            quadrant_snap_feedback: platform::SnapFeedback::default(),
+            widget_hud_until: None,
+            quadrant_hud_until: None,
             applied_main_theme: None,
             applied_widget_theme: None,
             applied_quadrant_theme: None,
@@ -471,6 +482,51 @@ impl DeskDoApp {
 
     pub fn palette(&self) -> Palette {
         Palette::from_config(self.config.theme, self.config.accent)
+    }
+
+    /// Resolves the effective `#RRGGBB` hex color for any calendar source (Google Calendar or ICS feed),
+    /// preferring user-configured `calendar_color_overrides` over the source's default color.
+    pub fn effective_calendar_hex<'a>(&'a self, calendar_id: &str, fallback_hex: &'a str) -> &'a str {
+        self.config
+            .calendar_color_overrides
+            .get(calendar_id)
+            .map(String::as_str)
+            .unwrap_or(fallback_hex)
+    }
+
+    /// Resolves the effective `Color32` for a calendar source or event.
+    pub fn effective_calendar_color(&self, calendar_id: &str, fallback_hex: &str) -> egui::Color32 {
+        crate::theme::parse_hex_color(self.effective_calendar_hex(calendar_id, fallback_hex))
+    }
+
+    /// Updates or resets a calendar source's custom color and immediately propagates to cached ICS events.
+    pub fn set_calendar_color_override(&mut self, calendar_id: &str, hex: Option<String>) {
+        match hex {
+            Some(h) => {
+                self.config
+                    .calendar_color_overrides
+                    .insert(calendar_id.to_string(), h.clone());
+                if let Some(ics_id) = calendar_id.strip_prefix("ics:") {
+                    if let Some(sub) = self
+                        .config
+                        .ics_subscriptions
+                        .iter_mut()
+                        .find(|s| s.id == ics_id)
+                    {
+                        sub.color_hex = h.clone();
+                    }
+                    for ev in &mut self.cache.ics_events {
+                        if ev.calendar_id == calendar_id {
+                            ev.color_hex = h.clone();
+                        }
+                    }
+                }
+            }
+            None => {
+                self.config.calendar_color_overrides.remove(calendar_id);
+            }
+        }
+        self.save_config();
     }
 
     pub fn save_config(&self) {

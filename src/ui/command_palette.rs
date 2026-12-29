@@ -279,10 +279,14 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                                     egui::TextEdit::singleline(&mut app.command_palette_query)
                                         .frame(false)
                                         .desired_width(f32::INFINITY)
-                                        .font(egui::FontId::proportional(14.5))
-                                        .hint_text(i18n.pick(
-                                            "输入命令或清单名，↑↓ 选择，Enter 执行...",
-                                            "Type a command or list name, ↑↓ Enter...",
+                                        .font(egui::FontId::proportional(13.5))
+                                        .hint_text(crate::ui::components::soft_hint(
+                                            i18n.pick(
+                                                "输入命令或清单名，↑↓ 选择，Enter 执行...",
+                                                "Type a command or list name, ↑↓ Enter...",
+                                            ),
+                                            13.0,
+                                            p,
                                         )),
                                 );
                                 if app.command_palette_focus {

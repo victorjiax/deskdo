@@ -3,7 +3,7 @@
 
 use crate::model::TaskRecurrence;
 use crate::platform::{self, FLYOUT_WINDOW_TITLE};
-use crate::theme::{parse_hex_color, Palette};
+use crate::theme::Palette;
 use crate::ui::components::{
     circular_checkbox, compact_chip_button, icon_button, soft_badge, time_picker_popup_button,
 };
@@ -410,12 +410,17 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut app.flyout_quick_input)
                                     .frame(false)
+                                    .font(egui::FontId::proportional(12.0))
                                     .desired_width((ui.available_width() - 26.0).max(60.0))
-                                    .hint_text(if app.flyout_quick_is_event {
-                                        i18n.pick("回车添加日程...", "Add event...")
-                                    } else {
-                                        i18n.pick("回车添加待办...", "Add task...")
-                                    }),
+                                    .hint_text(crate::ui::components::soft_hint(
+                                        if app.flyout_quick_is_event {
+                                            i18n.pick("回车添加日程...", "Add event...")
+                                        } else {
+                                            i18n.pick("回车添加待办...", "Add task...")
+                                        },
+                                        12.0,
+                                        p,
+                                    )),
                             );
                             let enter = (r.lost_focus() || r.has_focus())
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -506,7 +511,8 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             .collect();
 
                         for ev in &day_events {
-                            let col = parse_hex_color(&ev.color_hex);
+                            let col =
+                                app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
                             let meeting = crate::model::ics::extract_meeting_url(ev);
                             egui::Frame::NONE
                                 .fill(p.card_bg)

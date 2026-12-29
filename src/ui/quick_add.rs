@@ -163,10 +163,14 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         egui::TextEdit::singleline(&mut app.quick_add.input)
                             .frame(false)
                             .desired_width(f32::INFINITY)
-                            .font(egui::FontId::proportional(16.0))
-                            .hint_text(i18n.pick(
-                                "输入任务... 空格后输入 # 弹出清单选择，如：明天下午3点开会 #工作 !高",
-                                "Type task... space + # opens list picker, e.g. Review tomorrow 3pm #Work !high",
+                            .font(egui::FontId::proportional(13.5))
+                            .hint_text(crate::ui::components::soft_hint(
+                                i18n.pick(
+                                    "输入任务... 空格后输入 # 选清单，如：明天14:30+开会 #工作 !高",
+                                    "Type task... space + # picks list, e.g. 14:30+Review tomorrow #Work",
+                                ),
+                                13.0,
+                                p,
                             )),
                     );
                     if app.quick_add.focus_requested {
@@ -620,9 +624,14 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     ui.add(
                         egui::TextEdit::multiline(&mut app.quick_add.notes)
                             .frame(false)
+                            .font(egui::FontId::proportional(12.5))
                             .desired_rows(2)
                             .desired_width(f32::INFINITY)
-                            .hint_text(i18n.pick("可选备注（多行）...", "Optional notes (multiline)...")),
+                            .hint_text(crate::ui::components::soft_hint(
+                                i18n.pick("可选备注（多行）...", "Optional notes (multiline)..."),
+                                12.0,
+                                p,
+                            )),
                     );
                 });
                     (

@@ -479,7 +479,7 @@ pub fn sidebar_rail_item(
     tooltip: &str,
     p: Palette,
 ) -> Response {
-    let desired = Vec2::new(ui.available_width(), 38.0);
+    let desired = Vec2::new(38.0, 38.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
     let bg = if selected {
@@ -489,17 +489,18 @@ pub fn sidebar_rail_item(
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
 
     if selected {
         let ind = Rect::from_min_size(
-            Pos2::new(rect.left() + 1.0, rect.top() + 8.0),
-            Vec2::new(3.0, rect.height() - 16.0),
+            Pos2::new(rect.left() + 1.0, rect.top() + 9.0),
+            Vec2::new(3.0, rect.height() - 18.0),
         );
         ui.painter().rect_filled(ind, CornerRadius::same(2), p.accent);
     }
 
-    let center = Pos2::new(rect.center().x - if count > 0 { 4.0 } else { 0.0 }, rect.center().y);
+    // Always keep icon/dot strictly centered so every item in the collapsed rail forms a straight vertical axis!
+    let center = rect.center();
     if let Some(ic) = icon {
         let ir = Rect::from_center_size(center, Vec2::splat(16.0));
         paint_icon(ui.painter(), ir, ic, if selected { p.accent } else { icon_color });
@@ -513,26 +514,241 @@ pub fn sidebar_rail_item(
         } else {
             count.to_string()
         };
-        let pill_w = if count_str.len() >= 3 { 24.0 } else if count_str.len() == 2 { 19.0 } else { 15.0 };
+        let pill_w = if count_str.len() >= 3 {
+            22.0
+        } else if count_str.len() == 2 {
+            17.0
+        } else {
+            14.0
+        };
         let pill = Rect::from_center_size(
-            Pos2::new(rect.right() - pill_w * 0.5 - 2.0, rect.top() + 10.0),
-            Vec2::new(pill_w, 14.0),
+            Pos2::new(rect.right() - pill_w * 0.5 - 1.0, rect.top() + 8.0),
+            Vec2::new(pill_w, 13.0),
         );
         ui.painter().rect_filled(
             pill,
-            CornerRadius::same(7),
-            Palette::with_alpha(badge_color, 0.22),
+            CornerRadius::same(6),
+            Palette::with_alpha(badge_color, 0.24),
         );
         ui.painter().text(
             pill.center(),
             egui::Align2::CENTER_CENTER,
             count_str,
-            egui::FontId::proportional(9.5),
+            egui::FontId::proportional(9.0),
             badge_color,
         );
     }
 
     resp.on_hover_text(tooltip)
+}
+
+/// Soft, understated placeholder text matching the input's exact UI font size so empty-state hints
+/// never overpower primary content.
+#[inline]
+pub fn soft_hint(text: &str, font_size: f32, p: Palette) -> RichText {
+    RichText::new(text)
+        .size(font_size)
+        .color(Palette::with_alpha(p.muted, 0.45))
+}
+
+/// Modern Soft Pill Toggle Switch (Style A — user selected) with smooth animated thumb position.
+/// Returns `true` when toggled.
+pub fn pill_toggle_switch(ui: &mut egui::Ui, value: &mut bool, p: Palette) -> bool {
+    let desired = Vec2::new(36.0, 20.0);
+    let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click());
+    let mut changed = false;
+    if resp.clicked() {
+        *value = !*value;
+        changed = true;
+        resp.mark_changed();
+    }
+
+    let t = ui.ctx().animate_bool_responsive(resp.id, *value);
+    let off_track = if p.is_dark {
+        Color32::from_rgba_unmultiplied(148, 163, 184, 72)
+    } else {
+        Color32::from_rgba_unmultiplied(100, 116, 139, 64)
+    };
+    let track_col = Color32::from_rgba_unmultiplied(
+        (off_track.r() as f32 + (p.accent.r() as f32 - off_track.r() as f32) * t).round() as u8,
+        (off_track.g() as f32 + (p.accent.g() as f32 - off_track.g() as f32) * t).round() as u8,
+        (off_track.b() as f32 + (p.accent.b() as f32 - off_track.b() as f32) * t).round() as u8,
+        (off_track.a() as f32 + (255.0 - off_track.a() as f32) * t).round() as u8,
+    );
+    let radius = (rect.height() * 0.5).round() as u8;
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(radius), track_col);
+    if resp.hovered() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(radius),
+            Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.55)),
+            StrokeKind::Inside,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let thumb_r = 7.5_f32;
+    let x_off = rect.left() + 2.5 + thumb_r;
+    let x_on = rect.right() - 2.5 - thumb_r;
+    let thumb_center = Pos2::new(x_off + (x_on - x_off) * t, rect.center().y);
+    let thumb_col = if *value {
+        Color32::WHITE
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 232)
+    };
+    ui.painter()
+        .circle_filled(thumb_center + Vec2::new(0.0, 0.6), thumb_r, Color32::from_black_alpha(28));
+    ui.painter().circle_filled(thumb_center, thumb_r, thumb_col);
+    changed
+}
+
+/// Full-width toggle row: crisp label on the left, modern Soft Pill Toggle Switch on the right.
+/// Clicking either the switch or the label toggles the value!
+pub fn toggle_switch_row(
+    ui: &mut egui::Ui,
+    value: &mut bool,
+    label: &str,
+    p: Palette,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.set_min_height(26.0);
+        let lbl_col = if *value { p.text } else { p.text_secondary };
+        if ui
+            .add(
+                egui::Label::new(RichText::new(label).size(12.5).color(lbl_col))
+                    .sense(Sense::click()),
+            )
+            .clicked()
+        {
+            *value = !*value;
+            changed = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if pill_toggle_switch(ui, value, p) {
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
+/// Curated 8-color calendar source palette for customizing Google Calendars & ICS feeds.
+pub const CALENDAR_SOURCE_SWATCHES: &[(&str, &str)] = &[
+    ("#10B981", "翡翠绿 / Emerald"),
+    ("#0EA5E9", "晴空蓝 / Ocean"),
+    ("#6366F1", "靛蓝 / Indigo"),
+    ("#8B5CF6", "紫罗兰 / Violet"),
+    ("#F59E0B", "琥珀橙 / Amber"),
+    ("#F43F5E", "珊瑚红 / Coral"),
+    ("#EC4899", "玫瑰粉 / Rose"),
+    ("#64748B", "石板灰 / Slate"),
+];
+
+/// Clickable color swatch dot that opens a compact 8-color picker popup (with optional Reset).
+/// Returns `Some(Some("#HEX"))` when a color is picked, `Some(None)` when reset to default, or `None`.
+pub fn calendar_color_picker_dot(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    current_hex: &str,
+    has_override: bool,
+    is_zh: bool,
+    p: Palette,
+) -> Option<Option<String>> {
+    let popup_id = ui.make_persistent_id(("deskdo_cal_color_picker", id_salt));
+    let cur_col = crate::theme::parse_hex_color(current_hex);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().circle_filled(
+            rect.center(),
+            8.5,
+            Palette::with_alpha(cur_col, 0.22),
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().circle_filled(rect.center(), 5.5, cur_col);
+    ui.painter().circle_stroke(
+        rect.center(),
+        5.5,
+        Stroke::new(1.0_f32, Color32::from_white_alpha(80)),
+    );
+    let resp = resp.on_hover_text(if is_zh {
+        "点击自定义该日历来源颜色"
+    } else {
+        "Click to customize calendar color"
+    });
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    let mut result: Option<Option<String>> = None;
+    let mut should_close = false;
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &resp,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(156.0);
+            ui.label(
+                RichText::new(if is_zh { "选择日历颜色" } else { "Calendar Color" })
+                    .size(11.0)
+                    .color(p.muted),
+            );
+            ui.add_space(4.0);
+            for row in CALENDAR_SOURCE_SWATCHES.chunks(4) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for &(hex, tip) in row {
+                        let col = crate::theme::parse_hex_color(hex);
+                        let active = current_hex.eq_ignore_ascii_case(hex);
+                        let (sr, sresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                        ui.painter().circle_filled(sr.center(), 8.5, col);
+                        if active {
+                            ui.painter().circle_stroke(
+                                sr.center(),
+                                10.5,
+                                Stroke::new(1.8_f32, p.text),
+                            );
+                        } else if sresp.hovered() {
+                            ui.painter().circle_stroke(
+                                sr.center(),
+                                10.0,
+                                Stroke::new(1.2_f32, Palette::with_alpha(p.text, 0.5)),
+                            );
+                        }
+                        if sresp.on_hover_text(tip).clicked() {
+                            result = Some(Some(hex.to_string()));
+                            should_close = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            if has_override
+                && compact_chip_button(
+                    ui,
+                    None,
+                    if is_zh { "恢复默认颜色" } else { "Reset default" },
+                    22.0,
+                    11.0,
+                    p.sidebar_bg,
+                    p.card_hover,
+                    p.text_secondary,
+                    Stroke::new(1.0_f32, p.hairline),
+                )
+                .clicked()
+            {
+                result = Some(None);
+                should_close = true;
+            }
+        },
+    );
+    if should_close {
+        ui.memory_mut(|m| m.close_popup());
+    }
+    result
 }
 
 /// Compact soft tinted metadata chip (date, time, list, priority, source).
@@ -575,19 +791,23 @@ pub fn is_in_borderless_resize_zone(wctx: &egui::Context, locked: bool) -> bool 
         || (pos.x <= rect.left() + corner && pos.y <= rect.top() + corner)
 }
 
-/// Processes widget dragging reliably across Windows (direct physical-pixel Win32 cursor anchor,
-/// never hitting `winit 0.30`'s stuck `guard.dragging` bug or `egui-winit`'s `has_focus()` drop)
+/// Processes widget dragging reliably across Windows (direct physical-pixel Win32 cursor anchor
+/// with optional zero-RAM magnetic snap to the peer widget & screen edges, Alt to bypass)
 /// and Linux/macOS (`ViewportCommand::StartDrag`).
 pub fn drive_widget_drag(
     wctx: &egui::Context,
     window_title: &str,
+    other_window_title: Option<&str>,
+    snap_enabled: bool,
     locked: bool,
     drag_trigger: bool,
     anchor: &mut Option<(i32, i32, i32, i32)>,
-) {
+) -> crate::platform::SnapFeedback {
+    use crate::platform::SnapFeedback;
+
     if locked {
         *anchor = None;
-        return;
+        return SnapFeedback::default();
     }
 
     if cfg!(windows) {
@@ -598,9 +818,19 @@ pub fn drive_widget_drag(
             }
         }
         if let Some((cx0, cy0, wx0, wy0)) = *anchor {
-            if crate::platform::update_widget_drag_anchor(window_title, cx0, cy0, wx0, wy0) {
+            let fb = crate::platform::update_widget_drag_anchor(
+                window_title,
+                other_window_title,
+                snap_enabled,
+                cx0,
+                cy0,
+                wx0,
+                wy0,
+            );
+            if fb.active {
                 wctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                 wctx.request_repaint();
+                return fb;
             } else {
                 *anchor = None;
             }
@@ -608,6 +838,252 @@ pub fn drive_widget_drag(
     } else if drag_trigger && !is_in_borderless_resize_zone(wctx, locked) {
         wctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
+    SnapFeedback::default()
+}
+
+/// Paints subtle 2.5px accent edge indicators along snapped borders while dragging a desktop widget.
+pub fn paint_widget_snap_edge_highlights(
+    wctx: &egui::Context,
+    snap: crate::platform::SnapFeedback,
+    p: Palette,
+) {
+    if !snap.active || (snap.snap_x_edge == 0 && snap.snap_y_edge == 0) {
+        return;
+    }
+    let rect = wctx.screen_rect().shrink(1.5);
+    let col = if snap.snapped_to_other_widget {
+        p.accent
+    } else {
+        Palette::with_alpha(p.accent, 0.65)
+    };
+    let painter = wctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new("deskdo_widget_snap_edges"),
+    ));
+    let stroke = Stroke::new(2.5_f32, col);
+    if snap.snap_x_edge < 0 {
+        painter.line_segment(
+            [
+                Pos2::new(rect.left(), rect.top() + 18.0),
+                Pos2::new(rect.left(), rect.bottom() - 18.0),
+            ],
+            stroke,
+        );
+    } else if snap.snap_x_edge > 0 {
+        painter.line_segment(
+            [
+                Pos2::new(rect.right(), rect.top() + 18.0),
+                Pos2::new(rect.right(), rect.bottom() - 18.0),
+            ],
+            stroke,
+        );
+    }
+    if snap.snap_y_edge < 0 {
+        painter.line_segment(
+            [
+                Pos2::new(rect.left() + 18.0, rect.top()),
+                Pos2::new(rect.right() - 18.0, rect.top()),
+            ],
+            stroke,
+        );
+    } else if snap.snap_y_edge > 0 {
+        painter.line_segment(
+            [
+                Pos2::new(rect.left() + 18.0, rect.bottom()),
+                Pos2::new(rect.right() - 18.0, rect.bottom()),
+            ],
+            stroke,
+        );
+    }
+}
+
+/// Sleek ephemeral HUD shown ONLY while moving or resizing a desktop widget (and briefly after release).
+/// Displays live logical dimensions (`W × H`), minimum-size hint, a 1-click session toggle for
+/// two-widget magnetic snap alignment (not a Settings item), and optional 1-click peer height match.
+#[allow(clippy::too_many_arguments)]
+pub fn render_widget_resize_move_hud(
+    wctx: &egui::Context,
+    id_salt: &str,
+    size: [f32; 2],
+    min_size: [f32; 2],
+    is_dragging: bool,
+    snap_fb: crate::platform::SnapFeedback,
+    peer_enabled: bool,
+    snap_enabled: &mut bool,
+    hud_until: &mut Option<std::time::Instant>,
+    is_zh: bool,
+    p: Palette,
+) -> bool {
+    let mut match_height_clicked = false;
+    let now = std::time::Instant::now();
+    if is_dragging {
+        *hud_until = Some(now + std::time::Duration::from_millis(2400));
+    }
+    let show = is_dragging || hud_until.is_some_and(|until| now < until);
+    if !show {
+        *hud_until = None;
+        return false;
+    }
+
+    if let Some(until) = *hud_until {
+        if let Some(rem) = until.checked_duration_since(now) {
+            wctx.request_repaint_after(rem.min(std::time::Duration::from_millis(250)));
+        }
+    }
+
+    let w_i = size[0].round() as i32;
+    let h_i = size[1].round() as i32;
+    let at_min = size[0] <= min_size[0] + 2.0 || size[1] <= min_size[1] + 2.0;
+
+    let screen = wctx.screen_rect();
+    let max_w = (screen.width() - 20.0).max(200.0);
+    let area_resp = egui::Area::new(egui::Id::new(("deskdo_widget_hud", id_salt)))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 10.0))
+        .show(wctx, |ui| {
+            egui::Frame::NONE
+                .fill(Palette::with_alpha(p.card_bg, 0.96))
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if snap_fb.snapped_to_other_widget {
+                        p.accent
+                    } else {
+                        p.border
+                    },
+                ))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(9, 5))
+                .show(ui, |ui| {
+                    ui.set_max_width(max_w);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.y = 3.0;
+
+                        // 1. Live status / dimensions text
+                        let status_text = if is_dragging {
+                            if snap_fb.alt_bypassed {
+                                if is_zh {
+                                    "自由移动中（按住 Alt）".to_string()
+                                } else {
+                                    "Free move (Alt held)".to_string()
+                                }
+                            } else if snap_fb.snapped_to_other_widget {
+                                if is_zh {
+                                    "已对齐另一插件 · Alt 自由移动".to_string()
+                                } else {
+                                    "Snapped to peer · Alt free".to_string()
+                                }
+                            } else if *snap_enabled {
+                                if is_zh {
+                                    format!("{w_i}×{h_i} · 按住 Alt 不对齐")
+                                } else {
+                                    format!("{w_i}×{h_i} · Hold Alt free")
+                                }
+                            } else if is_zh {
+                                format!("{w_i}×{h_i} · 自由移动")
+                            } else {
+                                format!("{w_i}×{h_i} · Free move")
+                            }
+                        } else if at_min {
+                            if is_zh {
+                                format!("{w_i}×{h_i} (最小)")
+                            } else {
+                                format!("{w_i}×{h_i} (min)")
+                            }
+                        } else {
+                            format!("{w_i}×{h_i}")
+                        };
+                        ui.label(
+                            RichText::new(status_text)
+                                .size(10.5)
+                                .strong()
+                                .color(if snap_fb.snapped_to_other_widget {
+                                    p.accent
+                                } else {
+                                    p.text
+                                }),
+                        );
+
+                        // 2. When not mid-drag, allow 1-click toggle of alignment & peer height match right inside the ephemeral HUD!
+                        if !is_dragging {
+                            let snap_lbl = if *snap_enabled {
+                                if is_zh { "移动对齐: 开" } else { "Snap: On" }
+                            } else if is_zh {
+                                "移动对齐: 关"
+                            } else {
+                                "Snap: Off"
+                            };
+                            if compact_chip_button(
+                                ui,
+                                None,
+                                snap_lbl,
+                                20.0,
+                                10.0,
+                                if *snap_enabled {
+                                    p.accent_soft
+                                } else {
+                                    p.sidebar_bg
+                                },
+                                p.card_hover,
+                                if *snap_enabled {
+                                    p.accent
+                                } else {
+                                    p.text_secondary
+                                },
+                                Stroke::new(
+                                    1.0_f32,
+                                    if *snap_enabled {
+                                        Palette::with_alpha(p.accent, 0.40)
+                                    } else {
+                                        p.hairline
+                                    },
+                                ),
+                            )
+                            .on_hover_text(if is_zh {
+                                "开启后拖动两个插件时自动磁吸对齐（拖动时按住 Alt 可临时取消）"
+                            } else {
+                                "Magnetically snap the two desktop widgets when moving (hold Alt to bypass)"
+                            })
+                            .clicked()
+                            {
+                                *snap_enabled = !*snap_enabled;
+                                *hud_until = Some(now + std::time::Duration::from_millis(2400));
+                            }
+
+                            if peer_enabled && cfg!(windows) {
+                                let mh_lbl = if is_zh { "等高对齐" } else { "Match H" };
+                                if compact_chip_button(
+                                    ui,
+                                    None,
+                                    mh_lbl,
+                                    20.0,
+                                    10.0,
+                                    p.sidebar_bg,
+                                    p.card_hover,
+                                    p.text_secondary,
+                                    Stroke::new(1.0_f32, p.hairline),
+                                )
+                                .on_hover_text(if is_zh {
+                                    "与另一桌面插件对齐顶部与高度"
+                                } else {
+                                    "Match top edge & height with the other widget"
+                                })
+                                .clicked()
+                                {
+                                    match_height_clicked = true;
+                                    *hud_until = Some(now + std::time::Duration::from_millis(2200));
+                                }
+                            }
+                        }
+                    });
+                });
+        });
+
+    if area_resp.response.hovered() {
+        *hud_until = Some(now + std::time::Duration::from_millis(1800));
+    }
+
+    match_height_clicked
 }
 
 /// Enables smooth 8-direction edge & corner resizing on borderless (`with_decorations(false)`)
@@ -1108,7 +1584,7 @@ pub fn date_picker_popup_button(
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut txt)
                         .desired_width(142.0)
-                        .hint_text("YYYY-MM-DD"),
+                        .hint_text(soft_hint("YYYY-MM-DD", 11.5, p)),
                 );
                 let apply = (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     || compact_chip_button(
@@ -1347,7 +1823,7 @@ pub fn time_picker_popup_button(
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut txt)
                         .desired_width(136.0)
-                        .hint_text("HH:MM"),
+                        .hint_text(soft_hint("HH:MM", 11.5, p)),
                 );
                 let apply = (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     || compact_chip_button(

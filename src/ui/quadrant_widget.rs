@@ -1,10 +1,10 @@
-use crate::config::ThemePreset;
+use crate::config::{ThemePreset, QUADRANT_WIDGET_MIN_SIZE};
 use crate::model::TaskQuadrant;
-use crate::platform::QUADRANT_WIDGET_WINDOW_TITLE;
+use crate::platform::{QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW_TITLE};
 use crate::theme::Palette;
 use crate::ui::components::{
     circular_checkbox, discrete_font_size, drive_widget_drag, handle_borderless_window_resize,
-    icon_button,
+    icon_button, paint_widget_snap_edge_highlights, render_widget_resize_move_hud,
 };
 use crate::ui::icon::app_icon_data;
 use crate::ui::icons::Icon;
@@ -41,7 +41,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
         .with_resizable(!app.config.quadrant_widget.locked)
         .with_position(app.quadrant_boot_pos)
         .with_inner_size(app.quadrant_boot_size)
-        .with_min_inner_size([340.0, 360.0]);
+        .with_min_inner_size(QUADRANT_WIDGET_MIN_SIZE);
 
     ctx.show_viewport_immediate(widget_id, builder, |wctx, _class| {
         let theme_key = (app.config.theme, app.config.accent, p.is_dark);
@@ -59,6 +59,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
             .clamp(crate::config::WIDGET_OPACITY_MIN, 1.0);
         let scale = app.config.quadrant_widget.font_scale.clamp(0.85, 1.35);
 
+        let mut live_size = app.config.quadrant_widget.size;
         // Save position/size ONLY for next launch (never feed back into ViewportBuilder!)
         if let Some(outer) = wctx.input(|i| i.viewport().outer_rect) {
             let new_pos = [outer.min.x, outer.min.y];
@@ -78,20 +79,30 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
         }
         if let Some(inner) = wctx.input(|i| i.viewport().inner_rect) {
             let new_size = [inner.width(), inner.height()];
+            live_size = new_size;
             let sz_i = [new_size[0].round() as i32, new_size[1].round() as i32];
             if sz_i != app.quadrant_last_size {
+                let delta = (sz_i[0] - app.quadrant_last_size[0]).abs()
+                    + (sz_i[1] - app.quadrant_last_size[1]).abs();
                 app.quadrant_last_size = sz_i;
                 let _ = crate::platform::apply_window_round_region(
                     QUADRANT_WIDGET_WINDOW_TITLE,
                     20.0,
                 );
+                if delta >= 3 && app.frame_count > 6 {
+                    app.quadrant_hud_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(2400));
+                }
             }
-            if new_size[0] >= 200.0
-                && new_size[1] >= 200.0
+            if new_size[0] >= QUADRANT_WIDGET_MIN_SIZE[0] - 1.0
+                && new_size[1] >= QUADRANT_WIDGET_MIN_SIZE[1] - 1.0
                 && ((new_size[0] - app.config.quadrant_widget.size[0]).abs() > 6.0
                     || (new_size[1] - app.config.quadrant_widget.size[1]).abs() > 6.0)
             {
-                app.config.quadrant_widget.size = new_size;
+                app.config.quadrant_widget.size = [
+                    new_size[0].max(QUADRANT_WIDGET_MIN_SIZE[0]),
+                    new_size[1].max(QUADRANT_WIDGET_MIN_SIZE[1]),
+                ];
                 app.widget_config_dirty_since = Some(std::time::Instant::now());
             }
         }
@@ -729,10 +740,15 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                     &mut app.quadrant_widget_input,
                                                 )
                                                 .frame(false)
+                                                .font(egui::FontId::proportional(12.5))
                                                 .desired_width(f32::INFINITY)
-                                                .hint_text(i18n.pick(
-                                                    "输入待办内容，回车确认（支持：明天 15:00 开会）...",
-                                                    "Task title, press Enter to save...",
+                                                .hint_text(crate::ui::components::soft_hint(
+                                                    i18n.pick(
+                                                        "输入待办内容，回车确认（支持：明天 15:00 开会）...",
+                                                        "Task title, press Enter to save...",
+                                                    ),
+                                                    12.0,
+                                                    p,
                                                 )),
                                             );
                                             if app.quadrant_widget_focus_input {
@@ -828,13 +844,43 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                         });
                 }
 
-                drive_widget_drag(
+                let peer_title = if app.config.widget.enabled {
+                    Some(WIDGET_WINDOW_TITLE)
+                } else {
+                    None
+                };
+                let snap_fb = drive_widget_drag(
                     wctx,
                     QUADRANT_WIDGET_WINDOW_TITLE,
+                    peer_title,
+                    app.widget_snap_enabled,
                     app.config.quadrant_widget.locked,
                     drag_trigger,
                     &mut app.quadrant_drag_anchor,
                 );
+                app.quadrant_snap_feedback = snap_fb;
+                paint_widget_snap_edge_highlights(wctx, snap_fb, p);
+
+                if render_widget_resize_move_hud(
+                    wctx,
+                    "quadrant_widget",
+                    live_size,
+                    QUADRANT_WIDGET_MIN_SIZE,
+                    app.quadrant_drag_anchor.is_some(),
+                    snap_fb,
+                    app.config.widget.enabled,
+                    &mut app.widget_snap_enabled,
+                    &mut app.quadrant_hud_until,
+                    i18n.is_zh(),
+                    p,
+                ) {
+                    let _ = crate::platform::match_widget_height_to_peer(
+                        QUADRANT_WIDGET_WINDOW_TITLE,
+                        WIDGET_WINDOW_TITLE,
+                        QUADRANT_WIDGET_MIN_SIZE[1],
+                    );
+                }
+
                 handle_borderless_window_resize(wctx, ui, app.config.quadrant_widget.locked, p);
             });
     });

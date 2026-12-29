@@ -100,7 +100,7 @@ pub fn sync_embedded_taskbar_capsule(app: &mut DeskDoApp, ctx: &egui::Context, p
                     .map(|t| t.format("%H:%M").to_string())
                     .unwrap_or_else(|| i18n.pick("全天", "All-day").to_string());
                 slides.push(CapsuleSlide {
-                    dot_color: crate::theme::parse_hex_color(&ev.color_hex),
+                    dot_color: app.effective_calendar_color(&ev.calendar_id, &ev.color_hex),
                     text: format!("{t_str} {}", ev.summary),
                 });
             }

@@ -189,13 +189,24 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.line_segment([tip, tip + Vec2::new(s * 0.04, -s * 0.15)], stroke);
         }
         Icon::Settings => {
-            painter.circle_stroke(c, s * 0.16, stroke);
-            painter.circle_stroke(c, s * 0.32, Stroke::new(sw * 0.9, color));
-            for i in 0..6 {
-                let a = i as f32 * PI / 3.0;
-                let dir = Vec2::new(a.cos(), a.sin());
-                painter.line_segment([c + dir * (s * 0.31), c + dir * (s * 0.42)], stroke);
-            }
+            // Crisp modern horizontal sliders icon (clear & sharp at 14px–24px)
+            let y1 = c.y - s * 0.21;
+            let y2 = c.y + s * 0.21;
+            let left = c.x - s * 0.36;
+            let right = c.x + s * 0.36;
+            let knob_r = (s * 0.13).max(2.0);
+            let k1x = c.x + s * 0.14;
+            let k2x = c.x - s * 0.14;
+
+            // Top slider track split cleanly around knob 1
+            painter.line_segment([Pos2::new(left, y1), Pos2::new(k1x - knob_r, y1)], stroke);
+            painter.line_segment([Pos2::new(k1x + knob_r, y1), Pos2::new(right, y1)], stroke);
+            painter.circle_stroke(Pos2::new(k1x, y1), knob_r, stroke);
+
+            // Bottom slider track split cleanly around knob 2
+            painter.line_segment([Pos2::new(left, y2), Pos2::new(k2x - knob_r, y2)], stroke);
+            painter.line_segment([Pos2::new(k2x + knob_r, y2), Pos2::new(right, y2)], stroke);
+            painter.circle_stroke(Pos2::new(k2x, y2), knob_r, stroke);
         }
         Icon::Pin => {
             // Minimalist desktop widget tile icon

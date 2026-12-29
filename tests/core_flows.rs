@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.4.5
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.5");
+    // 1. Version incremented cleanly to 0.4.6
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.6");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -798,6 +798,90 @@ fn e2e_v045_priority_sync_metadata_and_manual_overrides() {
         .pending_ops
         .iter()
         .any(|op| matches!(&op.op, PendingOp::UpdateTask { task_id, notes: Some(n), .. } if task_id == &t1.id && n.contains("[P3]"))));
+}
+
+#[test]
+fn e2e_v046_widget_scaling_magnetic_snap_and_calendar_colors() {
+    use deskdo::config::{AppConfig, CALENDAR_WIDGET_MIN_SIZE, QUADRANT_WIDGET_MIN_SIZE};
+    use deskdo::platform::compute_magnetic_widget_snap;
+    use deskdo::ui::desktop_widget::compute_month_grid_metrics;
+
+    // 1. Magnetic snap: peer right-side gap docking & top alignment
+    let peer = Some((100, 200, 500, 700)); // 400x500 peer widget
+    let work_area = Some((0, 0, 1920, 1040));
+    let (sx, sy, ex, ey, snapped_other) =
+        compute_magnetic_widget_snap(518, 206, 380, 500, peer, work_area, 16, 12);
+    assert_eq!(sx, 512, "should dock 12px right of peer (500 + 12)");
+    assert_eq!(sy, 200, "should align top edge with peer");
+    assert_eq!(ex, -1);
+    assert_eq!(ey, -1);
+    assert!(snapped_other);
+
+    // 2. Magnetic snap: peer bottom alignment & left-edge alignment
+    let (sx2, sy2, ex2, ey2, snapped_other2) =
+        compute_magnetic_widget_snap(105, 294, 380, 400, peer, work_area, 16, 12);
+    assert_eq!(sx2, 100, "should align left edge with peer");
+    assert_eq!(sy2, 300, "should align bottom edge with peer (700 - 400)");
+    assert_eq!(ex2, -1);
+    assert_eq!(ey2, 1);
+    assert!(snapped_other2);
+
+    // 3. Magnetic snap: far from peer falls back to screen work-area margin snap
+    let (sx3, sy3, ex3, ey3, snapped_other3) =
+        compute_magnetic_widget_snap(1522, 18, 380, 420, peer, work_area, 16, 12);
+    assert_eq!(sx3, 1920 - 12 - 380);
+    assert_eq!(sy3, 12);
+    assert_eq!(ex3, 1);
+    assert_eq!(ey3, -1);
+    assert!(!snapped_other3);
+
+    // 4. Magnetic snap: outside threshold leaves coordinates unchanged
+    let (sx4, sy4, ex4, ey4, snapped_other4) =
+        compute_magnetic_widget_snap(900, 420, 380, 420, peer, work_area, 16, 12);
+    assert_eq!((sx4, sy4, ex4, ey4, snapped_other4), (900, 420, 0, 0, false));
+
+    // 5. Responsive Month Grid Metrics: scales monotonically and always leaves agenda headroom
+    let (wk_compact, cell_compact) = compute_month_grid_metrics(240.0, 296.0, 1.0);
+    let (wk_medium, cell_medium) = compute_month_grid_metrics(440.0, 380.0, 1.0);
+    let (wk_large, cell_large) = compute_month_grid_metrics(660.0, 500.0, 1.0);
+    assert!(wk_medium >= wk_compact && cell_compact >= 19.0 && cell_compact < cell_medium);
+    assert!(cell_medium < cell_large && cell_large <= 56.0);
+    assert!(wk_compact + 6.0 * cell_compact < 240.0 - 60.0, "compact widget must keep agenda space");
+    assert!(wk_large + 6.0 * cell_large < 660.0 - 100.0, "large widget must keep spacious agenda");
+
+    // 6. Config sanitization enforces minimum widget sizes & persists per-calendar custom colors
+    let dir = std::env::temp_dir().join(format!("deskdo-v046-{}", Uuid::new_v4()));
+    let store = LocalStore::new(dir.clone()).expect("init store");
+    let mut cfg = AppConfig::default();
+    cfg.widget.size = [120.0, 180.0];
+    cfg.quadrant_widget.size = [200.0, 150.0];
+    cfg.calendar_color_overrides
+        .insert("work@group.calendar.google.com".into(), "#10B981".into());
+    cfg.calendar_color_overrides
+        .insert("ics:holiday".into(), "#EC4899".into());
+    cfg.sanitize();
+    assert_eq!(cfg.widget.size, CALENDAR_WIDGET_MIN_SIZE);
+    assert_eq!(cfg.quadrant_widget.size, QUADRANT_WIDGET_MIN_SIZE);
+    store.save_config(&cfg).expect("save v0.4.6 config");
+
+    let reloaded = store.load_config();
+    assert_eq!(reloaded.widget.size, CALENDAR_WIDGET_MIN_SIZE);
+    assert_eq!(reloaded.quadrant_widget.size, QUADRANT_WIDGET_MIN_SIZE);
+    assert_eq!(
+        reloaded
+            .calendar_color_overrides
+            .get("work@group.calendar.google.com")
+            .map(String::as_str),
+        Some("#10B981")
+    );
+    assert_eq!(
+        reloaded
+            .calendar_color_overrides
+            .get("ics:holiday")
+            .map(String::as_str),
+        Some("#EC4899")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 

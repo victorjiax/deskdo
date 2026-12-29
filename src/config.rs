@@ -320,6 +320,8 @@ pub struct AppConfig {
     pub proxy_url: String,
     pub calendar_read_only: bool,
     pub hidden_calendar_ids: HashSet<String>,
+    /// Optional user-defined `#RRGGBB` color overrides keyed by `calendar_id` (Google Calendar ID or `ics:<id>`).
+    pub calendar_color_overrides: std::collections::HashMap<String, String>,
     pub ics_subscriptions: Vec<IcsSubscription>,
     pub widget: WidgetConfig,
     pub quadrant_widget: QuadrantWidgetConfig,
@@ -333,10 +335,16 @@ pub struct AppConfig {
 pub const MAIN_WINDOW_OPACITY_MIN: f32 = 0.50;
 /// Minimum allowed desktop-widget opacity so text and controls always remain legible and clickable.
 pub const WIDGET_OPACITY_MIN: f32 = 0.30;
+/// Minimum logical size `[width, height]` for the Desktop Calendar Widget so top bar, calendar grid,
+/// agenda list, and pinned quick-add bar remain clearly visible without occlusion.
+pub const CALENDAR_WIDGET_MIN_SIZE: [f32; 2] = [320.0, 380.0];
+/// Minimum logical size `[width, height]` for the Four-Quadrant Desktop Widget so all 4 quadrant
+/// headers and task lists stay readable without crowding.
+pub const QUADRANT_WIDGET_MIN_SIZE: [f32; 2] = [360.0, 360.0];
 
 impl AppConfig {
-    /// Clamps persisted numeric ranges (opacity, zoom, font scale, sync interval) so upgrading
-    /// from an older version or editing config.json manually can never produce an invisible window.
+    /// Clamps persisted numeric ranges (opacity, zoom, font scale, widget min sizes, sync interval)
+    /// so upgrading from an older version or editing config.json manually can never break layout.
     pub fn sanitize(&mut self) {
         self.main_window_opacity = if self.main_window_opacity.is_finite() {
             self.main_window_opacity.clamp(MAIN_WINDOW_OPACITY_MIN, 1.0)
@@ -358,6 +366,16 @@ impl AppConfig {
         } else {
             1.0
         };
+        self.widget.size[0] = if self.widget.size[0].is_finite() {
+            self.widget.size[0].clamp(CALENDAR_WIDGET_MIN_SIZE[0], 1600.0)
+        } else {
+            360.0
+        };
+        self.widget.size[1] = if self.widget.size[1].is_finite() {
+            self.widget.size[1].clamp(CALENDAR_WIDGET_MIN_SIZE[1], 1400.0)
+        } else {
+            610.0
+        };
         self.quadrant_widget.opacity = if self.quadrant_widget.opacity.is_finite() {
             self.quadrant_widget.opacity.clamp(WIDGET_OPACITY_MIN, 1.0)
         } else {
@@ -367,6 +385,16 @@ impl AppConfig {
             self.quadrant_widget.font_scale.clamp(0.85, 1.35)
         } else {
             1.0
+        };
+        self.quadrant_widget.size[0] = if self.quadrant_widget.size[0].is_finite() {
+            self.quadrant_widget.size[0].clamp(QUADRANT_WIDGET_MIN_SIZE[0], 1600.0)
+        } else {
+            450.0
+        };
+        self.quadrant_widget.size[1] = if self.quadrant_widget.size[1].is_finite() {
+            self.quadrant_widget.size[1].clamp(QUADRANT_WIDGET_MIN_SIZE[1], 1400.0)
+        } else {
+            520.0
         };
         self.taskbar_capsule.rotate_secs = self.taskbar_capsule.rotate_secs.clamp(3, 60);
         self.taskbar_capsule.offset_x = self.taskbar_capsule.offset_x.clamp(-240, 240);
@@ -396,6 +424,7 @@ impl Default for AppConfig {
             proxy_url: String::new(),
             calendar_read_only: false,
             hidden_calendar_ids: HashSet::new(),
+            calendar_color_overrides: std::collections::HashMap::new(),
             ics_subscriptions: Vec::new(),
             widget: WidgetConfig::default(),
             quadrant_widget: QuadrantWidgetConfig::default(),

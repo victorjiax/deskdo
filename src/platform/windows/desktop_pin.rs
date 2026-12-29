@@ -16,11 +16,11 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, VK_LBUTTON,
+    GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_MENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsIconic, SendMessageW,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
+    FindWindowW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible,
+    SendMessageW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
     SystemParametersInfoW, GWLP_HWNDPARENT, GWL_EXSTYLE, HTCAPTION, HWND_BOTTOM, HWND_TOPMOST,
     LWA_ALPHA, SPI_GETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_LAYERED,
@@ -364,28 +364,86 @@ pub fn begin_widget_drag_anchor(window_title: &str) -> Option<(i32, i32, i32, i3
 }
 
 /// Updates the widget window position in physical screen coordinates while the left mouse button
-/// remains held. Returns `false` as soon as the mouse button is released so dragging never sticks.
+/// remains held, with optional zero-RAM magnetic snap to the peer desktop widget & screen margins.
+/// Holding `Alt` temporarily bypasses snapping for pixel-free placement.
 pub fn update_widget_drag_anchor(
     window_title: &str,
+    other_window_title: Option<&str>,
+    snap_enabled: bool,
     start_cx: i32,
     start_cy: i32,
     start_wx: i32,
     start_wy: i32,
-) -> bool {
+) -> crate::platform::SnapFeedback {
+    use crate::platform::{compute_magnetic_widget_snap, SnapFeedback};
+
     unsafe {
         if (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) == 0 {
-            return false;
+            return SnapFeedback::default();
         }
         let hwnd = find_widget_hwnd(window_title);
         if hwnd.is_null() {
-            return false;
+            return SnapFeedback::default();
         }
         let mut cursor: POINT = std::mem::zeroed();
-        if GetCursorPos(&mut cursor) == 0 {
-            return false;
+        let mut cur_rect: RECT = std::mem::zeroed();
+        if GetCursorPos(&mut cursor) == 0 || GetWindowRect(hwnd, &mut cur_rect) == 0 {
+            return SnapFeedback::default();
         }
-        let nx = start_wx + (cursor.x - start_cx);
-        let ny = start_wy + (cursor.y - start_cy);
+        let mut nx = start_wx + (cursor.x - start_cx);
+        let mut ny = start_wy + (cursor.y - start_cy);
+        let w = (cur_rect.right - cur_rect.left).max(1);
+        let h = (cur_rect.bottom - cur_rect.top).max(1);
+
+        let alt_held = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+        let mut fb = SnapFeedback {
+            active: true,
+            snap_x_edge: 0,
+            snap_y_edge: 0,
+            snapped_to_other_widget: false,
+            alt_bypassed: alt_held,
+        };
+
+        if snap_enabled && !alt_held {
+            let dpi = GetDpiForWindow(hwnd);
+            let scale = if dpi >= 72 { dpi as f32 / 96.0 } else { 1.0 };
+            let threshold = (14.0 * scale).round() as i32;
+            let gap = (12.0 * scale).round() as i32;
+
+            let other_rect = other_window_title.and_then(|title| {
+                let oh = find_widget_hwnd(title);
+                if oh.is_null() || IsWindowVisible(oh) == 0 || IsIconic(oh) != 0 {
+                    return None;
+                }
+                let mut r: RECT = std::mem::zeroed();
+                if GetWindowRect(oh, &mut r) == 0 || r.left <= -10_000 || r.top <= -10_000 {
+                    return None;
+                }
+                Some((r.left, r.top, r.right, r.bottom))
+            });
+
+            let mut wa: RECT = std::mem::zeroed();
+            let work_area = if SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                (&mut wa as *mut RECT).cast(),
+                0,
+            ) != 0
+            {
+                Some((wa.left, wa.top, wa.right, wa.bottom))
+            } else {
+                None
+            };
+
+            let (sx, sy, ex, ey, snapped_other) =
+                compute_magnetic_widget_snap(nx, ny, w, h, other_rect, work_area, threshold, gap);
+            nx = sx;
+            ny = sy;
+            fb.snap_x_edge = ex;
+            fb.snap_y_edge = ey;
+            fb.snapped_to_other_widget = snapped_other;
+        }
+
         SetWindowPos(
             hwnd,
             null_mut(),
@@ -395,6 +453,43 @@ pub fn update_widget_drag_anchor(
             0,
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
+        fb
+    }
+}
+
+/// Aligns `window_title`'s top edge and height to match `peer_window_title` (clamped to
+/// `min_height_logical`), giving users 1-click dual-widget alignment from the ephemeral resize HUD.
+pub fn match_widget_height_to_peer(
+    window_title: &str,
+    peer_window_title: &str,
+    min_height_logical: f32,
+) -> bool {
+    unsafe {
+        let hwnd = find_widget_hwnd(window_title);
+        let peer = find_widget_hwnd(peer_window_title);
+        if hwnd.is_null() || peer.is_null() || IsWindowVisible(peer) == 0 || IsIconic(peer) != 0 {
+            return false;
+        }
+        let mut cur: RECT = std::mem::zeroed();
+        let mut pr: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut cur) == 0 || GetWindowRect(peer, &mut pr) == 0 {
+            return false;
+        }
+        let dpi = GetDpiForWindow(hwnd);
+        let scale = if dpi >= 72 { dpi as f32 / 96.0 } else { 1.0 };
+        let min_h_px = (min_height_logical * scale).round() as i32;
+        let target_h = (pr.bottom - pr.top).max(min_h_px);
+        let cur_w = (cur.right - cur.left).max(1);
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            cur.left,
+            pr.top,
+            cur_w,
+            target_h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let _ = apply_hwnd_round_region(hwnd, 20.0);
         true
     }
 }

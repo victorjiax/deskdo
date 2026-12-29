@@ -109,10 +109,20 @@ pub fn begin_widget_drag_anchor(_window_title: &str) -> Option<(i32, i32, i32, i
 
 pub fn update_widget_drag_anchor(
     _window_title: &str,
+    _other_window_title: Option<&str>,
+    _snap_enabled: bool,
     _start_cx: i32,
     _start_cy: i32,
     _start_wx: i32,
     _start_wy: i32,
+) -> crate::platform::SnapFeedback {
+    crate::platform::SnapFeedback::default()
+}
+
+pub fn match_widget_height_to_peer(
+    _window_title: &str,
+    _peer_window_title: &str,
+    _min_height_logical: f32,
 ) -> bool {
     false
 }
