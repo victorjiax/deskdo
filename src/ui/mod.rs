@@ -998,6 +998,14 @@ impl DeskDoApp {
                         ctx.request_repaint();
                     }
                 }
+                PlatformEvent::TaskbarCapsuleClicked => {
+                    if self.config.taskbar_calendar.enabled {
+                        taskbar_flyout::toggle_flyout(self);
+                        ctx.request_repaint();
+                    } else {
+                        self.show_and_focus_main(ctx);
+                    }
+                }
                 PlatformEvent::TaskbarCapsuleNextSlide => {
                     self.capsule_ticker_index = self.capsule_ticker_index.wrapping_add(1);
                     self.capsule_last_rotate = Instant::now();

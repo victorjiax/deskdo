@@ -675,6 +675,7 @@ unsafe fn run_win32_message_loop() {
         0x43, // 'C'
     );
     sync_mouse_hook_on_tray_thread();
+    super::taskbar_embed::sync_embedded_pill_on_tray_thread();
 
     SetTimer(hwnd, TIMER_DESKTOP_PIN, 1200, None);
     SetTimer(hwnd, TIMER_MEMORY_TRIM, 45_000, None);

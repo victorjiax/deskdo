@@ -500,7 +500,7 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::model::PomodoroRecord;
 
     // 1. Version incremented cleanly to 0.4.0
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.1");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.2");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));

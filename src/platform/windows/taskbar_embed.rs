@@ -1,6 +1,14 @@
 //! Pure-Win32 native GDI child window (`WS_CHILD`) embedded directly inside `Shell_TrayWnd`
 //! (the Windows taskbar). Zero OpenGL context (< 0.2 MB RAM), never floats above fullscreen
 //! apps, never gets buried behind the taskbar on click, and auto-reattaches if explorer restarts.
+//!
+//! Critical Windows 11 22H2/23H2/24H2 invariants:
+//! 1. Create as `WS_POPUP` first (cross-process `CreateWindowExW(..., WS_CHILD, Shell_TrayWnd)` is unreliable).
+//! 2. Switch style to `WS_CHILD` and call `SetParent(hwnd, Shell_TrayWnd)` FIRST.
+//! 3. Apply `WS_EX_LAYERED` + `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)` **AFTER** `SetParent`
+//!    so DWM gives the child a redirection surface above `Windows.UI.Composition.DesktopWindowContentBridge`
+//!    AND forwards all mouse hover/click input (missing `WS_EX_LAYERED` or wrong order kills all clicks!).
+//! 4. Handle `WM_MOUSEACTIVATE => MA_NOACTIVATE` and `WM_GETOBJECT => 0` (avoids UIA cross-process hangs).
 
 use super::to_wide_null;
 use super::tray::{emit_event, restore_and_focus_main_window};
@@ -8,7 +16,7 @@ use crate::platform::{EmbeddedTaskbarState, PlatformEvent};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
@@ -23,13 +31,17 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    FindWindowExW, FindWindowW, GetClientRect, GetCursorPos, GetParent, GetWindowRect, IsWindow,
-    LoadCursorW, PostMessageW, RegisterClassW, SetForegroundWindow, SetParent, SetWindowPos,
-    TrackPopupMenu, CS_HREDRAW, CS_VREDRAW, HWND_TOP, IDC_HAND, MF_SEPARATOR, MF_STRING,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_COMMAND, WM_ERASEBKGND,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WNDCLASSW,
-    WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_VISIBLE,
+    AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyMenu, DestroyWindow, FindWindowExW, FindWindowW, GetClientRect, GetCursorPos, GetParent,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, LoadCursorW, PostMessageW,
+    RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TrackPopupMenu, ASFW_ANY, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE,
+    GWL_STYLE, GW_HWNDPREV, HWND_TOP, IDC_HAND, LWA_ALPHA, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_COMMAND, WM_ERASEBKGND, WM_GETOBJECT, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP,
+    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP, WS_VISIBLE,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -129,6 +141,37 @@ unsafe fn compute_embedded_rect(
     Some((x, y, w, h))
 }
 
+/// Applies the Win11-required ordering: `SetParent(hwnd, shell_tray)` FIRST, THEN `WS_EX_LAYERED`
+/// + `SetLayeredWindowAttributes(..., 255, LWA_ALPHA)` so DWM composites above XAML taskbar and
+/// forwards all mouse events cleanly.
+unsafe fn attach_to_shell_tray_and_enable_layering(hwnd: HWND, shell_tray: HWND) {
+    // 1. Switch style from WS_POPUP -> WS_CHILD before/during SetParent
+    let mut style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    style &= !(WS_POPUP as isize);
+    style |= (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS) as isize;
+    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+
+    // 2. Reparent into Shell_TrayWnd FIRST
+    let prev = SetParent(hwnd, shell_tray);
+    if prev.is_null() && GetParent(hwnd) != shell_tray {
+        tracing::warn!(
+            "SetParent(taskbar_pill, Shell_TrayWnd) failed (err={})",
+            GetLastError()
+        );
+    }
+
+    // 3. Apply WS_EX_LAYERED AFTER SetParent (mandatory on Win11 for visibility + mouse input!)
+    let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    ex_style |= (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize;
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+    if SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == 0 {
+        tracing::warn!(
+            "SetLayeredWindowAttributes(taskbar_pill) failed (err={})",
+            GetLastError()
+        );
+    }
+}
+
 /// Must be called on the Win32 tray thread! Creates, updates, re-attaches, or destroys the
 /// native `WS_CHILD` capsule window inside `Shell_TrayWnd`.
 pub unsafe fn sync_embedded_pill_on_tray_thread() {
@@ -175,35 +218,49 @@ pub unsafe fn sync_embedded_pill_on_tray_thread() {
         hwnd = null_mut();
     }
 
+    let mut needs_attach = false;
     if hwnd.is_null() {
         let title_w = to_wide_null("DeskDoTaskbarPill");
+        // Create top-level WS_POPUP first (NO WS_EX_LAYERED yet), then reparent + layer in exact Win11 order!
         hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             cls_w.as_ptr(),
             title_w.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-            x,
-            y,
+            WS_POPUP | WS_CLIPSIBLINGS,
+            0,
+            0,
             w,
             h,
-            shell_tray,
+            null_mut(),
             null_mut(),
             hinstance,
             null(),
         );
         if hwnd.is_null() {
+            tracing::warn!(
+                "CreateWindowExW(DeskDoTaskbarPill) failed (err={})",
+                GetLastError()
+            );
             return;
         }
         PILL_HWND.store(hwnd as usize, Ordering::SeqCst);
-        // Reset cached layout so region & z-order are applied immediately
+        needs_attach = true;
+        tracing::info!(
+            "Created embedded taskbar pill hwnd={:?} rect=({x},{y},{w}x{h})",
+            hwnd
+        );
+    } else if GetParent(hwnd) != shell_tray {
+        needs_attach = true;
+    }
+
+    if needs_attach {
+        attach_to_shell_tray_and_enable_layering(hwnd, shell_tray);
         if let Ok(mut g) = LAST_LAYOUT
             .get_or_init(|| Mutex::new((0, 0, 0, 0, 0)))
             .lock()
         {
             *g = (0, 0, 0, 0, 0);
         }
-    } else if GetParent(hwnd) != shell_tray {
-        let _ = SetParent(hwnd, shell_tray);
     }
 
     let layout_key = (shell_tray as usize, x, y, w, h);
@@ -219,13 +276,32 @@ pub unsafe fn sync_embedded_pill_on_tray_thread() {
     }
 
     if layout_changed {
-        SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+        );
         let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h);
         if !rgn.is_null() {
             if SetWindowRgn(hwnd, rgn, 1) == 0 {
                 DeleteObject(rgn);
             }
         }
+    } else if !GetWindow(hwnd, GW_HWNDPREV).is_null() {
+        // Keep pill above Win11's DesktopWindowContentBridge if Explorer re-ordered children
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
     }
 
     let _ = InvalidateRect(hwnd, null(), 0);
@@ -236,6 +312,8 @@ pub unsafe fn destroy_embedded_pill_on_tray_thread() {
     if raw != 0 {
         let hwnd = raw as HWND;
         if IsWindow(hwnd) != 0 {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            let _ = SetParent(hwnd, null_mut());
             let _ = DestroyWindow(hwnd);
         }
     }
@@ -407,6 +485,8 @@ unsafe extern "system" fn pill_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => 1,
+        WM_GETOBJECT => 0,
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_PAINT => {
             paint_embedded_pill(hwnd);
             0
@@ -430,8 +510,11 @@ unsafe extern "system" fn pill_wnd_proc(
             }
             0
         }
+        WM_LBUTTONDOWN => 0,
         WM_LBUTTONUP => {
-            emit_event(PlatformEvent::ToggleTaskbarCalendar);
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            tracing::info!("Embedded taskbar pill left-clicked");
+            emit_event(PlatformEvent::TaskbarCapsuleClicked);
             0
         }
         WM_MBUTTONUP => {
@@ -439,15 +522,20 @@ unsafe extern "system" fn pill_wnd_proc(
             0
         }
         WM_RBUTTONUP => {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
             show_pill_context_menu(hwnd);
             0
         }
         WM_COMMAND => {
             match wparam & 0xFFFF {
-                PILL_MENU_OPEN_FLYOUT => emit_event(PlatformEvent::ToggleTaskbarCalendar),
+                PILL_MENU_OPEN_FLYOUT => {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                    emit_event(PlatformEvent::TaskbarCapsuleClicked);
+                }
                 PILL_MENU_NEXT_SLIDE => emit_event(PlatformEvent::TaskbarCapsuleNextSlide),
                 PILL_MENU_TOGGLE_DOCK => emit_event(PlatformEvent::TaskbarCapsuleToggleDock),
                 PILL_MENU_OPEN_MAIN => {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
                     let _ = restore_and_focus_main_window();
                     emit_event(PlatformEvent::TrayOpenMain);
                 }

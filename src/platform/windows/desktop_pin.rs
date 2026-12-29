@@ -234,6 +234,7 @@ pub fn apply_flyout_window_style(window_title: &str, is_dark: bool, corner_radiu
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
         );
+        let _ = windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
         true
     }
 }

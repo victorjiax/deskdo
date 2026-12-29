@@ -38,6 +38,7 @@ pub enum PlatformEvent {
     HotkeyQuickAdd,
     HotkeyToggleMain,
     ToggleTaskbarCalendar,
+    TaskbarCapsuleClicked,
     TaskbarCapsuleNextSlide,
     TaskbarCapsuleToggleDock,
     TaskbarCapsuleHide,
