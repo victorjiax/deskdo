@@ -501,7 +501,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         let weekdays = i18n.weekdays_short(app.config.week_starts_monday);
                         let avail_w = ui.available_width();
                         let cell_w = avail_w / 7.0;
-                        let cell_h = 28.0 * scale;
+                        let cell_h = 32.0 * scale;
 
                         ui.scope(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -562,10 +562,21 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         }
 
                                         let is_selected = day == app.widget_selected_date;
+                                        let inner = rect.shrink2(Vec2::new(2.5, 1.5));
 
-                                        if is_selected {
+                                        // Clean non-overlapping highlight geometry:
+                                        // - Today + Selected: solid accent rounded pill (never double-nested circle + box!)
+                                        // - Selected only: soft accent rounded pill with crisp hairline border
+                                        // - Today only: cleanly inset accent circle strictly inside `inner`
+                                        if is_today && is_selected {
+                                            ui.painter().rect_filled(
+                                                inner,
+                                                CornerRadius::same(8),
+                                                p.accent,
+                                            );
+                                        } else if is_selected {
                                             ui.painter().rect(
-                                                rect.shrink(1.5),
+                                                inner,
                                                 CornerRadius::same(8),
                                                 p.accent_soft,
                                                 Stroke::new(
@@ -576,18 +587,22 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             );
                                         } else if resp.hovered() {
                                             ui.painter().rect_filled(
-                                                rect.shrink(1.5),
+                                                inner,
                                                 CornerRadius::same(8),
                                                 hover_fill,
                                             );
                                         }
 
-                                        let num_center =
-                                            Pos2::new(rect.center().x, rect.top() + 10.0 * scale);
-                                        if is_today {
+                                        let num_center = Pos2::new(
+                                            inner.center().x,
+                                            inner.top() + inner.height() * 0.40,
+                                        );
+                                        if is_today && !is_selected {
+                                            let circle_r = (inner.height() * 0.30)
+                                                .clamp(7.0, 9.0 * scale);
                                             ui.painter().circle_filled(
                                                 num_center,
-                                                8.8 * scale,
+                                                circle_r,
                                                 p.accent,
                                             );
                                         }
@@ -596,7 +611,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             egui::Align2::CENTER_CENTER,
                                             day.day().to_string(),
                                             egui::FontId::proportional(discrete_font_size(
-                                                11.5 * scale,
+                                                11.2 * scale,
                                             )),
                                             if is_today {
                                                 Color32::WHITE
@@ -633,13 +648,23 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         if !dot_colors.is_empty() {
                                             let spacing = 5.0;
                                             let total_w = (dot_colors.len() as f32 - 1.0) * spacing;
-                                            let start_x = rect.center().x - total_w * 0.5;
-                                            let dot_y = rect.bottom() - 4.0;
+                                            let start_x = inner.center().x - total_w * 0.5;
+                                            let dot_y = inner.bottom() - 4.5;
+                                            let on_solid_accent = is_today && is_selected;
                                             for (di, col) in dot_colors.into_iter().enumerate() {
+                                                let final_col = if on_solid_accent {
+                                                    if di == 0 {
+                                                        Color32::WHITE
+                                                    } else {
+                                                        Palette::with_alpha(Color32::WHITE, 0.72)
+                                                    }
+                                                } else {
+                                                    col
+                                                };
                                                 ui.painter().circle_filled(
                                                     Pos2::new(start_x + di as f32 * spacing, dot_y),
-                                                    2.0,
-                                                    col,
+                                                    1.75,
+                                                    final_col,
                                                 );
                                             }
                                         }
@@ -662,7 +687,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         let is_today = day == today;
                                         let is_sel = day == app.widget_selected_date;
                                         let (rect, resp) = ui.allocate_exact_size(
-                                            Vec2::new(cell_w, 46.0 * scale),
+                                            Vec2::new(cell_w, 48.0 * scale),
                                             Sense::click(),
                                         );
                                         if resp.clicked() {
@@ -670,9 +695,17 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             wctx.request_repaint();
                                             ctx.request_repaint();
                                         }
-                                        if is_sel {
+                                        let inner = rect.shrink2(Vec2::new(2.0, 1.5));
+                                        let solid_today = is_today && is_sel;
+                                        if solid_today {
+                                            ui.painter().rect_filled(
+                                                inner,
+                                                CornerRadius::same(10),
+                                                p.accent,
+                                            );
+                                        } else if is_sel {
                                             ui.painter().rect(
-                                                rect.shrink(1.5),
+                                                inner,
                                                 CornerRadius::same(10),
                                                 p.accent_soft,
                                                 Stroke::new(1.2_f32, p.accent),
@@ -680,7 +713,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             );
                                         } else if resp.hovered() {
                                             ui.painter().rect_filled(
-                                                rect.shrink(1.5),
+                                                inner,
                                                 CornerRadius::same(10),
                                                 hover_fill,
                                             );
@@ -689,18 +722,30 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         let short_ch =
                                             wd_short.strip_prefix('周').unwrap_or(wd_short);
                                         ui.painter().text(
-                                            Pos2::new(rect.center().x, rect.top() + 11.0),
+                                            Pos2::new(inner.center().x, inner.top() + 10.5),
                                             egui::Align2::CENTER_CENTER,
                                             short_ch,
                                             egui::FontId::proportional(10.0),
-                                            if is_today || is_sel { p.accent } else { p.muted },
+                                            if solid_today {
+                                                Palette::with_alpha(Color32::WHITE, 0.85)
+                                            } else if is_today || is_sel {
+                                                p.accent
+                                            } else {
+                                                p.muted
+                                            },
                                         );
                                         ui.painter().text(
-                                            Pos2::new(rect.center().x, rect.top() + 26.0),
+                                            Pos2::new(inner.center().x, inner.top() + 25.0),
                                             egui::Align2::CENTER_CENTER,
                                             day.day().to_string(),
                                             egui::FontId::proportional(13.0),
-                                            if is_today || is_sel { p.accent } else { p.text },
+                                            if solid_today {
+                                                Color32::WHITE
+                                            } else if is_today || is_sel {
+                                                p.accent
+                                            } else {
+                                                p.text
+                                            },
                                         );
                                         let cnt = app
                                             .cache
@@ -721,9 +766,9 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                 .count();
                                         if cnt > 0 {
                                             ui.painter().circle_filled(
-                                                Pos2::new(rect.center().x, rect.bottom() - 5.5),
-                                                2.2,
-                                                p.accent,
+                                                Pos2::new(inner.center().x, inner.bottom() - 5.0),
+                                                1.8,
+                                                if solid_today { Color32::WHITE } else { p.accent },
                                             );
                                         }
                                     }

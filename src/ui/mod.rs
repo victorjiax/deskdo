@@ -1523,40 +1523,83 @@ pub fn install_lightweight_fonts(ctx: &egui::Context, use_full_system_font: bool
     let mut fonts = egui::FontDefinitions::empty();
     let mut family: Vec<String> = Vec::new();
 
-    // On Windows, prioritize crisp native TrueType Segoe UI (Latin/digits) + Microsoft YaHei UI (CJK)
-    // BEFORE the embedded subsetted OTF font so small sizes (11–14px) stay razor-sharp on HiDPI displays.
-    if use_full_system_font {
-        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-            fonts.font_data.insert(
-                "segoe_ui".to_owned(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            family.push("segoe_ui".to_owned());
+    let win_fonts_dir = std::env::var("WINDIR")
+        .map(|w| format!(r"{w}\Fonts"))
+        .unwrap_or_else(|_| r"C:\Windows\Fonts".to_string());
+
+    let load_system_cjk = |prefer_yahei: bool| -> Option<(String, Vec<u8>)> {
+        let mut candidates: Vec<String> = if prefer_yahei {
+            vec![
+                format!(r"{win_fonts_dir}\msyh.ttc"),
+                format!(r"{win_fonts_dir}\msyh.ttf"),
+                format!(r"{win_fonts_dir}\Deng.ttf"),
+                format!(r"{win_fonts_dir}\simhei.ttf"),
+                format!(r"{win_fonts_dir}\simsun.ttc"),
+            ]
+        } else {
+            // Lightweight fallback order for missing CJK glyphs (e.g. 深圳 / 东莞 / 厦门)
+            vec![
+                format!(r"{win_fonts_dir}\Deng.ttf"),
+                format!(r"{win_fonts_dir}\simhei.ttf"),
+                format!(r"{win_fonts_dir}\msyh.ttc"),
+                format!(r"{win_fonts_dir}\msyh.ttf"),
+                format!(r"{win_fonts_dir}\simsun.ttc"),
+            ]
+        };
+        candidates.push("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".to_string());
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if !bytes.is_empty() {
+                    return Some((path, bytes));
+                }
+            }
         }
-        let cjk_candidates: &[&str] = &[
-            r"C:\Windows\Fonts\msyh.ttc",
-            r"C:\Windows\Fonts\msyh.ttf",
-            r"C:\Windows\Fonts\simhei.ttf",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        ];
-        for path in cjk_candidates {
-            if let Ok(bytes) = std::fs::read(path) {
+        None
+    };
+
+    if use_full_system_font {
+        // Prioritize crisp native TrueType Segoe UI (Latin/digits) + Microsoft YaHei (full CJK)
+        let segoe_path = format!(r"{win_fonts_dir}\segoeui.ttf");
+        if let Ok(bytes) = std::fs::read(&segoe_path) {
+            if !bytes.is_empty() {
                 fonts.font_data.insert(
-                    "system_cjk_full".to_owned(),
+                    "segoe_ui".to_owned(),
                     Arc::new(egui::FontData::from_owned(bytes)),
                 );
-                family.push("system_cjk_full".to_owned());
-                break;
+                family.push("segoe_ui".to_owned());
             }
+        }
+        if let Some((path, bytes)) = load_system_cjk(true) {
+            tracing::info!("Loaded primary system CJK font: {path}");
+            fonts.font_data.insert(
+                "system_cjk_full".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            family.push("system_cjk_full".to_owned());
+        }
+        fonts.font_data.insert(
+            "noto_sc_subset".to_owned(),
+            Arc::new(egui::FontData::from_static(NOTO_SC_SUBSET)),
+        );
+        family.push("noto_sc_subset".to_owned());
+    } else {
+        // Primary embedded lightweight font + full system CJK fallback so rare characters (e.g. 深圳) never render as '?'
+        fonts.font_data.insert(
+            "noto_sc_subset".to_owned(),
+            Arc::new(egui::FontData::from_static(NOTO_SC_SUBSET)),
+        );
+        family.push("noto_sc_subset".to_owned());
+        if let Some((path, bytes)) = load_system_cjk(false) {
+            tracing::info!("Loaded fallback system CJK font: {path}");
+            fonts.font_data.insert(
+                "system_cjk_fallback".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            family.push("system_cjk_fallback".to_owned());
         }
     }
 
-    fonts.font_data.insert(
-        "noto_sc_subset".to_owned(),
-        Arc::new(egui::FontData::from_static(NOTO_SC_SUBSET)),
-    );
-    family.push("noto_sc_subset".to_owned());
-
+    tracing::info!("Installed font stack: {:?}", family);
     fonts
         .families
         .insert(egui::FontFamily::Proportional, family.clone());

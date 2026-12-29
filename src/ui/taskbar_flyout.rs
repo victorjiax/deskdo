@@ -245,7 +245,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         .any(|t| t.is_active() && t.due_date == Some(d));
 
                                     let (rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(cell_w, 26.0),
+                                        Vec2::new(cell_w, 28.0),
                                         Sense::click(),
                                     );
                                     let inner = rect.shrink(2.0);
@@ -279,26 +279,26 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         Palette::with_alpha(p.muted, 0.55)
                                     };
                                     ui.painter().text(
-                                        Pos2::new(inner.center().x, inner.center().y - 1.5),
+                                        Pos2::new(inner.center().x, inner.top() + inner.height() * 0.40),
                                         egui::Align2::CENTER_CENTER,
                                         d.day().to_string(),
-                                        egui::FontId::proportional(11.5),
+                                        egui::FontId::proportional(11.2),
                                         fg,
                                     );
 
                                     if has_ev || has_task {
-                                        let dy = inner.bottom() - 3.5;
+                                        let dy = inner.bottom() - 4.0;
                                         if has_ev && has_task {
                                             ui.painter().circle_filled(
-                                                Pos2::new(inner.center().x - 3.0, dy),
-                                                2.0,
+                                                Pos2::new(inner.center().x - 2.8, dy),
+                                                1.7,
                                                 if is_today { Color32::WHITE } else { p.accent },
                                             );
                                             ui.painter().circle_filled(
-                                                Pos2::new(inner.center().x + 3.0, dy),
-                                                2.0,
+                                                Pos2::new(inner.center().x + 2.8, dy),
+                                                1.7,
                                                 if is_today {
-                                                    Color32::from_rgba_unmultiplied(255, 255, 255, 210)
+                                                    Palette::with_alpha(Color32::WHITE, 0.78)
                                                 } else {
                                                     p.warning
                                                 },
@@ -306,7 +306,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         } else {
                                             ui.painter().circle_filled(
                                                 Pos2::new(inner.center().x, dy),
-                                                2.0,
+                                                1.7,
                                                 if is_today {
                                                     Color32::WHITE
                                                 } else if has_ev {
