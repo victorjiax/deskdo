@@ -92,7 +92,7 @@ impl TaskRecurrence {
     }
 }
 
-/// Priority stored locally (Go2Do-style priority board metadata).
+/// Priority stored locally for DeskDo's priority board & smart sorting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
 pub enum TaskPriority {
     High,
@@ -522,7 +522,7 @@ impl PomodoroState {
     pub fn elapsed_focus_minutes(&self) -> u64 {
         let total = self.focus_minutes * 60;
         let spent = total.saturating_sub(self.remaining_secs);
-        ((spent + 59) / 60).max(1)
+        spent.div_ceil(60).max(1)
     }
 
     pub fn focus_on_task(&mut self, title: String) {

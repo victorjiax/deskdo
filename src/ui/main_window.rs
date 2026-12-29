@@ -2,7 +2,6 @@ use crate::model::{
     CalendarEvent, CalendarLayoutMode, MainTab, SidebarFilter, SyncStatus, TaskItem, TaskPriority,
     TaskQuadrant, TaskRecurrence,
 };
-use crate::nlp::parse_quick_add;
 use crate::platform;
 use crate::storage::strip_metadata_from_notes;
 use crate::theme::{parse_hex_color, Palette};
@@ -1803,10 +1802,10 @@ fn render_unified_top_bar(
                 ui.id().with("deskdo_titlebar_drag"),
                 Sense::click_and_drag(),
             );
-            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                if !platform::begin_main_window_native_drag() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
+            if drag_resp.drag_started_by(egui::PointerButton::Primary)
+                && !platform::begin_main_window_native_drag()
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
             if drag_resp.double_clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
@@ -3242,7 +3241,7 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
     }
 }
 
-fn filtered_tasks<'a>(app: &'a DeskDoApp, today: NaiveDate) -> Vec<&'a TaskItem> {
+fn filtered_tasks(app: &DeskDoApp, today: NaiveDate) -> Vec<&TaskItem> {
     let tomorrow = today + Duration::days(1);
     let q = app.search_query.trim().to_lowercase();
     let show_completed = app.config.show_completed_tasks;
@@ -3340,7 +3339,7 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
         .collect();
     let total_visible = top_items.len() + top_overdue.len();
 
-    // Precompute Go2Do-style summary metrics for the header
+    // Precompute summary metrics for the list header
     let completed_in_view = app
         .cache
         .tasks
@@ -3383,7 +3382,7 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
         chrono::Weekday::Sun => "星期日",
     };
 
-    // Go2Do Editorial Header: Date Eyebrow + Title + Summary Counters + Completed Pill
+    // Editorial Header: Date Eyebrow + Title + Summary Counters + Completed Pill
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -3567,37 +3566,30 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
                     if (enter || clicked) && !app.inline_list_quick_add.trim().is_empty() {
                         let raw = app.inline_list_quick_add.trim().to_string();
                         app.inline_list_quick_add.clear();
-                        let parsed = parse_quick_add(&raw, today);
                         let default_date = match &app.sidebar_filter {
                             SidebarFilter::Today => Some(today),
                             SidebarFilter::Tomorrow => Some(today + Duration::days(1)),
                             _ => None,
                         };
-                        let list_id = if let Some(hint) = &parsed.list_hint {
-                            let low = hint.to_lowercase();
-                            app.cache
-                                .task_lists
-                                .iter()
-                                .find(|l| l.title.to_lowercase().contains(&low))
-                                .map(|l| l.id.clone())
-                                .unwrap_or_else(|| app.cache.ensure_default_list())
-                        } else if let SidebarFilter::List(id) = &app.sidebar_filter {
-                            id.clone()
-                        } else {
-                            app.cache.ensure_default_list()
+                        let fallback_list = match &app.sidebar_filter {
+                            SidebarFilter::List(id) => Some(id.clone()),
+                            _ => None,
                         };
-                        app.cache.add_task(
-                            list_id,
-                            parsed.clean_title,
-                            None,
-                            parsed.due_date.or(default_date),
-                            parsed.time,
-                            parsed.priority.unwrap_or(TaskPriority::Medium),
-                            None,
-                            platform::has_saved_tokens(),
-                        );
-                        app.save_cache();
-                        app.trigger_sync();
+                        if app
+                            .cache
+                            .add_task_from_quick_text(
+                                &raw,
+                                today,
+                                fallback_list,
+                                default_date,
+                                None,
+                                platform::has_saved_tokens(),
+                            )
+                            .is_some()
+                        {
+                            app.save_cache();
+                            app.trigger_sync();
+                        }
                     }
                 });
             });
@@ -4264,7 +4256,7 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                                         ui.set_width(ui.available_width());
                                         ui.horizontal_top(|ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
-                                            // 6-dot drag grip handle (Go2Do style)
+                                            // 6-dot drag grip handle
                                             let (grip_rect, grip_resp) = ui.allocate_exact_size(
                                                 Vec2::new(14.0, 18.0),
                                                 Sense::drag(),
@@ -4623,29 +4615,21 @@ fn render_matrix_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today:
                                     {
                                         let raw = app.matrix_quick_inputs[q_idx].trim().to_string();
                                         app.matrix_quick_inputs[q_idx].clear();
-                                        let parsed = parse_quick_add(&raw, today);
-                                        let prio = parsed.priority.unwrap_or(match q {
-                                            TaskQuadrant::Q1UrgentImportant => TaskPriority::High,
-                                            TaskQuadrant::Q2NotUrgentImportant
-                                            | TaskQuadrant::Q3UrgentNotImportant => {
-                                                TaskPriority::Medium
-                                            }
-                                            TaskQuadrant::Q4Neither => TaskPriority::Low,
-                                        });
-                                        let list_id = app.cache.ensure_default_list();
-                                        app.cache.add_task_in_quadrant(
-                                            list_id,
-                                            parsed.clean_title,
-                                            None,
-                                            parsed.due_date.or(Some(today)),
-                                            parsed.time,
-                                            prio,
-                                            q,
-                                            None,
-                                            platform::has_saved_tokens(),
-                                        );
-                                        app.save_cache();
-                                        app.trigger_sync();
+                                        if app
+                                            .cache
+                                            .add_task_from_quick_text(
+                                                &raw,
+                                                today,
+                                                None,
+                                                Some(today),
+                                                Some(q),
+                                                platform::has_saved_tokens(),
+                                            )
+                                            .is_some()
+                                        {
+                                            app.save_cache();
+                                            app.trigger_sync();
+                                        }
                                     }
                                 });
                             });
@@ -5532,7 +5516,7 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                             }
                         }
 
-                        // ── Go2Do-style Unscheduled Tasks section with 1-click schedule to selected day ──
+                        // ── Unscheduled Tasks section with 1-click schedule to selected day ──
                         let unscheduled: Vec<_> = app
                             .cache
                             .sorted_tasks(|t| t.is_active() && t.due_date.is_none())
@@ -6149,7 +6133,7 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
                 }
             });
 
-            // Go2Do-style auto-sync footer inside detail drawer
+            // Auto-sync footer inside detail drawer
             ui.add_space(12.0);
             paint_hairline(ui, p.hairline);
             ui.add_space(6.0);

@@ -97,7 +97,7 @@ pub fn apply_main_window_chrome(is_dark: bool, bg_rgb: (u8, u8, u8)) -> bool {
 }
 
 /// Clips a borderless Win32 window to a true DPI-scaled rounded rectangle using `CreateRoundRectRgn`
-/// + `SetWindowRgn` so desktop widgets & flyouts NEVER display harsh square corners on Win10/11!
+/// and `SetWindowRgn` so desktop widgets & flyouts never display square corners on Win10/11.
 /// Uses 0 KB extra RAM. Safe to call whenever widget dimensions change.
 pub fn apply_window_round_region(window_title: &str, corner_radius_logical: f32) -> bool {
     unsafe {
@@ -152,30 +152,6 @@ pub fn primary_work_area_logical() -> Option<(f32, f32, f32, f32)> {
             rect.top as f32 / scale,
             (rect.right - rect.left) as f32 / scale,
             (rect.bottom - rect.top) as f32 / scale,
-        ))
-    }
-}
-
-/// Returns the primary Windows taskbar rectangle `(left, top, width, height)` in logical pixels
-/// so the optional Taskbar Rolling Capsule can dock cleanly inside the taskbar strip.
-pub fn primary_taskbar_rect_logical() -> Option<(f32, f32, f32, f32)> {
-    unsafe {
-        let cls = to_wide_null("Shell_TrayWnd");
-        let hwnd = FindWindowW(cls.as_ptr(), null());
-        if hwnd.is_null() {
-            return None;
-        }
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd, &mut rect) == 0 {
-            return None;
-        }
-        let dpi = GetDpiForWindow(hwnd);
-        let scale = if dpi >= 72 { dpi as f32 / 96.0 } else { 1.0 };
-        Some((
-            rect.left as f32 / scale,
-            rect.top as f32 / scale,
-            (rect.right - rect.left).max(1) as f32 / scale,
-            (rect.bottom - rect.top).max(1) as f32 / scale,
         ))
     }
 }
@@ -235,40 +211,6 @@ pub fn apply_flyout_window_style(window_title: &str, is_dark: bool, corner_radiu
             SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
         );
         let _ = windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
-        true
-    }
-}
-
-/// Applies non-activating topmost pill styling to the optional Windows Taskbar Rolling Capsule.
-pub fn apply_taskbar_capsule_style(window_title: &str, is_dark: bool, corner_radius: f32) -> bool {
-    unsafe {
-        let hwnd = find_widget_hwnd(window_title);
-        if hwnd.is_null() {
-            return false;
-        }
-        let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        ex_style |= (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize;
-        ex_style &= !(WS_EX_APPWINDOW as isize);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
-
-        let dark_val: i32 = if is_dark { 1 } else { 0 };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            (&dark_val as *const i32).cast(),
-            std::mem::size_of::<i32>() as u32,
-        );
-        let _ = apply_hwnd_round_region(hwnd, corner_radius);
-
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
-        );
         true
     }
 }

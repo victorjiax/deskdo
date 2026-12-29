@@ -412,7 +412,7 @@ fn friendly_google_error(service: &str, raw: &str) -> String {
         || lower.contains("is disabled")
     {
         return format!(
-            "{service} 未在你的 Google Cloud 项目中启用（403）— 请打开「设置 → Google 账号与同步」点击 ①/② 一键启用该 API 后等待 1 分钟重试。"
+            "{service} 未在你的 Google Cloud 项目中启用（403）— 请打开「设置 → Google 账号与同步」点击 1/2 一键启用该 API 后等待 1 分钟重试。"
         );
     }
     if lower.contains("401") || lower.contains("invalid_grant") || lower.contains("unauthenticated") {

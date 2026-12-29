@@ -18,7 +18,7 @@ fn save_tokens_to_target(
     let mut user = to_wide_null(user_name);
     let mut blob = serde_json::to_vec(tokens).map_err(|e| e.to_string())?;
 
-    let mut cred = CREDENTIALW {
+    let cred = CREDENTIALW {
         Flags: 0,
         Type: CRED_TYPE_GENERIC,
         TargetName: target.as_mut_ptr(),
@@ -36,7 +36,7 @@ fn save_tokens_to_target(
         UserName: user.as_mut_ptr(),
     };
 
-    let ok = unsafe { CredWriteW(&mut cred, 0) };
+    let ok = unsafe { CredWriteW(&cred, 0) };
     if ok == 0 {
         return Err("CredWriteW failed to store credentials in Windows Credential Manager".into());
     }

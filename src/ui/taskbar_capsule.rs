@@ -28,6 +28,7 @@ pub fn sync_embedded_taskbar_capsule(app: &mut DeskDoApp, ctx: &egui::Context, p
             dock_left: cfg.dock == TaskbarCapsuleDock::TaskbarLeft,
             offset_x: cfg.offset_x,
             is_dark: p.is_dark,
+            is_zh: app.i18n().is_zh(),
             dot_rgb: c32_rgb(p.accent),
             text: String::new(),
             bg_rgb: c32_rgb(p.sidebar_bg),
@@ -146,8 +147,8 @@ pub fn sync_embedded_taskbar_capsule(app: &mut DeskDoApp, ctx: &egui::Context, p
     }
     let current = &slides[app.capsule_ticker_index % slides.len()];
 
-    // Match Windows system dark/light taskbar tone naturally
-    let taskbar_dark = platform::detect_system_dark_mode();
+    // Match Windows taskbar theme (`SystemUsesLightTheme`) rather than app theme!
+    let taskbar_dark = platform::detect_taskbar_dark_mode();
     let (bg_rgb, border_rgb, text_rgb) = if taskbar_dark {
         ((36, 40, 48), (64, 70, 82), (240, 244, 249))
     } else {
@@ -159,6 +160,7 @@ pub fn sync_embedded_taskbar_capsule(app: &mut DeskDoApp, ctx: &egui::Context, p
         dock_left: cfg.dock == TaskbarCapsuleDock::TaskbarLeft,
         offset_x: cfg.offset_x,
         is_dark: taskbar_dark,
+        is_zh: i18n.is_zh(),
         dot_rgb: c32_rgb(current.dot_color),
         text: current.text.clone(),
         bg_rgb,

@@ -23,7 +23,7 @@ pub const GOOGLE_TASKS_API_URL: &str =
 
 /// Optional build-time default Desktop OAuth Client ID/Secret (set via CI secrets
 /// `DESKDO_DEFAULT_GOOGLE_CLIENT_ID` / `DESKDO_DEFAULT_GOOGLE_CLIENT_SECRET` so official
-/// releases work with 0-config 1-click browser sign-in, just like Go2Do & DeskCal).
+/// releases work with 0-config 1-click browser sign-in out of the box).
 pub fn builtin_google_client_id() -> Option<&'static str> {
     option_env!("DESKDO_DEFAULT_GOOGLE_CLIENT_ID")
         .map(str::trim)
@@ -129,7 +129,7 @@ pub fn auto_detect_credentials_in_downloads(
     }
 
     // Prefer newest downloaded credential file
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
     for (_, path) in candidates {
         if let Ok(content) = std::fs::read_to_string(&path) {
             if let Some((id, secret)) = parse_google_credentials_json(&content) {

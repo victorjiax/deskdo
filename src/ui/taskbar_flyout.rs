@@ -1,7 +1,6 @@
 //! DeskDo Taskbar Calendar Flyout — anchors right above the Windows taskbar clock,
 //! combining Mini Month Calendar, Selected Day Tasks & Events, Embedded Pomodoro Focus, and Weather.
 
-use crate::model::{TaskPriority, TaskQuadrant};
 use crate::platform::{self, FLYOUT_WINDOW_TITLE};
 use crate::theme::{parse_hex_color, Palette};
 use crate::ui::components::{circular_checkbox, icon_button};
@@ -37,6 +36,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         .with_inner_size(Vec2::new(w, h));
 
     let mut close_flyout = false;
+    let mut closed_by_blur = false;
     let mut open_main_requested = false;
 
     ctx.show_viewport_immediate(vp_id, builder, |fctx, _class| {
@@ -55,7 +55,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
             fctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
-        // Dismiss on Escape or clicking outside after 400ms open grace window
+        // Dismiss on Escape or clicking outside after 450ms open grace window
         if fctx.input(|i| i.key_pressed(egui::Key::Escape) || i.viewport().close_requested()) {
             close_flyout = true;
         }
@@ -64,6 +64,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
             .is_some_and(|t| t.elapsed() > StdDuration::from_millis(450));
         if grace_passed && fctx.input(|i| i.viewport().focused == Some(false)) {
             close_flyout = true;
+            closed_by_blur = true;
         }
 
         // Refresh clock every 15 seconds while open
@@ -378,23 +379,23 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             )
                             .clicked();
                             if (enter || click) && !app.flyout_quick_input.trim().is_empty() {
-                                let title = app.flyout_quick_input.trim().to_string();
+                                let raw = app.flyout_quick_input.trim().to_string();
                                 app.flyout_quick_input.clear();
-                                let list_id = app.cache.ensure_default_list();
-                                let q = TaskQuadrant::infer(TaskPriority::Medium, Some(sel), today);
-                                app.cache.add_task_in_quadrant(
-                                    list_id,
-                                    title,
-                                    None,
-                                    Some(sel),
-                                    None,
-                                    TaskPriority::Medium,
-                                    q,
-                                    None,
-                                    platform::has_saved_tokens(),
-                                );
-                                app.save_cache();
-                                app.trigger_all_syncs();
+                                if app
+                                    .cache
+                                    .add_task_from_quick_text(
+                                        &raw,
+                                        today,
+                                        None,
+                                        Some(sel),
+                                        None,
+                                        platform::has_saved_tokens(),
+                                    )
+                                    .is_some()
+                                {
+                                    app.save_cache();
+                                    app.trigger_all_syncs();
+                                }
                             }
                         });
                     });
@@ -567,6 +568,11 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         app.flyout_open = false;
         app.flyout_style_applied = false;
         app.flyout_opened_at = None;
+        app.flyout_closed_at = if closed_by_blur {
+            Some(Instant::now())
+        } else {
+            None
+        };
     }
     if open_main_requested {
         app.show_and_focus_main(ctx);
@@ -577,47 +583,70 @@ fn render_flyout_weather_card(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette
     let i18n = app.i18n();
     let use_f = app.config.weather.use_fahrenheit;
     let snap = app.cache.weather.clone();
-    let frame_resp = egui::Frame::NONE
-        .fill(p.card_bg)
-        .stroke(Stroke::new(1.0_f32, p.hairline))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if let Some(w) = snap {
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    paint_icon(ui.painter(), ir, w.icon(), p.warning);
-                    ui.label(
-                        RichText::new(format!(
-                            "{} {}",
-                            w.city_name,
-                            w.format_temp(use_f)
-                        ))
-                        .size(11.5)
-                        .strong()
-                        .color(p.text),
-                    );
-                    ui.label(
-                        RichText::new(w.condition_label(i18n.is_zh()))
-                            .size(11.0)
-                            .color(p.muted),
-                    );
-                } else {
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                    paint_icon(ui.painter(), ir, Icon::CloudSun, p.muted);
-                    ui.label(
-                        RichText::new(i18n.pick("天气", "Weather"))
-                            .size(11.0)
-                            .color(p.muted),
-                    );
-                }
-            });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_text(i18n.pick("点击刷新实时天气", "Click to refresh live weather"));
-    if frame_resp.clicked() {
+    let (icon, icon_col, text, hover_tip) = if let Some(w) = snap {
+        let temp = w.format_temp(use_f);
+        let cond = w.condition_label(i18n.is_zh());
+        let label = format!("{} {temp}", w.city_name);
+        let tip = if i18n.is_zh() {
+            format!(
+                "{} {} · {}（点击刷新实时天气）",
+                w.city_name, temp, cond
+            )
+        } else {
+            format!(
+                "{} {} · {} (Click to refresh live weather)",
+                w.city_name, temp, cond
+            )
+        };
+        (w.icon(), p.warning, label, tip)
+    } else {
+        (
+            Icon::CloudSun,
+            p.muted,
+            i18n.pick("天气", "Weather").to_string(),
+            i18n.pick("点击刷新实时天气", "Click to refresh live weather")
+                .to_string(),
+        )
+    };
+
+    // Custom-painted 24px pill: strictly left-to-right even inside a right_to_left parent,
+    // and vertically aligned pixel-for-pixel with the 24px action buttons beside it.
+    let font = egui::FontId::proportional(11.5);
+    let galley = ui.painter().layout_no_wrap(text, font, p.text);
+    let max_text_w = 132.0_f32;
+    let text_w = galley.size().x.min(max_text_w);
+    let pill_w = (8.0 + 13.0 + 5.0 + text_w + 8.0).clamp(62.0, 166.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(pill_w, 24.0), Sense::click());
+    let bg = if resp.hovered() {
+        p.card_hover
+    } else {
+        p.card_bg
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(10),
+        bg,
+        Stroke::new(1.0_f32, p.hairline),
+        StrokeKind::Inside,
+    );
+    let icon_rect = egui::Rect::from_center_size(
+        Pos2::new(rect.left() + 8.0 + 6.5, rect.center().y),
+        Vec2::splat(13.0),
+    );
+    paint_icon(ui.painter(), icon_rect, icon, icon_col);
+    let text_clip = egui::Rect::from_min_max(
+        Pos2::new(icon_rect.right() + 5.0, rect.top()),
+        Pos2::new(rect.right() - 7.0, rect.bottom()),
+    );
+    let text_pos = Pos2::new(
+        text_clip.left(),
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter()
+        .with_clip_rect(text_clip)
+        .galley(text_pos, galley, p.text);
+
+    if resp.on_hover_text(hover_tip).clicked() {
         app.trigger_weather_refresh();
     }
 }
@@ -733,11 +762,20 @@ pub fn toggle_flyout(app: &mut DeskDoApp) {
         app.flyout_open = false;
         app.flyout_style_applied = false;
         app.flyout_opened_at = None;
+        app.flyout_closed_at = None;
     } else {
+        if app
+            .flyout_closed_at
+            .is_some_and(|t| t.elapsed() < StdDuration::from_millis(350))
+        {
+            app.flyout_closed_at = None;
+            return;
+        }
         let today = Local::now().date_naive();
         app.flyout_open = true;
         app.flyout_style_applied = false;
         app.flyout_opened_at = Some(Instant::now());
+        app.flyout_closed_at = None;
         app.flyout_selected_date = today;
         app.flyout_calendar_month =
             NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);

@@ -59,7 +59,8 @@ static PILL_HWND: AtomicUsize = AtomicUsize::new(0);
 static PILL_CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 static PILL_HOVERED: AtomicBool = AtomicBool::new(false);
 static PILL_STATE: OnceLock<Mutex<EmbeddedTaskbarState>> = OnceLock::new();
-static LAST_LAYOUT: OnceLock<Mutex<(usize, i32, i32, i32, i32)>> = OnceLock::new();
+type PillLayoutKey = (usize, i32, i32, i32, i32);
+static LAST_LAYOUT: OnceLock<Mutex<PillLayoutKey>> = OnceLock::new();
 
 fn rgb_to_colorref(rgb: (u8, u8, u8)) -> u32 {
     ((rgb.2 as u32) << 16) | ((rgb.1 as u32) << 8) | (rgb.0 as u32)
@@ -141,8 +142,8 @@ unsafe fn compute_embedded_rect(
     Some((x, y, w, h))
 }
 
-/// Applies the Win11-required ordering: `SetParent(hwnd, shell_tray)` FIRST, THEN `WS_EX_LAYERED`
-/// + `SetLayeredWindowAttributes(..., 255, LWA_ALPHA)` so DWM composites above XAML taskbar and
+/// Applies the Win11-required ordering: `SetParent(hwnd, shell_tray)` first, then `WS_EX_LAYERED`
+/// and `SetLayeredWindowAttributes(..., 255, LWA_ALPHA)` so DWM composites above XAML taskbar and
 /// forwards all mouse events cleanly.
 unsafe fn attach_to_shell_tray_and_enable_layering(hwnd: HWND, shell_tray: HWND) {
     // 1. Switch style from WS_POPUP -> WS_CHILD before/during SetParent
@@ -186,6 +187,9 @@ pub unsafe fn sync_embedded_pill_on_tray_thread() {
 
     let shell_tray = find_shell_tray_hwnd();
     if shell_tray.is_null() {
+        return;
+    }
+    if windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(shell_tray) == 0 {
         return;
     }
 
@@ -286,10 +290,8 @@ pub unsafe fn sync_embedded_pill_on_tray_thread() {
             SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
         );
         let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h);
-        if !rgn.is_null() {
-            if SetWindowRgn(hwnd, rgn, 1) == 0 {
-                DeleteObject(rgn);
-            }
+        if !rgn.is_null() && SetWindowRgn(hwnd, rgn, 1) == 0 {
+            DeleteObject(rgn);
         }
     } else if !GetWindow(hwnd, GW_HWNDPREV).is_null() {
         // Keep pill above Win11's DesktopWindowContentBridge if Explorer re-ordered children
@@ -325,24 +327,51 @@ unsafe fn show_pill_context_menu(hwnd: HWND) {
     if menu.is_null() {
         return;
     }
-    let dock_left = current_state().map(|s| s.dock_left).unwrap_or(false);
+    let (dock_left, is_zh) = current_state()
+        .map(|s| (s.dock_left, s.is_zh))
+        .unwrap_or((false, true));
     let add_item = |id: usize, label: &str| {
         let w = to_wide_null(label);
         AppendMenuW(menu, MF_STRING, id, w.as_ptr());
     };
-    add_item(PILL_MENU_OPEN_FLYOUT, "展开日历与待办面板");
-    add_item(PILL_MENU_NEXT_SLIDE, "切换到下一条");
     add_item(
-        PILL_MENU_TOGGLE_DOCK,
-        if dock_left {
-            "移动到系统托盘左侧"
+        PILL_MENU_OPEN_FLYOUT,
+        if is_zh {
+            "展开日历与待办面板"
         } else {
-            "移动到任务栏左侧"
+            "Open Calendar & Tasks Flyout"
         },
     );
-    add_item(PILL_MENU_OPEN_MAIN, "打开 DeskDo 主窗口");
+    add_item(
+        PILL_MENU_NEXT_SLIDE,
+        if is_zh { "切换到下一条" } else { "Next Item" },
+    );
+    add_item(
+        PILL_MENU_TOGGLE_DOCK,
+        match (dock_left, is_zh) {
+            (true, true) => "移动到系统托盘左侧",
+            (false, true) => "移动到任务栏左侧",
+            (true, false) => "Dock Left of System Tray",
+            (false, false) => "Dock at Left of Taskbar",
+        },
+    );
+    add_item(
+        PILL_MENU_OPEN_MAIN,
+        if is_zh {
+            "打开 DeskDo 主窗口"
+        } else {
+            "Open DeskDo Main Window"
+        },
+    );
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    add_item(PILL_MENU_HIDE, "关闭内嵌任务栏胶囊");
+    add_item(
+        PILL_MENU_HIDE,
+        if is_zh {
+            "关闭内嵌任务栏胶囊"
+        } else {
+            "Hide Embedded Taskbar Pill"
+        },
+    );
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -377,6 +406,7 @@ unsafe fn paint_embedded_pill(hwnd: HWND) {
         dock_left: false,
         offset_x: 0,
         is_dark: true,
+        is_zh: true,
         dot_rgb: (16, 185, 129),
         text: "DeskDo".to_string(),
         bg_rgb: (32, 36, 44),
@@ -396,7 +426,7 @@ unsafe fn paint_embedded_pill(hwnd: HWND) {
         state.bg_rgb
     };
     let bg_brush = CreateSolidBrush(rgb_to_colorref(bg_rgb));
-    let border_pen = CreatePen(PS_SOLID as i32, 1, rgb_to_colorref(state.border_rgb));
+    let border_pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(state.border_rgb));
     let old_brush = SelectObject(mem_dc, bg_brush);
     let old_pen = SelectObject(mem_dc, border_pen);
     RoundRect(mem_dc, 0, 0, w, h, h, h);
@@ -408,7 +438,7 @@ unsafe fn paint_embedded_pill(hwnd: HWND) {
     let dot_cx = (13.0 * scale).round() as i32;
     let dot_cy = h / 2;
     let dot_brush = CreateSolidBrush(rgb_to_colorref(state.dot_rgb));
-    let dot_pen = CreatePen(PS_SOLID as i32, 1, rgb_to_colorref(state.dot_rgb));
+    let dot_pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(state.dot_rgb));
     SelectObject(mem_dc, dot_brush);
     SelectObject(mem_dc, dot_pen);
     Ellipse(

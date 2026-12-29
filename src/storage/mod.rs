@@ -453,8 +453,43 @@ impl CachedData {
         parent_id: Option<String>,
         enqueue_sync: bool,
     ) -> TaskItem {
+        self.add_task_with_options(
+            list_id,
+            title,
+            notes,
+            due_date,
+            reminder_time,
+            priority,
+            quadrant,
+            TaskRecurrence::None,
+            parent_id,
+            enqueue_sync,
+        )
+    }
+
+    /// Creates a task atomically with priority, quadrant, reminder time, and recurrence
+    /// embedded directly into Google Tasks `notes` in a single `CreateTask` sync op.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_task_with_options(
+        &mut self,
+        list_id: String,
+        title: String,
+        notes: Option<String>,
+        due_date: Option<NaiveDate>,
+        reminder_time: Option<NaiveTime>,
+        priority: TaskPriority,
+        quadrant: TaskQuadrant,
+        recurrence: TaskRecurrence,
+        parent_id: Option<String>,
+        enqueue_sync: bool,
+    ) -> TaskItem {
         let local_id = format!("local-task-{}", Uuid::new_v4());
-        let notes_with_meta = merge_metadata_into_notes(notes, reminder_time, Some(quadrant));
+        let notes_with_meta = merge_metadata_into_notes_with_recurrence(
+            notes,
+            reminder_time,
+            Some(quadrant),
+            recurrence,
+        );
         let task = TaskItem {
             id: local_id.clone(),
             list_id: list_id.clone(),
@@ -469,7 +504,7 @@ impl CachedData {
             position: None,
             priority,
             quadrant,
-            recurrence: TaskRecurrence::None,
+            recurrence,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -478,6 +513,9 @@ impl CachedData {
         self.local_quadrants.insert(local_id.clone(), quadrant);
         if let Some(t) = reminder_time {
             self.local_reminder_times.insert(local_id.clone(), t);
+        }
+        if recurrence != TaskRecurrence::None {
+            self.local_recurrences.insert(local_id.clone(), recurrence);
         }
         self.tasks.push(task.clone());
         if enqueue_sync && !self.is_demo_data {
@@ -491,6 +529,78 @@ impl CachedData {
             });
         }
         task
+    }
+
+    /// Unified natural-language quick-add entry point used across the main list bar,
+    /// matrix cards, desktop calendar widget, quadrant widget, and taskbar flyout.
+    /// Consistently parses date, time, recurrence, priority, quadrant (`!q1..q4`), and `#list`.
+    pub fn add_task_from_quick_text(
+        &mut self,
+        raw: &str,
+        today: NaiveDate,
+        fallback_list_id: Option<String>,
+        fallback_due: Option<NaiveDate>,
+        default_quadrant: Option<TaskQuadrant>,
+        enqueue_sync: bool,
+    ) -> Option<TaskItem> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let parsed = crate::nlp::parse_quick_add(trimmed, today);
+        let title = if parsed.clean_title.trim().is_empty() {
+            trimmed.to_string()
+        } else {
+            parsed.clean_title
+        };
+        let list_id = if let Some(hint) = &parsed.list_hint {
+            let low = hint.to_lowercase();
+            self.task_lists
+                .iter()
+                .find(|l| l.title.to_lowercase().contains(&low))
+                .map(|l| l.id.clone())
+                .or(fallback_list_id)
+                .unwrap_or_else(|| self.ensure_default_list())
+        } else {
+            fallback_list_id.unwrap_or_else(|| self.ensure_default_list())
+        };
+        let due_date = parsed.due_date.or(fallback_due);
+        let target_q = parsed
+            .quadrant
+            .or(default_quadrant)
+            .unwrap_or_else(|| {
+                TaskQuadrant::infer(
+                    parsed.priority.unwrap_or(TaskPriority::Medium),
+                    due_date,
+                    today,
+                )
+            });
+        let priority = parsed.priority.unwrap_or_else(|| {
+            if parsed.quadrant.is_some() || default_quadrant.is_some() {
+                match target_q {
+                    TaskQuadrant::Q1UrgentImportant => TaskPriority::High,
+                    TaskQuadrant::Q2NotUrgentImportant | TaskQuadrant::Q3UrgentNotImportant => {
+                        TaskPriority::Medium
+                    }
+                    TaskQuadrant::Q4Neither => TaskPriority::Low,
+                }
+            } else {
+                TaskPriority::Medium
+            }
+        });
+        let recurrence = parsed.recurrence.unwrap_or(TaskRecurrence::None);
+        Some(self.add_task_with_options(
+            list_id,
+            title,
+            None,
+            due_date,
+            parsed.time,
+            priority,
+            target_q,
+            recurrence,
+            None,
+            enqueue_sync,
+        ))
     }
 
     pub fn set_task_status(
@@ -911,15 +1021,15 @@ impl CachedData {
         true
     }
 
-    pub fn sorted_tasks<'a>(&'a self, filter: impl Fn(&TaskItem) -> bool) -> Vec<&'a TaskItem> {
+    pub fn sorted_tasks(&self, filter: impl Fn(&TaskItem) -> bool) -> Vec<&TaskItem> {
         self.sorted_tasks_by(crate::model::TaskSortMode::Smart, filter)
     }
 
-    pub fn sorted_tasks_by<'a>(
-        &'a self,
+    pub fn sorted_tasks_by(
+        &self,
         mode: crate::model::TaskSortMode,
         filter: impl Fn(&TaskItem) -> bool,
-    ) -> Vec<&'a TaskItem> {
+    ) -> Vec<&TaskItem> {
         let mut out: Vec<&TaskItem> = self.tasks.iter().filter(|t| filter(t)).collect();
         out.sort_by(|a, b| {
             let done_ord = a.is_completed().cmp(&b.is_completed());

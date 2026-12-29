@@ -1,27 +1,28 @@
 # DeskDo
 
-**DeskDo** 是一款 100% **纯 Rust** 编写的开源 Windows 桌面工具与桌面插件，融合了 **[Go2Do](https://go2do.app/)** 的 Google Tasks / Calendar 工作区体验与 **[DeskCal](https://taekit93.github.io/deskcal/)** 的桌面底层透明日历插件形态。
+**DeskDo** 是一款 100% **纯 Rust** 编写的开源、单文件便携式 Windows 日历与待办工作区，原生集成了 **Google Tasks / Google Calendar 双向同步**、**桌面透明小组件（月/周/天日历 + 艾森豪威尔四象限）**、**任务栏日历浮窗**、**Win32 原生内嵌任务栏胶囊**、**番茄专注**与**实时天气**。
 
-- **零 Electron / 零 WebView2 / 零 Node.js / 零中转服务器**：单文件 ~5.7 MB `.exe` 直连 Google API。
-- **极致轻量与现代美学**：内置 824 KB 静态裁切 `Noto Sans SC` 字库（零堆分配，替代 24 MB 系统字库）、纯 Rust `egui::Painter` 矢量图标、零 MSAA/深度缓冲、单线程懒加载 Tokio/HTTP 与 Windows 工作集自动回收；内嵌多分辨率 `.ico` 图标（任务栏 / 资源管理器 / 托盘全覆盖）。
-- **隐私优先**：OAuth 令牌通过 Windows DPAPI 加密存储在 **Windows 凭据管理器**；本地缓存采用原子写入 + `.bak` 自动备份。
+- **极致轻巧，零运行依赖**：零 Electron / 零 WebView2 / 零 Node.js / 零中转服务器，单文件 ~6.5 MB `deskdo.exe` 直连 Google API，支持绿色便携数据目录（默认保存在 `.exe` 同级 `deskdo_data/`）。
+- **低内存与清晰渲染**：内置静态裁切中文字库 + 自动回退 Windows 系统 CJK 字库（完整覆盖全部中文城市与生僻字）、纯 Rust `egui::Painter` 矢量图标、原生 High-DPI 感知与工作集自动回收。
+- **隐私优先**：OAuth 令牌通过 Windows DPAPI 加密存储在 **Windows 凭据管理器**；本地缓存采用原子写入 + `.bak` 自动备份，离线可完整使用，联网后自动按队列同步。
 
 ## 核心特性
 
-### 1. Go2Do 风格主工作区
-- **多视图切换**：清单视图（List）、高/中/低优先级看板（Priority Board）、完整月历与当日议程视图（Calendar）。
-- **智能视图与多清单**：今天 / 明天 / 已逾期 / 全部任务 / 已完成归档（支持恢复）、自定义多列表与即时搜索（`Ctrl+F`）。
-- **自然语言快速添加（`Ctrl+N` / 全局 `Ctrl+Alt+N`）**：
-  - 支持中英文及数字日期时间解析（如 `明天下午三点半开会 #工作 !高`、`Send proposal tomorrow at 9 am #Work`、`12月28日 提交报销`）。
-  - `#清单` 自动匹配、`!高/!中/!低` 优先级识别，支持直接创建 Google Tasks 或 Google 日历日程。
-- **离线优先与队列同步**：断网时可正常浏览和编辑本地缓存任务，所有变更写入待同步队列，联网后自动按顺序推送到 Google。
-- **支持 Chat / Docs 分配任务**：拉取 `showAssigned=true`，标注来自 Google Chat / Google Docs 的待办。
+### 1. 现代一体化主工作区
+- **五大视图**：清单（List）、四象限矩阵（Matrix）、高/中/低优先级看板（Board）、高密度月/周日历（Calendar）、番茄专注（Focus）。
+- **今日概览侧边栏**：支持收起为极简数字轨道（仅展示任务量），展开态提供可点击跳转的今日完成进度、下一场日程与专注状态卡。
+- **全入口统一自然语言添加（`Ctrl+N` / 全局 `Ctrl+Alt+N` / 主清单 / 四象限 / 桌面组件 / 任务栏浮窗）**：
+  - 支持免空格 24 小时制与口语时间（如 `明天14:30开会 #工作 !高`、`明早9点健身 每天 !q2`、`3天后提交报销`、`12-30 复盘`）。
+  - 自动解析截止日期、提醒时间、重复规则（每天/工作日/每周/每月）、优先级（`!高/!中/!低`）、四象限（`!q1..q4`）与 `#清单` 归属。
+- **Google 双向同步 + 只读 ICS 日历订阅**：支持一键浏览器 OAuth 2.0 (PKCE) 登录，兼容 Google Chat / Docs 分配任务，并支持订阅任意 `.ics` 公共/工作日历（自动提取 Zoom/Teams/Meet 会议链接）。
 
-### 2. DeskCal 风格 Windows 桌面插件
-- **贴附桌面底层**：通过纯 Rust `windows-sys` 调用 Win32 API（`WS_EX_TOOLWINDOW` + `GWLP_HWNDPARENT` 挂靠桌面宿主 + `HWND_BOTTOM`），不占任务栏和 `Alt+Tab`，不遮挡日常窗口，且按下 `Win+D` 显示桌面时依然可见。
-- **月历彩点 + 当日日程 + 原地勾选**：支持多日历颜色圆点、点击日期查看时间轴、插件内直接勾选待办（带 3 秒撤销倒计时）以及直接回车新增任务。
-- **高度可定制**：6 套主题（Dark / Light / Midnight / Forest / Rose / Paper）、6 种强调色、45%–100% 透明度滑块、字体缩放、隐藏顶栏极简模式、位置锁定与锁定时鼠标穿透。
-- **原生系统托盘与开机自启**：纯 Win32 `Shell_NotifyIconW` 托盘图标 + 右键菜单，免管理员权限写入 `HKCU\...\Run` 实现开机静默自启（`--minimized`）。
+### 2. 任务栏日历浮窗与 Win32 原生内嵌胶囊
+- **任务栏日历浮窗（`Alt+C` / 托盘单击 / 接管系统时钟点击）**：锚定在 Windows 右下角，一屏集成迷你月历、当日日程与待办、自然语言快添、内嵌番茄钟与实时天气。
+- **纯 Win32 原生内嵌任务栏胶囊（`WS_CHILD` 挂靠 `Shell_TrayWnd`）**：无需额外 OpenGL 上下文（< 0.2 MB 内存），轮播展示专注倒计时、实时天气、下场日程与今日待办，自动跟随 Windows 任务栏明暗主题（`SystemUsesLightTheme`），支持左键展开浮窗、中键切条、右键菜单切换停靠位置。
+
+### 3. 桌面底层透明小组件
+- **桌面日历插件（支持月 / 周 / 天三种视图实时切换）** 与 **桌面四象限待办插件**：纯 Rust `windows-sys` 挂靠桌面底层，不占任务栏与 `Alt+Tab`，按下 `Win+D` 显示桌面时依然常驻；支持拖动、四角缩放、透明度调节、位置锁定与鼠标穿透。
+- **多主题与透明度**：支持多套深/浅色主题与强调色（含自动跟随 Windows 主题与壁纸强调色）、主窗口与桌面插件独立透明度调节、原生系统托盘与免管理员权限开机自启（`--minimized`）。
 
 ## 快速构建与运行
 
@@ -30,7 +31,7 @@
 cargo run --release
 ```
 
-### 在 Linux 上交叉编译 Windows x64 可执行文件
+### 在 Linux 上交叉编译 Windows x64 单文件版本
 ```bash
 rustup target add x86_64-pc-windows-gnu
 sudo apt-get install mingw-w64
@@ -45,7 +46,7 @@ cargo test
 
 ## Google OAuth 配置
 
-首次启动默认进入**演示模式**，可直接体验主工作区与桌面插件。连接自己的 Google 账号只需在 Google Cloud Console 创建一个免费的桌面应用 OAuth Client ID，详细步骤见 [`docs/GOOGLE_OAUTH_SETUP.md`](docs/GOOGLE_OAUTH_SETUP.md)。
+首次启动默认进入**演示模式**，离线即可体验全部工作区、桌面组件与任务栏浮窗功能。如需同步个人 Google Tasks / Calendar，可在设置中一键连接 Google 账号，或参考 [`docs/GOOGLE_OAUTH_SETUP.md`](docs/GOOGLE_OAUTH_SETUP.md) 配置自定义 OAuth Client ID。
 
 ## 开源协议
 

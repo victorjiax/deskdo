@@ -500,7 +500,7 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::model::PomodoroRecord;
 
     // 1. Version incremented cleanly to 0.4.0
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.3");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.4");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -522,11 +522,13 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     assert!((reloaded_cfg.ui_zoom - 1.15).abs() < 1e-5);
 
     // 3. Extreme or NaN opacity / zoom values also sanitize cleanly
-    let mut broken_cfg = AppConfig::default();
-    broken_cfg.main_window_opacity = 0.05;
+    let mut broken_cfg = AppConfig {
+        main_window_opacity: 0.05,
+        ui_zoom: 3.0,
+        ..AppConfig::default()
+    };
     broken_cfg.widget.opacity = f32::NAN;
     broken_cfg.quadrant_widget.opacity = -0.5;
-    broken_cfg.ui_zoom = 3.0;
     broken_cfg.sanitize();
     assert!((broken_cfg.main_window_opacity - deskdo::config::MAIN_WINDOW_OPACITY_MIN).abs() < 1e-5);
     assert!((broken_cfg.widget.opacity - 0.90).abs() < 1e-5);
@@ -673,3 +675,73 @@ fn e2e_v041_flyout_weather_ics_embedded_taskbar_and_nlp() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn e2e_unified_quick_text_entry_points() {
+    use deskdo::model::{CachedData, TaskList, TaskRecurrence};
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+    let sel_day = chrono::NaiveDate::from_ymd_opt(2027, 1, 5).unwrap();
+    let mut cache = CachedData::default();
+    cache.task_lists.push(TaskList {
+        id: "list-default".into(),
+        title: "默认清单".into(),
+        updated: None,
+        is_local_only: false,
+    });
+    cache.task_lists.push(TaskList {
+        id: "list-work".into(),
+        title: "工作项目".into(),
+        updated: None,
+        is_local_only: false,
+    });
+
+    // 1. Full NLP with recurrence + time + #list + !q1 creates ONE atomic CreateTask sync op
+    let t1 = cache
+        .add_task_from_quick_text(
+            "明天14:30架构评审 #工作 !q1 每天",
+            today,
+            None,
+            Some(sel_day),
+            None,
+            true,
+        )
+        .expect("task created");
+    assert_eq!(t1.title, "架构评审");
+    assert_eq!(t1.list_id, "list-work");
+    assert_eq!(t1.due_date, chrono::NaiveDate::from_ymd_opt(2026, 12, 30));
+    assert_eq!(t1.reminder_time, chrono::NaiveTime::from_hms_opt(14, 30, 0));
+    assert_eq!(t1.quadrant, TaskQuadrant::Q1UrgentImportant);
+    assert_eq!(t1.priority, TaskPriority::High);
+    assert_eq!(t1.recurrence, TaskRecurrence::Daily);
+    assert!(
+        t1.notes
+            .as_deref()
+            .is_some_and(|n| n.contains("[Q1]") && n.contains("[REC:daily]") && n.contains("14:30")),
+        "metadata header should be atomically embedded in notes: {:?}",
+        t1.notes
+    );
+    // Must enqueue exactly ONE PendingOp::CreateTask (never a follow-up UpdateTask on local-id)
+    assert_eq!(cache.pending_ops.len(), 1);
+
+    // 2. Fallback date + default quadrant when user enters plain title in widget/flyout
+    let t2 = cache
+        .add_task_from_quick_text(
+            "整理季度总结",
+            today,
+            Some("list-default".into()),
+            Some(sel_day),
+            Some(TaskQuadrant::Q2NotUrgentImportant),
+            false,
+        )
+        .expect("fallback task created");
+    assert_eq!(t2.title, "整理季度总结");
+    assert_eq!(t2.due_date, Some(sel_day));
+    assert_eq!(t2.quadrant, TaskQuadrant::Q2NotUrgentImportant);
+    assert_eq!(t2.list_id, "list-default");
+
+    // 3. Whitespace-only input is rejected cleanly
+    assert!(cache
+        .add_task_from_quick_text("   ", today, None, Some(today), None, false)
+        .is_none());
+}
+

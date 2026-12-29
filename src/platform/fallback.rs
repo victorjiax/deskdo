@@ -81,19 +81,7 @@ pub fn primary_work_area_logical() -> Option<(f32, f32, f32, f32)> {
     Some((0.0, 0.0, 1280.0, 760.0))
 }
 
-pub fn primary_taskbar_rect_logical() -> Option<(f32, f32, f32, f32)> {
-    Some((0.0, 760.0, 1280.0, 40.0))
-}
-
 pub fn begin_main_window_native_drag() -> bool {
-    false
-}
-
-pub fn apply_taskbar_capsule_style(
-    _window_title: &str,
-    _is_dark: bool,
-    _corner_radius: f32,
-) -> bool {
     false
 }
 
@@ -164,6 +152,10 @@ pub fn update_tray_tooltip(_tip: &str) {}
 pub fn update_global_hotkeys(_quick_add: &str, _toggle_main: &str, _toggle_flyout: &str) {}
 
 pub fn detect_system_dark_mode() -> bool {
+    true
+}
+
+pub fn detect_taskbar_dark_mode() -> bool {
     true
 }
 

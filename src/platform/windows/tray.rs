@@ -680,6 +680,7 @@ unsafe fn run_win32_message_loop() {
     SetTimer(hwnd, TIMER_DESKTOP_PIN, 1200, None);
     SetTimer(hwnd, TIMER_MEMORY_TRIM, 45_000, None);
 
+    #[allow(clippy::manual_dangling_ptr)]
     let mut hicon = LoadIconW(hinstance, 1usize as *const u16);
     if hicon.is_null() {
         hicon = LoadIconW(null_mut(), IDI_APPLICATION);

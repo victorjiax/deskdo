@@ -262,11 +262,7 @@ fn extract_bang_tag<T: Copy>(input: &str, patterns: &[(&str, T, bool)]) -> Optio
         let after_lower = after.to_lowercase();
         for &(kw, val, ascii_word) in patterns {
             if after_lower.starts_with(kw) {
-                let matched_len = if ascii_word {
-                    kw.len()
-                } else {
-                    kw.len()
-                };
+                let matched_len = kw.len();
                 let rest = &after[matched_len..];
                 if ascii_word {
                     if let Some(next_ch) = rest.chars().next() {

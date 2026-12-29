@@ -149,7 +149,7 @@ pub fn detect_system_proxy() -> Option<String> {
             RegCloseKey(hkey);
             return None;
         }
-        let mut buf = vec![0u16; (srv_bytes as usize + 1) / 2];
+        let mut buf = vec![0u16; (srv_bytes as usize).div_ceil(2)];
         let ok_read = RegQueryValueExW(
             hkey,
             srv_name.as_ptr(),
@@ -252,6 +252,66 @@ pub fn detect_system_dark_mode() -> bool {
             } else {
                 true
             }
+        }
+    };
+
+    CACHED_DARK.store(is_dark, Ordering::Relaxed);
+    LAST_CHECK_SECS.store(now_secs.max(1), Ordering::Relaxed);
+    is_dark
+}
+
+/// Detects whether the Windows taskbar itself is dark (`SystemUsesLightTheme == 0`),
+/// falling back to `AppsUseLightTheme` when unset. Cached for 5 seconds.
+pub fn detect_taskbar_dark_mode() -> bool {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static LAST_CHECK_SECS: AtomicU64 = AtomicU64::new(0);
+    static CACHED_DARK: AtomicBool = AtomicBool::new(true);
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let prev = LAST_CHECK_SECS.load(Ordering::Relaxed);
+    if prev != 0 && now_secs.saturating_sub(prev) < 5 {
+        return CACHED_DARK.load(Ordering::Relaxed);
+    }
+
+    let is_dark = unsafe {
+        let subkey =
+            to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let mut hkey: HKEY = null_mut();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            true
+        } else {
+            let mut result: Option<bool> = None;
+            for key_name in ["SystemUsesLightTheme", "AppsUseLightTheme"] {
+                let val_name = to_wide_null(key_name);
+                let mut val: u32 = 0;
+                let mut size: u32 = std::mem::size_of::<u32>() as u32;
+                let st = RegQueryValueExW(
+                    hkey,
+                    val_name.as_ptr(),
+                    null(),
+                    null_mut(),
+                    (&mut val as *mut u32).cast(),
+                    &mut size,
+                );
+                if st == ERROR_SUCCESS {
+                    result = Some(val == 0);
+                    break;
+                }
+            }
+            RegCloseKey(hkey);
+            result.unwrap_or(true)
         }
     };
 

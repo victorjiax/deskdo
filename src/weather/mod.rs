@@ -82,7 +82,7 @@ pub fn wmo_code_label(code: u16, is_zh: bool) -> &'static str {
         51 | 53 | 55 | 56 | 57 => if is_zh { "毛毛雨" } else { "Drizzle" },
         61 | 63 | 65 | 66 | 67 => if is_zh { "雨" } else { "Rain" },
         71 | 73 | 75 | 77 => if is_zh { "雪" } else { "Snow" },
-        80 | 81 | 82 => if is_zh { "阵雨" } else { "Showers" },
+        80..=82 => if is_zh { "阵雨" } else { "Showers" },
         85 | 86 => if is_zh { "阵雪" } else { "Snow Showers" },
         95 | 96 | 99 => if is_zh { "雷阵雨" } else { "Thunderstorm" },
         _ => if is_zh { "多云" } else { "Cloudy" },

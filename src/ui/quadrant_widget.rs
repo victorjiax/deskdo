@@ -1,6 +1,5 @@
 use crate::config::ThemePreset;
-use crate::model::{TaskPriority, TaskQuadrant};
-use crate::nlp::parse_quick_add;
+use crate::model::TaskQuadrant;
 use crate::platform::QUADRANT_WIDGET_WINDOW_TITLE;
 use crate::theme::Palette;
 use crate::ui::components::{
@@ -794,36 +793,26 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                     if submit && !app.quadrant_widget_input.trim().is_empty() {
                                         let raw = app.quadrant_widget_input.trim().to_string();
                                         app.quadrant_widget_input.clear();
-                                        let parsed = parse_quick_add(&raw, today);
-                                        let target_q =
-                                            parsed.quadrant.unwrap_or(app.quadrant_widget_target);
-                                        let prio = parsed.priority.unwrap_or(match target_q {
-                                            TaskQuadrant::Q1UrgentImportant => TaskPriority::High,
-                                            TaskQuadrant::Q2NotUrgentImportant
-                                            | TaskQuadrant::Q3UrgentNotImportant => {
-                                                TaskPriority::Medium
-                                            }
-                                            TaskQuadrant::Q4Neither => TaskPriority::Low,
-                                        });
                                         let fallback_due = match app.quadrant_widget_due_mode {
                                             0 => Some(today),
                                             1 => Some(today + Duration::days(1)),
                                             _ => None,
                                         };
-                                        let list_id = app.cache.ensure_default_list();
-                                        app.cache.add_task_in_quadrant(
-                                            list_id,
-                                            parsed.clean_title,
-                                            None,
-                                            parsed.due_date.or(fallback_due),
-                                            parsed.time,
-                                            prio,
-                                            target_q,
-                                            None,
-                                            crate::platform::has_saved_tokens(),
-                                        );
-                                        app.save_cache();
-                                        app.trigger_sync();
+                                        if app
+                                            .cache
+                                            .add_task_from_quick_text(
+                                                &raw,
+                                                today,
+                                                None,
+                                                fallback_due,
+                                                Some(app.quadrant_widget_target),
+                                                crate::platform::has_saved_tokens(),
+                                            )
+                                            .is_some()
+                                        {
+                                            app.save_cache();
+                                            app.trigger_sync();
+                                        }
                                         app.quadrant_widget_add_open = false;
                                     }
                                 });

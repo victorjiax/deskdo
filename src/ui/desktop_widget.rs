@@ -1,6 +1,4 @@
 use crate::config::{DesktopCalendarViewMode, ThemePreset};
-use crate::model::TaskPriority;
-use crate::nlp::parse_quick_add;
 use crate::platform::WIDGET_WINDOW_TITLE;
 use crate::theme::{parse_hex_color, Palette};
 use crate::ui::components::{
@@ -24,11 +22,7 @@ fn week_days_containing(anchor: NaiveDate, monday_first: bool) -> [NaiveDate; 7]
         anchor.weekday().num_days_from_sunday() as i64
     };
     let start = anchor - Duration::days(offset);
-    let mut arr = [start; 7];
-    for i in 0..7 {
-        arr[i] = start + Duration::days(i as i64);
-    }
-    arr
+    std::array::from_fn(|i| start + Duration::days(i as i64))
 }
 
 /// Flicker-free DeskCal-style Calendar + Tasks desktop widget (supports Month / Week / Day switching).
@@ -1057,20 +1051,21 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         {
                                             let raw = app.widget_quick_task_input.trim().to_string();
                                             app.widget_quick_task_input.clear();
-                                            let parsed = parse_quick_add(&raw, sel);
-                                            let list_id = app.cache.ensure_default_list();
-                                            app.cache.add_task(
-                                                list_id,
-                                                parsed.clean_title,
-                                                None,
-                                                parsed.due_date.or(Some(sel)),
-                                                parsed.time,
-                                                parsed.priority.unwrap_or(TaskPriority::Medium),
-                                                None,
-                                                crate::platform::has_saved_tokens(),
-                                            );
-                                            app.save_cache();
-                                            app.trigger_sync();
+                                            if app
+                                                .cache
+                                                .add_task_from_quick_text(
+                                                    &raw,
+                                                    today,
+                                                    None,
+                                                    Some(sel),
+                                                    None,
+                                                    crate::platform::has_saved_tokens(),
+                                                )
+                                                .is_some()
+                                            {
+                                                app.save_cache();
+                                                app.trigger_sync();
+                                            }
                                             resp.request_focus();
                                         }
                                     });

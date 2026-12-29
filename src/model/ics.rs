@@ -71,8 +71,7 @@ fn find_urls_in_text(text: &str) -> Vec<String> {
                 c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | ')' | ']' | '}')
             })
             .unwrap_or(slice.len());
-        let candidate = slice[..end]
-            .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':'));
+        let candidate = slice[..end].trim_end_matches(['.', ',', ';', ':']);
         if candidate.len() > 10 {
             out.push(candidate.to_string());
         }
@@ -385,10 +384,8 @@ fn expand_rrule_instances(
                 safety += 1;
                 for offset in 0..7i64 {
                     let d = week_mon + Duration::days(offset);
-                    if days.contains(&d.weekday()) && d >= base.start_date {
-                        if !push_date(d) {
-                            break 'outer;
-                        }
+                    if days.contains(&d.weekday()) && d >= base.start_date && !push_date(d) {
+                        break 'outer;
                     }
                 }
                 week_mon += Duration::days(interval * 7);

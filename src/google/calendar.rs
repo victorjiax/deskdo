@@ -207,20 +207,7 @@ impl<'a> GoogleCalendarClient<'a> {
         let encoded_cal_id =
             url::form_urlencoded::byte_serialize(calendar_id.as_bytes()).collect::<String>();
 
-        let (start, end) = if all_day || start_time.is_none() {
-            let end_exclusive = start_date + Duration::days(1);
-            (
-                CreateEventDateTime {
-                    date: Some(start_date.format("%Y-%m-%d").to_string()),
-                    date_time: None,
-                },
-                CreateEventDateTime {
-                    date: Some(end_exclusive.format("%Y-%m-%d").to_string()),
-                    date_time: None,
-                },
-            )
-        } else {
-            let st = start_time.unwrap();
+        let (start, end) = if let Some(st) = start_time.filter(|_| !all_day) {
             let et = end_time.unwrap_or_else(|| {
                 let dt = NaiveDateTime::new(start_date, st) + Duration::hours(1);
                 dt.time()
@@ -246,6 +233,18 @@ impl<'a> GoogleCalendarClient<'a> {
                 CreateEventDateTime {
                     date: None,
                     date_time: Some(end_local.to_rfc3339()),
+                },
+            )
+        } else {
+            let end_exclusive = start_date + Duration::days(1);
+            (
+                CreateEventDateTime {
+                    date: Some(start_date.format("%Y-%m-%d").to_string()),
+                    date_time: None,
+                },
+                CreateEventDateTime {
+                    date: Some(end_exclusive.format("%Y-%m-%d").to_string()),
+                    date_time: None,
                 },
             )
         };
@@ -290,20 +289,7 @@ impl<'a> GoogleCalendarClient<'a> {
         let encoded_ev_id =
             url::form_urlencoded::byte_serialize(event_id.as_bytes()).collect::<String>();
 
-        let (start, end) = if all_day || start_time.is_none() {
-            let end_exclusive = start_date + Duration::days(1);
-            (
-                CreateEventDateTime {
-                    date: Some(start_date.format("%Y-%m-%d").to_string()),
-                    date_time: None,
-                },
-                CreateEventDateTime {
-                    date: Some(end_exclusive.format("%Y-%m-%d").to_string()),
-                    date_time: None,
-                },
-            )
-        } else {
-            let st = start_time.unwrap();
+        let (start, end) = if let Some(st) = start_time.filter(|_| !all_day) {
             let et = end_time.unwrap_or_else(|| {
                 let dt = NaiveDateTime::new(start_date, st) + Duration::hours(1);
                 dt.time()
@@ -329,6 +315,18 @@ impl<'a> GoogleCalendarClient<'a> {
                 CreateEventDateTime {
                     date: None,
                     date_time: Some(end_local.to_rfc3339()),
+                },
+            )
+        } else {
+            let end_exclusive = start_date + Duration::days(1);
+            (
+                CreateEventDateTime {
+                    date: Some(start_date.format("%Y-%m-%d").to_string()),
+                    date_time: None,
+                },
+                CreateEventDateTime {
+                    date: Some(end_exclusive.format("%Y-%m-%d").to_string()),
+                    date_time: None,
                 },
             )
         };

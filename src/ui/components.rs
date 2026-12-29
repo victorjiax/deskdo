@@ -25,7 +25,7 @@ pub fn icon_button(
     }
 }
 
-/// Modern circular task checkbox (Things 3 / Go2Do style) with priority-colored ring
+/// Modern circular task checkbox with priority-colored ring
 /// when unchecked and emerald fill + vector check when checked.
 pub fn circular_checkbox(
     ui: &mut egui::Ui,
@@ -373,7 +373,7 @@ pub fn sidebar_row_resp(
     resp
 }
 
-/// Deterministic Go2Do-style vibrant color for a task list index.
+/// Deterministic vibrant color for a task list index.
 pub fn list_dot_color(idx: usize, p: Palette) -> Color32 {
     const PALETTE: [Color32; 6] = [
         Color32::from_rgb(59, 130, 246),  // Blue
@@ -387,7 +387,7 @@ pub fn list_dot_color(idx: usize, p: Palette) -> Color32 {
     PALETTE[idx % PALETTE.len()]
 }
 
-/// Go2Do-style task list sidebar row with colored indicator dot and right-aligned count pill.
+/// Task list sidebar row with colored indicator dot and right-aligned count pill.
 pub fn sidebar_list_row_resp(
     ui: &mut egui::Ui,
     dot_color: Color32,

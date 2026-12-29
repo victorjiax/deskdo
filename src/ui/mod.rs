@@ -129,12 +129,14 @@ pub struct DeskDoApp {
     pub weather_city_query: String,
     pub weather_city_results: Vec<crate::weather::CitySearchResult>,
     pub weather_searching: bool,
+    pub weather_status_msg: Option<(String, bool)>,
     pub last_weather_refresh: Option<Instant>,
 
     // Taskbar Calendar Flyout state
     pub flyout_open: bool,
     pub flyout_style_applied: bool,
     pub flyout_opened_at: Option<Instant>,
+    pub flyout_closed_at: Option<Instant>,
     pub flyout_calendar_month: NaiveDate,
     pub flyout_selected_date: NaiveDate,
     pub flyout_quick_input: String,
@@ -260,6 +262,11 @@ impl DeskDoApp {
         let widget_boot_size = config.widget.size;
         let quadrant_boot_pos = config.quadrant_widget.pos;
         let quadrant_boot_size = config.quadrant_widget.size;
+        let initial_weather_query = if !config.weather.auto_location {
+            config.weather.city_name.clone()
+        } else {
+            String::new()
+        };
 
         let mut app = Self {
             store,
@@ -296,13 +303,15 @@ impl DeskDoApp {
             inline_list_quick_add: String::new(),
             matrix_quick_inputs: Default::default(),
             matrix_show_all_active: true,
-            weather_city_query: String::new(),
+            weather_city_query: initial_weather_query,
             weather_city_results: Vec::new(),
             weather_searching: false,
+            weather_status_msg: None,
             last_weather_refresh: None,
             flyout_open: start_flyout,
             flyout_style_applied: false,
             flyout_opened_at: if start_flyout { Some(Instant::now()) } else { None },
+            flyout_closed_at: None,
             flyout_calendar_month: first_of_month,
             flyout_selected_date: today,
             flyout_quick_input: String::new(),
@@ -681,6 +690,7 @@ impl DeskDoApp {
             return;
         }
         self.last_weather_refresh = Some(Instant::now());
+        self.weather_status_msg = None;
         let _ = self.sync_tx.send(SyncCommand::FetchWeather {
             proxy_url: self.config.proxy_url.clone(),
             auto_location: self.config.weather.auto_location,
@@ -694,9 +704,11 @@ impl DeskDoApp {
         let q = self.weather_city_query.trim().to_string();
         if q.is_empty() {
             self.weather_city_results.clear();
+            self.weather_status_msg = None;
             return;
         }
         self.weather_searching = true;
+        self.weather_status_msg = None;
         let _ = self.sync_tx.send(SyncCommand::SearchWeatherCities {
             proxy_url: self.config.proxy_url.clone(),
             query: q,
@@ -923,14 +935,29 @@ impl DeskDoApp {
                 }
                 SyncEvent::WeatherFetched(snap) => {
                     self.cache.weather = Some(snap);
+                    self.weather_status_msg = None;
                     self.save_cache();
                 }
                 SyncEvent::WeatherFailed(msg) => {
                     self.weather_searching = false;
+                    let prefix = self.i18n().pick("天气请求失败：", "Weather error: ");
+                    self.weather_status_msg = Some((format!("{prefix}{msg}"), true));
                     tracing::warn!("Weather fetch/search error: {msg}");
                 }
                 SyncEvent::WeatherCitiesFound(list) => {
                     self.weather_searching = false;
+                    if list.is_empty() {
+                        let msg = self
+                            .i18n()
+                            .pick(
+                                "未找到匹配城市，请尝试更简短的城市名或拼音（如 深圳 / Shenzhen）",
+                                "No matching cities found. Try a shorter city name.",
+                            )
+                            .to_string();
+                        self.weather_status_msg = Some((msg, false));
+                    } else {
+                        self.weather_status_msg = None;
+                    }
                     self.weather_city_results = list;
                 }
                 SyncEvent::Offline(msg) => {
@@ -1378,11 +1405,11 @@ impl eframe::App for DeskDoApp {
             && self.sync_status == SyncStatus::Idle
             && self.last_auto_sync.elapsed()
                 >= StdDuration::from_secs(self.config.auto_sync_interval_secs)
+            && platform::has_saved_tokens()
+            && !self.effective_google_credentials().0.is_empty()
         {
-            if platform::has_saved_tokens() && !self.effective_google_credentials().0.is_empty() {
-                self.trigger_all_syncs();
-                self.last_auto_sync = Instant::now();
-            }
+            self.trigger_all_syncs();
+            self.last_auto_sync = Instant::now();
         }
 
         // Periodic background weather refresh every 45 minutes (zero idle CPU)
@@ -1424,11 +1451,10 @@ impl eframe::App for DeskDoApp {
             && self
                 .applied_main_opacity
                 .is_none_or(|o| (o - desired_main_opacity).abs() > 0.005)
+            && (platform::apply_main_window_opacity(desired_main_opacity) || !cfg!(windows))
         {
-            if platform::apply_main_window_opacity(desired_main_opacity) || !cfg!(windows) {
-                self.applied_main_opacity = Some(desired_main_opacity);
-                ctx.request_repaint();
-            }
+            self.applied_main_opacity = Some(desired_main_opacity);
+            ctx.request_repaint();
         }
 
         let palette = self.palette();

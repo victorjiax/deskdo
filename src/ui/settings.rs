@@ -1274,9 +1274,18 @@ fn render_appearance_tab(
                         app.config.weather.longitude = Some(city.longitude);
                         app.weather_city_query = city.display_label();
                         app.weather_city_results.clear();
+                        app.weather_status_msg = None;
                         app.save_config();
                         app.trigger_weather_refresh();
                     }
+                }
+
+                if let Some((msg, is_err)) = &app.weather_status_msg {
+                    ui.label(
+                        RichText::new(msg)
+                            .size(11.5)
+                            .color(if *is_err { p.danger } else { p.muted }),
+                    );
                 }
 
                 if let Some(w) = &app.cache.weather {

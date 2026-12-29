@@ -181,7 +181,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     }
                 });
 
-            // Live `空格 + #` list-picker dropdown popover (Go2Do style, scrollable for many lists)
+            // Live `空格 + #` list-picker dropdown popover (scrollable for many lists)
             if hash_popover_active {
                 if let Some((hash_idx, _)) = &hash_match {
                     ui.add_space(4.0);
@@ -566,7 +566,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         .selected_list_id
                         .clone()
                         .unwrap_or_else(|| app.cache.ensure_default_list());
-                    let created = app.cache.add_task_in_quadrant(
+                    app.cache.add_task_with_options(
                         list_id,
                         parsed.clean_title,
                         notes,
@@ -574,16 +574,10 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         effective_time,
                         effective_priority,
                         effective_quadrant,
+                        effective_recurrence,
                         None,
                         enqueue,
                     );
-                    if effective_recurrence != TaskRecurrence::None {
-                        app.cache.set_task_recurrence(
-                            &created.id,
-                            effective_recurrence,
-                            enqueue,
-                        );
-                    }
                 }
                 app.save_cache();
                 app.trigger_sync();
