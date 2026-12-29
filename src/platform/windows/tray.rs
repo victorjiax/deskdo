@@ -11,24 +11,27 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, MOD_WIN, VK_CONTROL, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyMenu, DispatchMessageW, FindWindowExW, FindWindowW, GetCursorPos,
-    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, KillTimer, LoadIconW, PostMessageW, RegisterClassW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    ShowWindowAsync, TrackPopupMenu, TranslateMessage, ASFW_ANY, GWL_EXSTYLE, HWND_BOTTOM,
-    HWND_MESSAGE, HWND_TOP, IDI_APPLICATION, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG,
-    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
+    AllowSetForegroundWindow, AppendMenuW, BringWindowToTop, CallNextHookEx, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, FindWindowExW, FindWindowW,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, KillTimer, LoadIconW, PostMessageW, RegisterClassW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, ShowWindowAsync, TrackPopupMenu, TranslateMessage,
+    UnhookWindowsHookEx, ASFW_ANY, GWL_EXSTYLE, HHOOK, HWND_BOTTOM, HWND_MESSAGE, HWND_TOP,
+    IDI_APPLICATION, LWA_ALPHA, MF_SEPARATOR, MF_STRING, MSG, MSLLHOOKSTRUCT, SWP_ASYNCWINDOWPOS,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WH_MOUSE_LL, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NULL,
     WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
@@ -38,9 +41,12 @@ const WM_APP_UPDATE_TIP: u32 = WM_APP + 11;
 const WM_APP_NOTIFY: u32 = WM_APP + 12;
 const WM_APP_ACTIVATE_MAIN: u32 = WM_APP + 13;
 const WM_APP_UPDATE_HOTKEYS: u32 = WM_APP + 14;
+const WM_APP_SET_CLOCK_HOOK: u32 = WM_APP + 15;
+const WM_APP_TOGGLE_FLYOUT: u32 = WM_APP + 16;
 
 const HOTKEY_QUICK_ADD: i32 = 1001;
 const HOTKEY_TOGGLE_MAIN: i32 = 1002;
+const HOTKEY_TASKBAR_CALENDAR: i32 = 1003;
 const TIMER_DESKTOP_PIN: usize = 3001;
 const TIMER_MEMORY_TRIM: usize = 3002;
 
@@ -52,6 +58,7 @@ const MENU_QUICK_ADD: usize = 2005;
 const MENU_SYNC_NOW: usize = 2006;
 const MENU_QUIT: usize = 2007;
 const MENU_TOGGLE_POMODORO: usize = 2008;
+const MENU_TOGGLE_FLYOUT: usize = 2009;
 
 struct TrayDispatch {
     tx: mpsc::Sender<PlatformEvent>,
@@ -60,15 +67,18 @@ struct TrayDispatch {
 
 static TRAY_DISPATCH: OnceLock<TrayDispatch> = OnceLock::new();
 static TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
+static MOUSE_HOOK: AtomicUsize = AtomicUsize::new(0);
 static SINGLE_INSTANCE_MUTEX: AtomicUsize = AtomicUsize::new(0);
 static WIDGET_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
 static QUADRANT_PIN_ACTIVE: AtomicBool = AtomicBool::new(true);
+static CLOCK_INTERCEPT_DESIRED: AtomicBool = AtomicBool::new(false);
+static TRAY_CLICK_OPENS_FLYOUT: AtomicBool = AtomicBool::new(false);
 static MAIN_WINDOW_CLOAKED: AtomicBool = AtomicBool::new(false);
 static SAVED_MAIN_POS: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
 
 static PENDING_TOOLTIP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static PENDING_NOTIFY: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
-static PENDING_HOTKEYS: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
+static PENDING_HOTKEYS: OnceLock<Mutex<Option<(String, String, String)>>> = OnceLock::new();
 
 unsafe fn find_main_window_hwnd() -> HWND {
     let primary = to_wide_null(MAIN_WINDOW_TITLE);
@@ -303,9 +313,124 @@ pub fn set_quadrant_pin_watchdog(enabled: bool) {
     QUADRANT_PIN_ACTIVE.store(enabled, Ordering::Relaxed);
 }
 
-/// Immediately removes the Windows system tray icon & unregisters global hotkeys so
-/// exiting DeskDo never leaves a ghost tray icon behind.
+pub fn set_tray_click_opens_flyout(enabled: bool) {
+    TRAY_CLICK_OPENS_FLYOUT.store(enabled, Ordering::Relaxed);
+}
+
+/// Enables or disables the opt-in lightweight Win32 `WH_MOUSE_LL` hook that intercepts clicks on
+/// the Windows taskbar bottom-right clock area to open DeskDo's Taskbar Calendar Flyout.
+/// Hold Shift/Ctrl while clicking the Windows clock to temporarily pass through to the native flyout.
+pub fn set_taskbar_clock_intercept(enabled: bool) {
+    CLOCK_INTERCEPT_DESIRED.store(enabled, Ordering::SeqCst);
+    let raw = TRAY_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(raw as HWND, WM_APP_SET_CLOCK_HOOK, 0, 0);
+        }
+    }
+}
+
+unsafe fn sync_mouse_hook_on_tray_thread() {
+    let want = CLOCK_INTERCEPT_DESIRED.load(Ordering::SeqCst);
+    let cur = MOUSE_HOOK.load(Ordering::SeqCst);
+    if want && cur == 0 {
+        let hmod = GetModuleHandleW(null());
+        let hhook = SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_hook), hmod, 0);
+        if !hhook.is_null() {
+            MOUSE_HOOK.store(hhook as usize, Ordering::SeqCst);
+        }
+    } else if !want && cur != 0 {
+        let prev = MOUSE_HOOK.swap(0, Ordering::SeqCst);
+        if prev != 0 {
+            let _ = UnhookWindowsHookEx(prev as HHOOK);
+        }
+    }
+}
+
+unsafe fn point_in_rect(pt: POINT, r: RECT) -> bool {
+    pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom
+}
+
+unsafe fn is_point_on_windows_taskbar_clock(pt: POINT) -> bool {
+    let tray_class = to_wide_null("Shell_TrayWnd");
+    let tray = FindWindowW(tray_class.as_ptr(), null());
+    if tray.is_null() {
+        return false;
+    }
+    let mut tray_rect: RECT = std::mem::zeroed();
+    if GetWindowRect(tray, &mut tray_rect) == 0 || !point_in_rect(pt, tray_rect) {
+        return false;
+    }
+
+    // 1. Classic Win10 / compatible Win11 child HWND (`TrayNotifyWnd` -> `TrayClockWClass`)
+    let notify_class = to_wide_null("TrayNotifyWnd");
+    let notify = FindWindowExW(tray, null_mut(), notify_class.as_ptr(), null());
+    if !notify.is_null() {
+        let clock_class = to_wide_null("TrayClockWClass");
+        let clock = FindWindowExW(notify, null_mut(), clock_class.as_ptr(), null());
+        if !clock.is_null() {
+            let mut clock_rect: RECT = std::mem::zeroed();
+            if GetWindowRect(clock, &mut clock_rect) != 0
+                && (clock_rect.right - clock_rect.left) > 16
+                && (clock_rect.bottom - clock_rect.top) > 16
+            {
+                return point_in_rect(pt, clock_rect);
+            }
+        }
+    }
+
+    // 2. Windows 11 22H2/23H2/24H2 XAML taskbar: clock & date sit at the rightmost ~10..118dp
+    //    of the horizontal taskbar (leaving the ~8dp Show-Desktop sliver untouched).
+    let tw = tray_rect.right - tray_rect.left;
+    let th = tray_rect.bottom - tray_rect.top;
+    if tw > th {
+        let dpi = GetDpiForWindow(tray);
+        let scale = if dpi >= 72 { dpi as f32 / 96.0 } else { 1.0 };
+        let sliver = (8.0 * scale).round() as i32;
+        let clock_w = (118.0 * scale).round() as i32;
+        let left_edge = (tray_rect.right - clock_w).max(tray_rect.left);
+        let right_edge = (tray_rect.right - sliver).max(left_edge);
+        return pt.x >= left_edge && pt.x <= right_edge;
+    }
+    false
+}
+
+unsafe extern "system" fn low_level_mouse_hook(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code >= 0
+        && wparam == WM_LBUTTONDOWN as WPARAM
+        && CLOCK_INTERCEPT_DESIRED.load(Ordering::Relaxed)
+    {
+        // Hold Shift or Ctrl to pass through to native Windows Notification Center / Clock
+        let shift_down = (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+        let ctrl_down = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+        if !shift_down && !ctrl_down {
+            let info = &*(lparam as *const MSLLHOOKSTRUCT);
+            if is_point_on_windows_taskbar_clock(info.pt) {
+                let raw = TRAY_HWND.load(Ordering::Relaxed);
+                if raw != 0 {
+                    let _ = PostMessageW(raw as HWND, WM_APP_TOGGLE_FLYOUT, 0, 0);
+                    return 1; // Swallow click so Windows' built-in flyout stays closed
+                }
+            }
+        }
+    }
+    CallNextHookEx(null_mut(), code, wparam, lparam)
+}
+
+/// Immediately removes the Windows system tray icon, mouse hook & global hotkeys so
+/// exiting DeskDo never leaves a ghost tray icon or hook behind.
 pub fn cleanup_platform_services() {
+    CLOCK_INTERCEPT_DESIRED.store(false, Ordering::SeqCst);
+    let hook = MOUSE_HOOK.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        unsafe {
+            let _ = UnhookWindowsHookEx(hook as HHOOK);
+        }
+    }
     let raw = TRAY_HWND.swap(0, Ordering::SeqCst);
     if raw == 0 {
         return;
@@ -319,6 +444,7 @@ pub fn cleanup_platform_services() {
         Shell_NotifyIconW(NIM_DELETE, &nid);
         let _ = UnregisterHotKey(hwnd, HOTKEY_QUICK_ADD);
         let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_MAIN);
+        let _ = UnregisterHotKey(hwnd, HOTKEY_TASKBAR_CALENDAR);
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
 }
@@ -352,10 +478,14 @@ pub fn send_desktop_notification(title: &str, body: &str) {
     }
 }
 
-/// Non-blocking dynamic global hotkey update (e.g. `"Ctrl+Alt+N"`, `"Ctrl+Alt+D"`).
-pub fn update_global_hotkeys(quick_add: &str, toggle_main: &str) {
+/// Non-blocking dynamic global hotkey update (e.g. `"Ctrl+Alt+N"`, `"Ctrl+Alt+D"`, `"Alt+C"`).
+pub fn update_global_hotkeys(quick_add: &str, toggle_main: &str, toggle_flyout: &str) {
     if let Ok(mut guard) = PENDING_HOTKEYS.get_or_init(|| Mutex::new(None)).lock() {
-        *guard = Some((quick_add.to_string(), toggle_main.to_string()));
+        *guard = Some((
+            quick_add.to_string(),
+            toggle_main.to_string(),
+            toggle_flyout.to_string(),
+        ));
     }
     let raw = TRAY_HWND.load(Ordering::SeqCst);
     if raw != 0 {
@@ -395,14 +525,23 @@ fn parse_win32_hotkey(spec: &str) -> Option<(u32, u32)> {
     vk.map(|k| (mods, k))
 }
 
-unsafe fn apply_hotkeys_on_tray_thread(hwnd: HWND, quick_add: &str, toggle_main: &str) {
+unsafe fn apply_hotkeys_on_tray_thread(
+    hwnd: HWND,
+    quick_add: &str,
+    toggle_main: &str,
+    toggle_flyout: &str,
+) {
     let _ = UnregisterHotKey(hwnd, HOTKEY_QUICK_ADD);
     let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_MAIN);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_TASKBAR_CALENDAR);
     if let Some((mods, vk)) = parse_win32_hotkey(quick_add) {
         let _ = RegisterHotKey(hwnd, HOTKEY_QUICK_ADD, mods, vk);
     }
     if let Some((mods, vk)) = parse_win32_hotkey(toggle_main) {
         let _ = RegisterHotKey(hwnd, HOTKEY_TOGGLE_MAIN, mods, vk);
+    }
+    if let Some((mods, vk)) = parse_win32_hotkey(toggle_flyout) {
+        let _ = RegisterHotKey(hwnd, HOTKEY_TASKBAR_CALENDAR, mods, vk);
     }
 }
 
@@ -517,6 +656,13 @@ unsafe fn run_win32_message_loop() {
         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
         0x44, // 'D'
     );
+    let _ = RegisterHotKey(
+        hwnd,
+        HOTKEY_TASKBAR_CALENDAR,
+        MOD_ALT | MOD_NOREPEAT,
+        0x43, // 'C'
+    );
+    sync_mouse_hook_on_tray_thread();
 
     SetTimer(hwnd, TIMER_DESKTOP_PIN, 1200, None);
     SetTimer(hwnd, TIMER_MEMORY_TRIM, 45_000, None);
@@ -562,13 +708,14 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
     };
 
     add_item(MENU_OPEN_MAIN, "打开主窗口 / Open DeskDo");
+    add_item(MENU_TOGGLE_FLYOUT, "任务栏日历面板 / Taskbar Calendar (Alt+C)");
     add_item(MENU_QUICK_ADD, "快速添加任务 / Quick Add (Ctrl+Alt+N)");
     add_item(MENU_TOGGLE_POMODORO, "开始/暂停番茄专注 / Toggle Pomodoro");
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     add_item(MENU_TOGGLE_WIDGET, "显示/隐藏日历桌面插件 / Calendar Widget");
     add_item(MENU_TOGGLE_QUADRANT, "显示/隐藏四象限桌面插件 / Quadrant Widget");
     add_item(MENU_TOGGLE_LOCK, "锁定/解锁全部插件 / Lock Widgets");
-    add_item(MENU_SYNC_NOW, "立即同步 Google / Sync Now");
+    add_item(MENU_SYNC_NOW, "立即同步 / Sync Now");
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     add_item(MENU_QUIT, "退出 DeskDo / Quit");
 
@@ -623,14 +770,22 @@ unsafe extern "system" fn tray_wnd_proc(
             0
         }
         WM_APP_UPDATE_HOTKEYS => {
-            if let Some((qa, toggle)) = PENDING_HOTKEYS
+            if let Some((qa, toggle, flyout)) = PENDING_HOTKEYS
                 .get_or_init(|| Mutex::new(None))
                 .lock()
                 .ok()
                 .and_then(|mut g| g.take())
             {
-                apply_hotkeys_on_tray_thread(hwnd, &qa, &toggle);
+                apply_hotkeys_on_tray_thread(hwnd, &qa, &toggle, &flyout);
             }
+            0
+        }
+        WM_APP_SET_CLOCK_HOOK => {
+            sync_mouse_hook_on_tray_thread();
+            0
+        }
+        WM_APP_TOGGLE_FLYOUT => {
+            emit_event(PlatformEvent::ToggleTaskbarCalendar);
             0
         }
         WM_TIMER => {
@@ -658,6 +813,9 @@ unsafe extern "system" fn tray_wnd_proc(
                     }
                     emit_event(PlatformEvent::HotkeyToggleMain);
                 }
+                HOTKEY_TASKBAR_CALENDAR => {
+                    emit_event(PlatformEvent::ToggleTaskbarCalendar);
+                }
                 _ => {}
             }
             0
@@ -665,7 +823,15 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_TRAYICON => {
             let mouse_msg = (lparam as u32) & 0xFFFF;
             match mouse_msg {
-                WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                WM_LBUTTONUP => {
+                    if TRAY_CLICK_OPENS_FLYOUT.load(Ordering::Relaxed) {
+                        emit_event(PlatformEvent::ToggleTaskbarCalendar);
+                    } else {
+                        let _ = restore_and_focus_main_window();
+                        emit_event(PlatformEvent::TrayOpenMain);
+                    }
+                }
+                WM_LBUTTONDBLCLK => {
                     let _ = restore_and_focus_main_window();
                     emit_event(PlatformEvent::TrayOpenMain);
                 }
@@ -681,6 +847,7 @@ unsafe extern "system" fn tray_wnd_proc(
                     let _ = restore_and_focus_main_window();
                     emit_event(PlatformEvent::TrayOpenMain);
                 }
+                MENU_TOGGLE_FLYOUT => emit_event(PlatformEvent::ToggleTaskbarCalendar),
                 MENU_TOGGLE_WIDGET => emit_event(PlatformEvent::TrayToggleWidget),
                 MENU_TOGGLE_QUADRANT => emit_event(PlatformEvent::TrayToggleQuadrantWidget),
                 MENU_TOGGLE_LOCK => emit_event(PlatformEvent::TrayToggleWidgetLock),

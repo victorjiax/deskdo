@@ -35,6 +35,18 @@ pub enum Icon {
     Repeat,
     Command,
     Grip,
+    CheckCircle,
+    Focus,
+    CloudSun,
+    CloudRain,
+    Snow,
+    Fog,
+    Bolt,
+    Moon,
+    MapPin,
+    ExternalLink,
+    Sort,
+    CalendarDay,
 }
 
 /// Paints razor-sharp anti-aliased vector icons directly via `egui::Painter`
@@ -353,6 +365,126 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                     painter.circle_filled(Pos2::new(cx, cy), r, color);
                 }
             }
+        }
+        Icon::CheckCircle => {
+            painter.circle_stroke(c, s * 0.38, stroke);
+            let p1 = Pos2::new(c.x - s * 0.17, c.y + s * 0.01);
+            let p2 = Pos2::new(c.x - s * 0.03, c.y + s * 0.15);
+            let p3 = Pos2::new(c.x + s * 0.20, c.y - s * 0.13);
+            painter.line_segment([p1, p2], stroke);
+            painter.line_segment([p2, p3], stroke);
+        }
+        Icon::Focus => {
+            // Clean concentric focus target / Pomodoro ring
+            painter.circle_stroke(c, s * 0.38, stroke);
+            painter.circle_stroke(c, s * 0.20, stroke);
+            painter.circle_filled(c, (s * 0.08).max(1.4), color);
+        }
+        Icon::CloudSun => {
+            let sun_c = Pos2::new(c.x + s * 0.14, c.y - s * 0.16);
+            painter.circle_stroke(sun_c, s * 0.14, stroke);
+            for i in [0, 1, 2, 6, 7] {
+                let a = i as f32 * PI * 0.25 - PI * 0.5;
+                let dir = Vec2::new(a.cos(), a.sin());
+                painter.line_segment([sun_c + dir * (s * 0.20), sun_c + dir * (s * 0.28)], stroke);
+            }
+            let base_y = c.y + s * 0.28;
+            painter.line_segment([Pos2::new(c.x - s * 0.30, base_y), Pos2::new(c.x + s * 0.18, base_y)], stroke);
+            painter.circle_stroke(Pos2::new(c.x - s * 0.22, c.y + s * 0.14), s * 0.13, stroke);
+            painter.circle_stroke(Pos2::new(c.x + s * 0.12, c.y + s * 0.16), s * 0.11, stroke);
+            painter.circle_stroke(Pos2::new(c.x - s * 0.06, c.y + s * 0.04), s * 0.17, stroke);
+        }
+        Icon::CloudRain => {
+            let base_y = c.y + s * 0.08;
+            painter.line_segment([Pos2::new(c.x - s * 0.26, base_y), Pos2::new(c.x + s * 0.26, base_y)], stroke);
+            painter.circle_stroke(Pos2::new(c.x - s * 0.18, c.y - s * 0.04), s * 0.12, stroke);
+            painter.circle_stroke(Pos2::new(c.x + s * 0.20, c.y - s * 0.02), s * 0.10, stroke);
+            painter.circle_stroke(Pos2::new(c.x, c.y - s * 0.16), s * 0.17, stroke);
+            for dx in [-0.18, 0.0, 0.18] {
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x + s * dx, c.y + s * 0.20),
+                        Pos2::new(c.x + s * (dx - 0.06), c.y + s * 0.38),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Icon::Snow => {
+            let r = s * 0.34;
+            for i in 0..3 {
+                let a = i as f32 * PI / 3.0;
+                let d = Vec2::new(a.cos() * r, a.sin() * r);
+                painter.line_segment([c - d, c + d], stroke);
+            }
+            painter.circle_filled(c, sw * 0.7, color);
+        }
+        Icon::Fog => {
+            for (dy, w) in [(-0.22, 0.34), (0.0, 0.40), (0.22, 0.28)] {
+                let y = c.y + s * dy;
+                painter.line_segment([Pos2::new(c.x - s * w, y), Pos2::new(c.x + s * w, y)], stroke);
+            }
+        }
+        Icon::Bolt => {
+            let pts = vec![
+                Pos2::new(c.x + s * 0.06, c.y - s * 0.40),
+                Pos2::new(c.x - s * 0.20, c.y + s * 0.04),
+                Pos2::new(c.x + s * 0.02, c.y + s * 0.04),
+                Pos2::new(c.x - s * 0.08, c.y + s * 0.40),
+                Pos2::new(c.x + s * 0.22, c.y - s * 0.06),
+                Pos2::new(c.x, c.y - s * 0.06),
+            ];
+            painter.add(eframe::egui::Shape::line(pts, stroke));
+        }
+        Icon::Moon => {
+            let r = s * 0.34;
+            let pts: Vec<Pos2> = (0..=14)
+                .map(|i| {
+                    let a = -PI * 0.35 + (i as f32 / 14.0) * (PI * 1.45);
+                    Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r)
+                })
+                .collect();
+            painter.add(eframe::egui::Shape::line(pts, stroke));
+            let pts2: Vec<Pos2> = (0..=10)
+                .map(|i| {
+                    let a = PI * 0.25 + (i as f32 / 10.0) * (PI * 0.90);
+                    Pos2::new(c.x + s * 0.14 + a.cos() * (r * 0.72), c.y - s * 0.10 + a.sin() * (r * 0.72))
+                })
+                .collect();
+            painter.add(eframe::egui::Shape::line(pts2, stroke));
+        }
+        Icon::MapPin => {
+            let head = Pos2::new(c.x, c.y - s * 0.10);
+            painter.circle_stroke(head, s * 0.24, stroke);
+            painter.circle_filled(head, (s * 0.07).max(1.2), color);
+            painter.line_segment([Pos2::new(c.x - s * 0.18, c.y + s * 0.06), Pos2::new(c.x, c.y + s * 0.38)], stroke);
+            painter.line_segment([Pos2::new(c.x + s * 0.18, c.y + s * 0.06), Pos2::new(c.x, c.y + s * 0.38)], stroke);
+        }
+        Icon::ExternalLink => {
+            let box_r = Rect::from_min_max(
+                Pos2::new(c.x - s * 0.34, c.y - s * 0.16),
+                Pos2::new(c.x + s * 0.16, c.y + s * 0.34),
+            );
+            painter.line_segment([box_r.left_top(), box_r.left_bottom()], stroke);
+            painter.line_segment([box_r.left_bottom(), box_r.right_bottom()], stroke);
+            painter.line_segment([box_r.right_bottom(), Pos2::new(box_r.right(), c.y + s * 0.04)], stroke);
+            painter.line_segment([box_r.left_top(), Pos2::new(c.x - s * 0.04, box_r.top())], stroke);
+            let tip = Pos2::new(c.x + s * 0.36, c.y - s * 0.36);
+            painter.line_segment([Pos2::new(c.x - s * 0.04, c.y + s * 0.04), tip], stroke);
+            painter.line_segment([Pos2::new(c.x + s * 0.10, tip.y), tip], stroke);
+            painter.line_segment([Pos2::new(tip.x, c.y - s * 0.10), tip], stroke);
+        }
+        Icon::Sort => {
+            painter.line_segment([Pos2::new(c.x - s * 0.34, c.y - s * 0.24), Pos2::new(c.x + s * 0.34, c.y - s * 0.24)], stroke);
+            painter.line_segment([Pos2::new(c.x - s * 0.22, c.y), Pos2::new(c.x + s * 0.22, c.y)], stroke);
+            painter.line_segment([Pos2::new(c.x - s * 0.10, c.y + s * 0.24), Pos2::new(c.x + s * 0.10, c.y + s * 0.24)], stroke);
+        }
+        Icon::CalendarDay => {
+            let r = Rect::from_center_size(c, Vec2::splat(s * 0.76));
+            painter.rect_stroke(r, CornerRadius::same(3), stroke, StrokeKind::Middle);
+            let bar_y = r.top() + r.height() * 0.32;
+            painter.line_segment([Pos2::new(r.left(), bar_y), Pos2::new(r.right(), bar_y)], stroke);
+            painter.circle_filled(Pos2::new(c.x, c.y + s * 0.14), (s * 0.11).max(1.8), color);
         }
     }
 }

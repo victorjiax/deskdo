@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.2.1
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.2.1");
+    // 1. Version incremented cleanly to 0.3.0
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.3.0");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -561,5 +561,107 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn e2e_v030_flyout_weather_outlook_ics_and_ms_todo_config() {
+    use deskdo::config::{AccentPreset, AppConfig};
+    use deskdo::microsoft::{is_ms_list_id, is_ms_task_id, wrap_ms_list_id, wrap_ms_task_id};
+    use deskdo::model::ics::{extract_meeting_url, normalize_ics_url};
+    use deskdo::model::{CachedData, CalendarEvent};
+    use deskdo::weather::{DailyForecast, WeatherSnapshot};
+
+    let dir = std::env::temp_dir().join(format!("deskdo-v030-{}", Uuid::new_v4()));
+    let store = LocalStore::new(dir.clone()).unwrap();
+
+    // 1. Config persistence for Taskbar Calendar Flyout, Weather, Wallpaper accent, hover-reveal, MS client_id
+    let mut cfg = AppConfig::default();
+    cfg.accent = AccentPreset::Wallpaper;
+    cfg.taskbar_calendar.enabled = true;
+    cfg.taskbar_calendar.intercept_windows_clock = true;
+    cfg.taskbar_calendar.toggle_hotkey = "Alt+C".into();
+    cfg.weather.enabled = true;
+    cfg.weather.auto_location = false;
+    cfg.weather.city_name = "上海".into();
+    cfg.weather.latitude = Some(31.2304);
+    cfg.weather.longitude = Some(121.4737);
+    cfg.weather.use_fahrenheit = false;
+    cfg.widget.hover_reveal_top_bar = true;
+    cfg.microsoft_client_id = "00000000-1111-2222-3333-444444444444".into();
+    store.save_config(&cfg).unwrap();
+
+    let loaded = store.load_config();
+    assert_eq!(loaded.accent, AccentPreset::Wallpaper);
+    assert!(loaded.taskbar_calendar.intercept_windows_clock);
+    assert_eq!(loaded.taskbar_calendar.toggle_hotkey, "Alt+C");
+    assert_eq!(loaded.weather.city_name, "上海");
+    assert!(loaded.widget.hover_reveal_top_bar);
+    assert_eq!(
+        loaded.microsoft_client_id,
+        "00000000-1111-2222-3333-444444444444"
+    );
+
+    // 2. WeatherSnapshot caches cleanly inside CachedData
+    let mut cache = CachedData::new_local_empty();
+    cache.weather = Some(WeatherSnapshot {
+        city_name: "上海".into(),
+        latitude: 31.2304,
+        longitude: 121.4737,
+        temp_c: 22.4,
+        apparent_c: 21.8,
+        humidity: 60,
+        wind_kmh: 12.0,
+        weather_code: 2,
+        is_day: true,
+        daily: vec![DailyForecast {
+            date: "2026-12-29".into(),
+            weather_code: 2,
+            temp_max_c: 25.0,
+            temp_min_c: 17.0,
+        }],
+        fetched_at_utc: chrono::Utc::now(),
+    });
+    store.save_cache(&cache).unwrap();
+    let loaded_cache = store.load_cache();
+    assert_eq!(
+        loaded_cache.weather.as_ref().map(|w| w.city_name.as_str()),
+        Some("上海")
+    );
+
+    // 3. Outlook webcal normalization & Teams meeting link extraction
+    assert_eq!(
+        normalize_ics_url("webcal://outlook.live.com/owa/calendar/abc/reachcalendar.ics"),
+        "https://outlook.live.com/owa/calendar/abc/reachcalendar.ics"
+    );
+    let ev = CalendarEvent {
+        id: "ics-1".into(),
+        calendar_id: "ics:outlook".into(),
+        color_hex: "#0078D4".into(),
+        summary: "Weekly Sync".into(),
+        description: Some("Join: https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc".into()),
+        location: None,
+        start_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(),
+        end_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(),
+        start_time: None,
+        end_time: None,
+        start_rfc3339: None,
+        end_rfc3339: None,
+        all_day: true,
+        html_link: None,
+    };
+    assert_eq!(
+        extract_meeting_url(&ev).as_deref(),
+        Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc")
+    );
+
+    // 4. Microsoft To Do ID prefix isolation
+    let ms_list = wrap_ms_list_id("AAMkAG1");
+    let ms_task = wrap_ms_task_id("AAMkAG1", "AAMkAG2");
+    assert!(is_ms_list_id(&ms_list));
+    assert!(is_ms_task_id(&ms_task));
+    assert!(!is_ms_list_id("google-list-1"));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 
 

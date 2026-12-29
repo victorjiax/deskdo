@@ -8,12 +8,16 @@ use windows_sys::Win32::Security::Credentials::{
 
 const CRED_TARGET_NAME: &str = "DeskDo:google_oauth_tokens";
 const CRED_USER_NAME: &str = "DeskDoGoogleAccount";
+const MS_CRED_TARGET_NAME: &str = "DeskDo:ms_todo_oauth_tokens";
+const MS_CRED_USER_NAME: &str = "DeskDoMicrosoftAccount";
 
-/// Stores Google OAuth tokens encrypted in Windows Credential Manager (DPAPI),
-/// matching DeskCal's privacy model (no plaintext tokens on disk).
-pub fn save_oauth_tokens(tokens: &StoredTokens) -> Result<(), String> {
-    let mut target = to_wide_null(CRED_TARGET_NAME);
-    let mut user = to_wide_null(CRED_USER_NAME);
+fn save_tokens_to_target(
+    target_name: &str,
+    user_name: &str,
+    tokens: &StoredTokens,
+) -> Result<(), String> {
+    let mut target = to_wide_null(target_name);
+    let mut user = to_wide_null(user_name);
     let mut blob = serde_json::to_vec(tokens).map_err(|e| e.to_string())?;
 
     let mut cred = CREDENTIALW {
@@ -41,8 +45,8 @@ pub fn save_oauth_tokens(tokens: &StoredTokens) -> Result<(), String> {
     Ok(())
 }
 
-pub fn load_oauth_tokens() -> Result<Option<StoredTokens>, String> {
-    let target = to_wide_null(CRED_TARGET_NAME);
+fn load_tokens_from_target(target_name: &str) -> Result<Option<StoredTokens>, String> {
+    let target = to_wide_null(target_name);
     let mut cred_ptr: *mut CREDENTIALW = null_mut();
     let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
     if ok == 0 || cred_ptr.is_null() {
@@ -66,10 +70,36 @@ pub fn load_oauth_tokens() -> Result<Option<StoredTokens>, String> {
     result
 }
 
-pub fn delete_oauth_tokens() -> Result<(), String> {
-    let target = to_wide_null(CRED_TARGET_NAME);
+fn delete_tokens_from_target(target_name: &str) -> Result<(), String> {
+    let target = to_wide_null(target_name);
     unsafe {
         let _ = CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0);
     }
     Ok(())
+}
+
+/// Stores Google OAuth tokens encrypted in Windows Credential Manager (DPAPI),
+/// matching DeskCal's privacy model (no plaintext tokens on disk).
+pub fn save_oauth_tokens(tokens: &StoredTokens) -> Result<(), String> {
+    save_tokens_to_target(CRED_TARGET_NAME, CRED_USER_NAME, tokens)
+}
+
+pub fn load_oauth_tokens() -> Result<Option<StoredTokens>, String> {
+    load_tokens_from_target(CRED_TARGET_NAME)
+}
+
+pub fn delete_oauth_tokens() -> Result<(), String> {
+    delete_tokens_from_target(CRED_TARGET_NAME)
+}
+
+pub fn save_ms_oauth_tokens(tokens: &StoredTokens) -> Result<(), String> {
+    save_tokens_to_target(MS_CRED_TARGET_NAME, MS_CRED_USER_NAME, tokens)
+}
+
+pub fn load_ms_oauth_tokens() -> Result<Option<StoredTokens>, String> {
+    load_tokens_from_target(MS_CRED_TARGET_NAME)
+}
+
+pub fn delete_ms_oauth_tokens() -> Result<(), String> {
+    delete_tokens_from_target(MS_CRED_TARGET_NAME)
 }

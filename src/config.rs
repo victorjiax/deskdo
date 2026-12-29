@@ -41,6 +41,7 @@ pub enum AccentPreset {
     Coral,
     Violet,
     Slate,
+    Wallpaper,
 }
 
 impl AccentPreset {
@@ -51,6 +52,7 @@ impl AccentPreset {
         AccentPreset::Coral,
         AccentPreset::Violet,
         AccentPreset::Slate,
+        AccentPreset::Wallpaper,
     ];
 }
 
@@ -67,9 +69,11 @@ pub struct WidgetConfig {
     pub click_through_when_locked: bool,
     /// Hide the top title/action bar for a minimal calendar-only look.
     pub hide_top_bar: bool,
+    /// Auto-hide top bar until mouse hovers near the widget header.
+    pub hover_reveal_top_bar: bool,
     /// Show the inline tasks panel inside the desktop widget.
     pub show_tasks: bool,
-    /// Background opacity in 0.45..=1.0.
+    /// Background opacity in 0.30..=1.0.
     pub opacity: f32,
     /// Font scale in 0.85..=1.35.
     pub font_scale: f32,
@@ -87,6 +91,7 @@ impl Default for WidgetConfig {
             pin_to_desktop: true,
             click_through_when_locked: false,
             hide_top_bar: false,
+            hover_reveal_top_bar: false,
             show_tasks: true,
             opacity: 0.92,
             font_scale: 1.0,
@@ -105,6 +110,7 @@ pub struct QuadrantWidgetConfig {
     pub pin_to_desktop: bool,
     pub click_through_when_locked: bool,
     pub hide_top_bar: bool,
+    pub hover_reveal_top_bar: bool,
     pub opacity: f32,
     pub font_scale: f32,
     pub pos: [f32; 2],
@@ -119,6 +125,7 @@ impl Default for QuadrantWidgetConfig {
             pin_to_desktop: true,
             click_through_when_locked: false,
             hide_top_bar: false,
+            hover_reveal_top_bar: false,
             opacity: 0.92,
             font_scale: 1.0,
             pos: [610.0, 50.0],
@@ -127,7 +134,64 @@ impl Default for QuadrantWidgetConfig {
     }
 }
 
-/// Read-only `.ics` (iCalendar) subscription feed (e.g. holidays, team schedule).
+/// Taskbar Calendar Flyout configuration (replaces or complements Windows taskbar clock calendar).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskbarCalendarConfig {
+    /// Enable the bottom-right Taskbar Calendar Flyout (Calendar + Today's Tasks + Pomodoro + Weather).
+    pub enabled: bool,
+    /// Experimental: intercept clicks on the Windows taskbar bottom-right clock area to open DeskDo's Calendar Flyout.
+    pub intercept_windows_clock: bool,
+    /// Clicking the DeskDo tray icon toggles the Calendar Flyout instead of opening the full main window.
+    pub tray_click_opens_flyout: bool,
+    /// Global shortcut to toggle the Taskbar Calendar Flyout (default "Alt+C").
+    pub toggle_hotkey: String,
+}
+
+impl Default for TaskbarCalendarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            intercept_windows_clock: false,
+            tray_click_opens_flyout: false,
+            toggle_hotkey: "Alt+C".to_string(),
+        }
+    }
+}
+
+/// Zero-API-key Open-Meteo weather widget configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WeatherConfig {
+    pub enabled: bool,
+    /// When true, resolves city automatically via IP geolocation (falls back to manual city if set).
+    pub auto_location: bool,
+    pub city_name: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub use_fahrenheit: bool,
+    pub show_in_main_window: bool,
+    pub show_in_flyout: bool,
+    pub show_in_desktop_widget: bool,
+}
+
+impl Default for WeatherConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_location: true,
+            city_name: String::new(),
+            latitude: None,
+            longitude: None,
+            use_fahrenheit: false,
+            show_in_main_window: true,
+            show_in_flyout: true,
+            show_in_desktop_widget: true,
+        }
+    }
+}
+
+/// Read-only `.ics` (iCalendar) subscription feed (e.g. Outlook, Google, holidays, team schedule).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct IcsSubscription {
@@ -144,7 +208,7 @@ impl Default for IcsSubscription {
             id: String::new(),
             name: String::new(),
             url: String::new(),
-            color_hex: "#F59E0B".to_string(),
+            color_hex: "#0078D4".to_string(),
             enabled: true,
         }
     }
@@ -191,12 +255,14 @@ pub struct AppConfig {
     /// Load native Windows Segoe UI + Microsoft YaHei TrueType fonts for crisp HiDPI rendering.
     /// Defaults to true on Windows; falls back to embedded lightweight Noto Sans SC subset.
     pub use_full_system_font: bool,
-    /// Main window opacity (0.20 = translucent .. 1.0 = fully opaque).
+    /// Main window opacity (0.50 = translucent .. 1.0 = fully opaque).
     pub main_window_opacity: f32,
     /// User-adjustable UI zoom factor (0.85 .. 1.30, default 1.0) for crystal-clear readability on any DPI.
     pub ui_zoom: f32,
     pub google_client_id: String,
     pub google_client_secret: String,
+    /// Azure App Registration (Public Client) Application ID for Microsoft To Do OAuth PKCE sync.
+    pub microsoft_client_id: String,
     /// Optional HTTP/HTTPS proxy URL (e.g. "http://127.0.0.1:7890").
     /// When empty, DeskDo automatically reads the Windows System Proxy (WinINET) and env vars.
     pub proxy_url: String,
@@ -205,6 +271,8 @@ pub struct AppConfig {
     pub ics_subscriptions: Vec<IcsSubscription>,
     pub widget: WidgetConfig,
     pub quadrant_widget: QuadrantWidgetConfig,
+    pub taskbar_calendar: TaskbarCalendarConfig,
+    pub weather: WeatherConfig,
     pub shortcuts: ShortcutConfig,
 }
 
@@ -269,12 +337,15 @@ impl Default for AppConfig {
             ui_zoom: 1.0,
             google_client_id: std::env::var("DESKDO_GOOGLE_CLIENT_ID").unwrap_or_default(),
             google_client_secret: std::env::var("DESKDO_GOOGLE_CLIENT_SECRET").unwrap_or_default(),
+            microsoft_client_id: std::env::var("DESKDO_MICROSOFT_CLIENT_ID").unwrap_or_default(),
             proxy_url: String::new(),
             calendar_read_only: false,
             hidden_calendar_ids: HashSet::new(),
             ics_subscriptions: Vec::new(),
             widget: WidgetConfig::default(),
             quadrant_widget: QuadrantWidgetConfig::default(),
+            taskbar_calendar: TaskbarCalendarConfig::default(),
+            weather: WeatherConfig::default(),
             shortcuts: ShortcutConfig::default(),
         }
     }

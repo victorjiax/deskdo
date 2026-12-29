@@ -259,3 +259,94 @@ pub fn detect_system_dark_mode() -> bool {
     LAST_CHECK_SECS.store(now_secs.max(1), Ordering::Relaxed);
     is_dark
 }
+
+/// Reads Windows DWM's precomputed wallpaper/system accent color directly from
+/// `HKCU\Software\Microsoft\Windows\DWM\AccentColor` (falling back to `ColorizationColor`),
+/// cached for 5 seconds. Uses 0 KB extra RAM and zero image decoding!
+pub fn detect_system_accent_color() -> Option<(u8, u8, u8)> {
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static LAST_CHECK_SECS: AtomicU64 = AtomicU64::new(0);
+    // Stored as 0x01RRGGBB when present, 0 when unavailable
+    static CACHED_RGB: AtomicU32 = AtomicU32::new(0);
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let prev = LAST_CHECK_SECS.load(Ordering::Relaxed);
+    if prev != 0 && now_secs.saturating_sub(prev) < 5 {
+        let v = CACHED_RGB.load(Ordering::Relaxed);
+        return if v != 0 {
+            Some((((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8))
+        } else {
+            None
+        };
+    }
+
+    let rgb = unsafe {
+        let subkey = to_wide_null("Software\\Microsoft\\Windows\\DWM");
+        let mut hkey: HKEY = null_mut();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            None
+        } else {
+            // 1. Try AccentColor (DWORD in 0xAABBGGRR format)
+            let accent_name = to_wide_null("AccentColor");
+            let mut val: u32 = 0;
+            let mut size: u32 = std::mem::size_of::<u32>() as u32;
+            let st1 = RegQueryValueExW(
+                hkey,
+                accent_name.as_ptr(),
+                null(),
+                null_mut(),
+                (&mut val as *mut u32).cast(),
+                &mut size,
+            );
+            let out = if st1 == ERROR_SUCCESS {
+                let r = (val & 0xFF) as u8;
+                let g = ((val >> 8) & 0xFF) as u8;
+                let b = ((val >> 16) & 0xFF) as u8;
+                Some((r, g, b))
+            } else {
+                // 2. Fallback: ColorizationColor (DWORD in 0xAARRGGBB format)
+                let col_name = to_wide_null("ColorizationColor");
+                let mut cval: u32 = 0;
+                let mut csize: u32 = std::mem::size_of::<u32>() as u32;
+                let st2 = RegQueryValueExW(
+                    hkey,
+                    col_name.as_ptr(),
+                    null(),
+                    null_mut(),
+                    (&mut cval as *mut u32).cast(),
+                    &mut csize,
+                );
+                if st2 == ERROR_SUCCESS {
+                    let r = ((cval >> 16) & 0xFF) as u8;
+                    let g = ((cval >> 8) & 0xFF) as u8;
+                    let b = (cval & 0xFF) as u8;
+                    Some((r, g, b))
+                } else {
+                    None
+                }
+            };
+            RegCloseKey(hkey);
+            out
+        }
+    };
+
+    let packed = match rgb {
+        Some((r, g, b)) => 0x0100_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32),
+        None => 0,
+    };
+    CACHED_RGB.store(packed, Ordering::Relaxed);
+    LAST_CHECK_SECS.store(now_secs.max(1), Ordering::Relaxed);
+    rgb
+}

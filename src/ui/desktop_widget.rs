@@ -62,6 +62,11 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         }
         if let Some(inner) = wctx.input(|i| i.viewport().inner_rect) {
             let new_size = [inner.width(), inner.height()];
+            let sz_i = [new_size[0].round() as i32, new_size[1].round() as i32];
+            if sz_i != app.widget_last_size {
+                app.widget_last_size = sz_i;
+                let _ = crate::platform::apply_window_round_region(WIDGET_WINDOW_TITLE, 20.0);
+            }
             if (new_size[0] - app.config.widget.size[0]).abs() > 6.0
                 || (new_size[1] - app.config.widget.size[1]).abs() > 6.0
             {
@@ -70,11 +75,11 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
             }
         }
 
-        // On Windows, native DWM LWA_ALPHA handles whole-window translucency smoothly without WGL flicker.
+        // On Windows, native DWM LWA_ALPHA + CreateRoundRectRgn(20px) provides true rounded glass corners!
         let panel_fill = if cfg!(windows) {
-            p.bg
+            p.sidebar_bg
         } else {
-            Palette::with_alpha(p.bg, opacity)
+            Palette::with_alpha(p.sidebar_bg, opacity)
         };
         let card_fill = if cfg!(windows) {
             p.card_bg
@@ -87,11 +92,10 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         } else {
             Margin::same(4)
         };
-        let outer_radius = if cfg!(windows) {
-            CornerRadius::ZERO
-        } else {
-            CornerRadius::same(18)
-        };
+        let outer_radius = CornerRadius::same(20);
+        let pointer_in_widget = wctx.input(|i| i.pointer.has_pointer());
+        let show_top_bar = !app.config.widget.hide_top_bar
+            && (!app.config.widget.hover_reveal_top_bar || pointer_in_widget);
 
         egui::CentralPanel::default()
             .frame(
@@ -148,6 +152,17 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         app.save_config();
                         ui.close_menu();
                     }
+                    let hover_lbl = if app.config.widget.hover_reveal_top_bar {
+                        i18n.pick("关闭悬停显隐顶栏", "Disable Hover-Reveal Top Bar")
+                    } else {
+                        i18n.pick("开启悬停显隐顶栏", "Enable Hover-Reveal Top Bar")
+                    };
+                    if ui.button(hover_lbl).clicked() {
+                        app.config.widget.hover_reveal_top_bar =
+                            !app.config.widget.hover_reveal_top_bar;
+                        app.save_config();
+                        ui.close_menu();
+                    }
                     ui.separator();
                     ui.menu_button(i18n.pick("切换主题", "Switch Theme"), |ui| {
                         for preset in ThemePreset::ALL.iter().copied() {
@@ -162,7 +177,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         }
                     });
                     if ui.button(i18n.sync_now()).clicked() {
-                        app.trigger_sync();
+                        app.trigger_all_syncs();
                         ui.close_menu();
                     }
                 });
@@ -173,8 +188,8 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                     .corner_radius(outer_radius)
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
-                        // ── Top Bar ──
-                        if !app.config.widget.hide_top_bar {
+                        // ── Top Bar (supports hover-reveal + inline Weather badge) ──
+                        if show_top_bar {
                             ui.horizontal(|ui| {
                                 let month = app.widget_calendar_month;
                                 let title = if i18n.is_zh() {
@@ -232,7 +247,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         )
                                         .fill(p.accent_soft)
                                         .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(6)),
+                                        .corner_radius(CornerRadius::same(7)),
                                     )
                                     .clicked()
                                 {
@@ -266,6 +281,33 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     ctx.request_repaint();
                                 }
 
+                                // Compact inline weather pill inside Desktop Calendar Widget
+                                if app.config.weather.enabled
+                                    && app.config.weather.show_in_desktop_widget
+                                {
+                                    if let Some(w) = &app.cache.weather {
+                                        ui.add_space(4.0);
+                                        let (ir, _) = ui.allocate_exact_size(
+                                            Vec2::splat(14.0),
+                                            Sense::hover(),
+                                        );
+                                        crate::ui::icons::paint_icon(
+                                            ui.painter(),
+                                            ir,
+                                            w.icon(),
+                                            p.warning,
+                                        );
+                                        ui.label(
+                                            RichText::new(
+                                                w.format_temp(app.config.weather.use_fahrenheit),
+                                            )
+                                            .size(discrete_font_size(11.5 * scale))
+                                            .strong()
+                                            .color(p.text_secondary),
+                                        );
+                                    }
+                                }
+
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -293,7 +335,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         )
                                         .clicked()
                                         {
-                                            app.trigger_sync();
+                                            app.trigger_all_syncs();
                                         }
                                         let lock_ic = if app.config.widget.locked {
                                             Icon::Lock

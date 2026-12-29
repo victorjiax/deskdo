@@ -1,10 +1,10 @@
 [package]
 name = "deskdo"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 authors = ["DeskDo Contributors"]
 license = "MIT"
-description = "Open-source pure-Rust Windows desktop app & desktop widget for Google Calendar and Google Tasks (inspired by Go2Do & DeskCal)"
+description = "Open-source pure-Rust Windows desktop workspace, taskbar calendar flyout & desktop widgets for Google Calendar/Tasks, Outlook/ICS, Microsoft To Do, and live weather"
 readme = "README.md"
 keywords = ["google-calendar", "google-tasks", "windows", "widget", "egui"]
 categories = ["gui", "os::windows-apis"]

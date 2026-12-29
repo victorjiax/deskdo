@@ -273,17 +273,19 @@ pub fn sidebar_row_resp(
             Pos2::new(rect.right() - 18.0, rect.center().y),
             Vec2::new(24.0, 18.0),
         );
-        ui.painter().rect_filled(
-            pill_rect,
-            CornerRadius::same(9),
-            Palette::with_alpha(badge_color, 0.14),
-        );
+        let (pill_bg, pill_fg) = if selected {
+            (p.accent, Color32::WHITE)
+        } else {
+            (Palette::with_alpha(badge_color, 0.16), badge_color)
+        };
+        ui.painter()
+            .rect_filled(pill_rect, CornerRadius::same(9), pill_bg);
         ui.painter().text(
             pill_rect.center(),
             egui::Align2::CENTER_CENTER,
             count.to_string(),
             egui::FontId::proportional(11.0),
-            badge_color,
+            pill_fg,
         );
     }
 

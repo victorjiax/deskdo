@@ -33,6 +33,35 @@ pub enum SyncCommand {
         proxy_url: String,
         subscriptions: Vec<crate::config::IcsSubscription>,
     },
+    MsSignIn {
+        client_id: String,
+        proxy_url: String,
+        local_priorities: HashMap<String, TaskPriority>,
+        local_quadrants: HashMap<String, crate::model::TaskQuadrant>,
+        local_reminder_times: HashMap<String, NaiveTime>,
+        pending_ops: Vec<PendingOpRecord>,
+    },
+    MsSignOut,
+    MsSyncNow {
+        client_id: String,
+        proxy_url: String,
+        local_priorities: HashMap<String, TaskPriority>,
+        local_quadrants: HashMap<String, crate::model::TaskQuadrant>,
+        local_reminder_times: HashMap<String, NaiveTime>,
+        pending_ops: Vec<PendingOpRecord>,
+    },
+    FetchWeather {
+        proxy_url: String,
+        auto_location: bool,
+        city_name: String,
+        latitude: Option<f64>,
+        longitude: Option<f64>,
+    },
+    SearchWeatherCities {
+        proxy_url: String,
+        query: String,
+        is_zh: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -59,6 +88,13 @@ pub enum SyncEvent {
         events: Vec<CalendarEvent>,
         warning: Option<String>,
     },
+    MsSignedIn,
+    MsSignedOut,
+    MsSyncSucceeded(crate::microsoft::MsSyncSnapshot),
+    MsSyncFailed(String),
+    WeatherFetched(crate::weather::WeatherSnapshot),
+    WeatherFailed(String),
+    WeatherCitiesFound(Vec<crate::weather::CitySearchResult>),
     SyncFailed(String),
     Offline(String),
 }
@@ -279,7 +315,8 @@ pub fn spawn_sync_worker(
                             let mut all_events = Vec::new();
                             let mut warns = Vec::new();
                             for sub in enabled {
-                                let url = sub.url.trim();
+                                let normalized = crate::model::ics::normalize_ics_url(&sub.url);
+                                let url = normalized.as_str();
                                 let cal_id = format!("ics:{}", sub.id);
                                 let raw_res: Result<String, String> = if url.starts_with("http://")
                                     || url.starts_with("https://")
@@ -323,6 +360,131 @@ pub fn spawn_sync_worker(
                                     Some(warns.join("；"))
                                 },
                             });
+                        }
+                        SyncCommand::MsSignIn {
+                            client_id,
+                            proxy_url,
+                            local_priorities,
+                            local_quadrants,
+                            local_reminder_times,
+                            pending_ops,
+                        } => {
+                            emit(SyncEvent::StatusAuthenticating);
+                            let http = get_http(&mut http_slot, &proxy_url);
+                            match crate::microsoft::sign_in_interactive(http, &client_id).await {
+                                Ok(tokens) => {
+                                    if let Err(e) = platform::save_ms_oauth_tokens(&tokens) {
+                                        emit(SyncEvent::MsSyncFailed(format!(
+                                            "保存 Microsoft 凭据失败：{e}"
+                                        )));
+                                        continue;
+                                    }
+                                    emit(SyncEvent::MsSignedIn);
+                                    emit(SyncEvent::StatusSyncing);
+                                    match crate::microsoft::perform_ms_todo_sync(
+                                        http,
+                                        &client_id,
+                                        tokens,
+                                        &pending_ops,
+                                        &local_priorities,
+                                        &local_quadrants,
+                                        &local_reminder_times,
+                                    )
+                                    .await
+                                    {
+                                        Ok(snap) => emit(SyncEvent::MsSyncSucceeded(snap)),
+                                        Err(e) => emit(SyncEvent::MsSyncFailed(e)),
+                                    }
+                                }
+                                Err(e) => emit(SyncEvent::MsSyncFailed(e)),
+                            }
+                        }
+                        SyncCommand::MsSignOut => {
+                            let _ = platform::delete_ms_oauth_tokens();
+                            emit(SyncEvent::MsSignedOut);
+                        }
+                        SyncCommand::MsSyncNow {
+                            client_id,
+                            proxy_url,
+                            local_priorities,
+                            local_quadrants,
+                            local_reminder_times,
+                            pending_ops,
+                        } => {
+                            let Ok(Some(tokens)) = platform::load_ms_oauth_tokens() else {
+                                continue;
+                            };
+                            let http = get_http(&mut http_slot, &proxy_url);
+                            match crate::microsoft::perform_ms_todo_sync(
+                                http,
+                                &client_id,
+                                tokens,
+                                &pending_ops,
+                                &local_priorities,
+                                &local_quadrants,
+                                &local_reminder_times,
+                            )
+                            .await
+                            {
+                                Ok(snap) => emit(SyncEvent::MsSyncSucceeded(snap)),
+                                Err(e) => emit(SyncEvent::MsSyncFailed(e)),
+                            }
+                        }
+                        SyncCommand::FetchWeather {
+                            proxy_url,
+                            auto_location,
+                            city_name,
+                            latitude,
+                            longitude,
+                        } => {
+                            let http = get_http(&mut http_slot, &proxy_url);
+                            let resolved = if !auto_location {
+                                if let (Some(lat), Some(lon)) = (latitude, longitude) {
+                                    Ok((
+                                        if city_name.trim().is_empty() {
+                                            "Local".to_string()
+                                        } else {
+                                            city_name
+                                        },
+                                        lat,
+                                        lon,
+                                    ))
+                                } else {
+                                    crate::weather::detect_location_by_ip(http).await
+                                }
+                            } else {
+                                match crate::weather::detect_location_by_ip(http).await {
+                                    Ok(loc) => Ok(loc),
+                                    Err(e) => {
+                                        if let (Some(lat), Some(lon)) = (latitude, longitude) {
+                                            Ok((city_name, lat, lon))
+                                        } else {
+                                            Err(e)
+                                        }
+                                    }
+                                }
+                            };
+                            match resolved {
+                                Ok((city, lat, lon)) => {
+                                    match crate::weather::fetch_weather(http, city, lat, lon).await
+                                    {
+                                        Ok(snap) => emit(SyncEvent::WeatherFetched(snap)),
+                                        Err(e) => emit(SyncEvent::WeatherFailed(e)),
+                                    }
+                                }
+                                Err(e) => emit(SyncEvent::WeatherFailed(e)),
+                            }
+                        }
+                        SyncCommand::SearchWeatherCities {
+                            proxy_url,
+                            query,
+                            is_zh,
+                        } => {
+                            let http = get_http(&mut http_slot, &proxy_url);
+                            match crate::weather::search_cities(http, &query, is_zh).await {
+                                Ok(list) => emit(SyncEvent::WeatherCitiesFound(list)),
+                                Err(e) => emit(SyncEvent::WeatherFailed(e)),
+                            }
                         }
                     }
                 }
@@ -415,6 +577,23 @@ async fn perform_full_sync(
     let mut remaining_pending_ops = Vec::new();
 
     for mut rec in ctx.pending_ops.clone() {
+        let is_ms_op = match &rec.op {
+            PendingOp::CreateTask { list_id, .. } => crate::microsoft::is_ms_list_id(list_id),
+            PendingOp::UpdateTask {
+                list_id, task_id, ..
+            }
+            | PendingOp::DeleteTask { list_id, task_id } => {
+                crate::microsoft::is_ms_list_id(list_id) || crate::microsoft::is_ms_task_id(task_id)
+            }
+            PendingOp::RenameList { list_id, .. } | PendingOp::DeleteList { list_id } => {
+                crate::microsoft::is_ms_list_id(list_id)
+            }
+            _ => false,
+        };
+        if is_ms_op {
+            remaining_pending_ops.push(rec);
+            continue;
+        }
         let res: Result<(), String> = match &rec.op {
             PendingOp::CreateList { local_id, title } => {
                 if is_demo_id(local_id) {

@@ -35,15 +35,15 @@ impl I18n {
     }
 
     pub fn overdue(&self) -> &'static str {
-        self.pick("已逾期", "Overdue")
+        self.pick("逾期", "Overdue")
     }
 
     pub fn all_tasks(&self) -> &'static str {
-        self.pick("全部任务", "All Tasks")
+        self.pick("全部", "All")
     }
 
     pub fn archive(&self) -> &'static str {
-        self.pick("已完成 / 归档", "Archive / Trash")
+        self.pick("已完成 / 归档", "Archive")
     }
 
     pub fn lists_header(&self) -> &'static str {
@@ -64,6 +64,10 @@ impl I18n {
 
     pub fn tab_calendar(&self) -> &'static str {
         self.pick("日历", "Calendar")
+    }
+
+    pub fn tab_focus(&self) -> &'static str {
+        self.pick("专注", "Focus")
     }
 
     pub fn quadrant_title(&self, q: crate::model::TaskQuadrant) -> &'static str {
@@ -120,13 +124,26 @@ impl I18n {
 
     pub fn theme_label(&self, t: ThemePreset) -> &'static str {
         match t {
-            ThemePreset::System => self.pick("跟随系统 (System)", "System"),
-            ThemePreset::Dark => self.pick("深色 (Dark)", "Dark"),
-            ThemePreset::Light => self.pick("浅色 (Light)", "Light"),
-            ThemePreset::Midnight => self.pick("午夜蓝 (Midnight)", "Midnight"),
-            ThemePreset::Forest => self.pick("森林绿 (Forest)", "Forest"),
-            ThemePreset::Rose => self.pick("玫瑰暗 (Rose)", "Rose"),
-            ThemePreset::Paper => self.pick("暖纸白 (Paper)", "Paper"),
+            ThemePreset::System => self.pick("跟随系统", "System"),
+            ThemePreset::Dark => self.pick("柔暗深色", "Soft Dark"),
+            ThemePreset::Light => self.pick("柔雾浅色", "Soft Light"),
+            ThemePreset::Midnight => self.pick("午夜蓝", "Midnight"),
+            ThemePreset::Forest => self.pick("森林绿", "Forest"),
+            ThemePreset::Rose => self.pick("玫瑰暗", "Rose"),
+            ThemePreset::Paper => self.pick("暖纸白", "Paper"),
+        }
+    }
+
+    pub fn accent_label(&self, a: crate::config::AccentPreset) -> &'static str {
+        use crate::config::AccentPreset;
+        match a {
+            AccentPreset::Emerald => self.pick("翡翠绿", "Emerald"),
+            AccentPreset::Ocean => self.pick("晴空蓝", "Ocean"),
+            AccentPreset::Amber => self.pick("琥珀橙", "Amber"),
+            AccentPreset::Coral => self.pick("珊瑚粉", "Coral"),
+            AccentPreset::Violet => self.pick("星夜紫", "Violet"),
+            AccentPreset::Slate => self.pick("静谧灰", "Slate"),
+            AccentPreset::Wallpaper => self.pick("壁纸跟随", "Wallpaper"),
         }
     }
 
@@ -141,8 +158,8 @@ impl I18n {
 
     pub fn demo_banner(&self) -> &'static str {
         self.pick(
-            "演示模式：当前显示示例数据。前往「设置 → 账号与同步」连接你的 Google 日历与 Tasks。",
-            "Demo Mode: Showing sample data. Connect Google Calendar & Tasks in Settings → Account & Sync.",
+            "演示模式：当前显示示例数据。前往「设置 → 账号与同步」连接 Google / Outlook，或切换到本地模式。",
+            "Demo Mode: Showing sample data. Connect Google / Outlook in Settings, or switch to Local Mode.",
         )
     }
 }

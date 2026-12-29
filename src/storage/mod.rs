@@ -255,6 +255,8 @@ impl CachedData {
     pub fn new_local_empty() -> Self {
         Self {
             account_email: None,
+            ms_account_email: None,
+            weather: None,
             task_lists: vec![TaskList {
                 id: "local-list-default".to_string(),
                 title: "我的任务".to_string(),
@@ -875,18 +877,83 @@ impl CachedData {
         true
     }
 
+    /// Moves a task to another list (deleting from old list & creating in new list when syncing).
+    pub fn move_task_to_list(
+        &mut self,
+        task_id: &str,
+        new_list_id: String,
+        enqueue_sync: bool,
+    ) -> bool {
+        let Some(idx) = self.tasks.iter().position(|t| t.id == task_id) else {
+            return false;
+        };
+        if self.tasks[idx].list_id == new_list_id || new_list_id.trim().is_empty() {
+            return false;
+        }
+        let old_list_id = self.tasks[idx].list_id.clone();
+        self.tasks[idx].list_id = new_list_id.clone();
+        self.tasks[idx].parent_id = None;
+        self.tasks[idx].updated_at = Utc::now();
+        if enqueue_sync && !self.is_demo_data {
+            let t = self.tasks[idx].clone();
+            self.enqueue(PendingOp::DeleteTask {
+                list_id: old_list_id,
+                task_id: t.id.clone(),
+            });
+            self.enqueue(PendingOp::CreateTask {
+                local_id: t.id,
+                list_id: new_list_id,
+                title: t.title,
+                notes: t.notes,
+                due_date: t.due_date,
+                parent_id: None,
+            });
+        }
+        true
+    }
+
     pub fn sorted_tasks<'a>(&'a self, filter: impl Fn(&TaskItem) -> bool) -> Vec<&'a TaskItem> {
+        self.sorted_tasks_by(crate::model::TaskSortMode::Smart, filter)
+    }
+
+    pub fn sorted_tasks_by<'a>(
+        &'a self,
+        mode: crate::model::TaskSortMode,
+        filter: impl Fn(&TaskItem) -> bool,
+    ) -> Vec<&'a TaskItem> {
         let mut out: Vec<&TaskItem> = self.tasks.iter().filter(|t| filter(t)).collect();
         out.sort_by(|a, b| {
-            match (a.due_date, b.due_date) {
-                (Some(da), Some(db)) => da.cmp(&db),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
+            let done_ord = a.is_completed().cmp(&b.is_completed());
+            if done_ord != std::cmp::Ordering::Equal {
+                return done_ord;
             }
-            .then_with(|| a.quadrant.cmp(&b.quadrant))
-            .then_with(|| a.priority.cmp(&b.priority))
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            match mode {
+                crate::model::TaskSortMode::Smart | crate::model::TaskSortMode::DueDate => {
+                    match (a.due_date, b.due_date) {
+                        (Some(da), Some(db)) => da.cmp(&db),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => std::cmp::Ordering::Equal,
+                    }
+                    .then_with(|| a.quadrant.cmp(&b.quadrant))
+                    .then_with(|| a.priority.cmp(&b.priority))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                }
+                crate::model::TaskSortMode::Priority => a
+                    .priority
+                    .cmp(&b.priority)
+                    .then_with(|| a.quadrant.cmp(&b.quadrant))
+                    .then_with(|| a.due_date.is_none().cmp(&b.due_date.is_none()))
+                    .then_with(|| a.due_date.cmp(&b.due_date))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+                crate::model::TaskSortMode::Quadrant => a
+                    .quadrant
+                    .cmp(&b.quadrant)
+                    .then_with(|| a.priority.cmp(&b.priority))
+                    .then_with(|| a.due_date.is_none().cmp(&b.due_date.is_none()))
+                    .then_with(|| a.due_date.cmp(&b.due_date))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+            }
         });
         out
     }
@@ -1141,5 +1208,26 @@ mod tests {
         let md = cache.export_today_markdown(today, true);
         assert!(md.contains("日报汇总"));
         assert!(md.contains("[Q1]"));
+    }
+
+    #[test]
+    fn move_task_to_list_and_sort_modes() {
+        let mut cache = sample_data::build_demo_data();
+        cache.is_demo_data = false;
+        let target_list = cache.task_lists.last().unwrap().id.clone();
+        let first_task_id = cache.tasks[0].id.clone();
+        assert!(cache.move_task_to_list(&first_task_id, target_list.clone(), true));
+        assert_eq!(cache.tasks[0].list_id, target_list);
+        assert_eq!(cache.pending_ops.len(), 2);
+
+        let by_priority =
+            cache.sorted_tasks_by(crate::model::TaskSortMode::Priority, |t| !t.is_completed());
+        assert!(by_priority.len() >= 2);
+        assert!(by_priority[0].priority <= by_priority[1].priority);
+
+        let by_quad =
+            cache.sorted_tasks_by(crate::model::TaskSortMode::Quadrant, |t| !t.is_completed());
+        assert!(by_quad.len() >= 2);
+        assert!(by_quad[0].quadrant <= by_quad[1].quadrant);
     }
 }

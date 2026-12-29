@@ -387,6 +387,8 @@ pub struct CachedData {
     pub pending_ops: Vec<PendingOpRecord>,
     pub last_sync_utc: Option<DateTime<Utc>>,
     pub account_email: Option<String>,
+    pub ms_account_email: Option<String>,
+    pub weather: Option<crate::weather::WeatherSnapshot>,
     pub is_demo_data: bool,
 }
 
@@ -407,6 +409,38 @@ pub enum MainTab {
     Matrix,
     Board,
     Calendar,
+    Focus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaskSortMode {
+    #[default]
+    Smart,
+    DueDate,
+    Priority,
+    Quadrant,
+}
+
+impl TaskSortMode {
+    pub const ALL: &'static [TaskSortMode] = &[
+        TaskSortMode::Smart,
+        TaskSortMode::DueDate,
+        TaskSortMode::Priority,
+        TaskSortMode::Quadrant,
+    ];
+
+    pub fn label(self, is_zh: bool) -> &'static str {
+        match (self, is_zh) {
+            (TaskSortMode::Smart, true) => "智能排序",
+            (TaskSortMode::Smart, false) => "Smart",
+            (TaskSortMode::DueDate, true) => "截止日期",
+            (TaskSortMode::DueDate, false) => "Due Date",
+            (TaskSortMode::Priority, true) => "优先级",
+            (TaskSortMode::Priority, false) => "Priority",
+            (TaskSortMode::Quadrant, true) => "四象限",
+            (TaskSortMode::Quadrant, false) => "Quadrant",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

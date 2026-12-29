@@ -7,13 +7,15 @@ pub mod main_window;
 pub mod quadrant_widget;
 pub mod quick_add;
 pub mod settings;
+pub mod taskbar_flyout;
 
 use crate::config::AppConfig;
 use crate::google::sync::{spawn_sync_worker, SyncCommand, SyncEvent, SyncRequestContext};
 use crate::i18n::I18n;
 use crate::model::{
-    CachedData, CalendarLayoutMode, MainTab, PendingUndo, PomodoroState, SidebarFilter, SyncStatus,
-    TaskPriority, TaskQuadrant, TaskRecurrence, TaskStatus,
+    CachedData, CalendarEvent, CalendarLayoutMode, MainTab, PendingUndo, PomodoroState,
+    SidebarFilter, SyncStatus, TaskPriority, TaskQuadrant, TaskRecurrence, TaskSortMode,
+    TaskStatus,
 };
 use crate::platform::{self, PlatformEvent, QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW_TITLE};
 use crate::storage::LocalStore;
@@ -38,6 +40,7 @@ pub enum SettingsTab {
 
 pub struct TaskEditDraft {
     pub task_id: String,
+    pub list_id: String,
     pub title: String,
     pub notes: String,
     pub due_text: String,
@@ -96,6 +99,9 @@ pub struct DeskDoApp {
     pub active_tab: MainTab,
     pub calendar_mode: CalendarLayoutMode,
     pub sidebar_filter: SidebarFilter,
+    pub task_sort_mode: TaskSortMode,
+    /// Optional calendar source filter ("google", "ics", or a specific calendar_id)
+    pub calendar_source_filter: Option<String>,
     pub search_query: String,
     pub focus_search_requested: bool,
     pub show_settings: bool,
@@ -118,6 +124,22 @@ pub struct DeskDoApp {
     pub matrix_quick_inputs: [String; 4],
     pub matrix_show_all_active: bool,
 
+    // Weather search & refresh state
+    pub weather_city_query: String,
+    pub weather_city_results: Vec<crate::weather::CitySearchResult>,
+    pub weather_searching: bool,
+    pub last_weather_refresh: Option<Instant>,
+
+    // Taskbar Calendar Flyout state
+    pub flyout_open: bool,
+    pub flyout_style_applied: bool,
+    pub flyout_opened_at: Option<Instant>,
+    pub flyout_calendar_month: NaiveDate,
+    pub flyout_selected_date: NaiveDate,
+    pub flyout_quick_input: String,
+    pub applied_flyout_theme:
+        Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
+
     // Calendar & Desktop Widgets state
     pub main_calendar_month: NaiveDate,
     pub main_selected_date: NaiveDate,
@@ -130,10 +152,11 @@ pub struct DeskDoApp {
     pub quadrant_widget_add_open: bool,
     pub quadrant_widget_due_mode: u8,
 
-    // Editing, Subtasks, Pomodoro & Reminders
+    // Editing, Read-Only ICS Detail, Subtasks, Pomodoro & Reminders
     pub quick_add: QuickAddState,
     pub edit_draft: Option<TaskEditDraft>,
     pub event_edit_draft: Option<EventEditDraft>,
+    pub readonly_event_detail: Option<CalendarEvent>,
     pub subtask_input: String,
     pub pending_undo: Option<PendingUndo>,
     pub status_banner: Option<(String, Instant)>,
@@ -159,6 +182,8 @@ pub struct DeskDoApp {
     pub widget_boot_size: [f32; 2],
     pub quadrant_boot_pos: [f32; 2],
     pub quadrant_boot_size: [f32; 2],
+    pub widget_last_size: [i32; 2],
+    pub quadrant_last_size: [i32; 2],
     pub widget_drag_anchor: Option<(i32, i32, i32, i32)>,
     pub quadrant_drag_anchor: Option<(i32, i32, i32, i32)>,
     pub applied_main_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
@@ -216,12 +241,14 @@ impl DeskDoApp {
             Some("matrix") => MainTab::Matrix,
             Some("board") => MainTab::Board,
             Some("calendar") => MainTab::Calendar,
+            Some("focus") => MainTab::Focus,
             _ => MainTab::List,
         };
         let initial_cal_mode = match std::env::var("DESKDO_CAL_MODE").ok().as_deref() {
             Some("week") => CalendarLayoutMode::Week,
             _ => CalendarLayoutMode::Month,
         };
+        let start_flyout = std::env::var("DESKDO_OPEN_FLYOUT").is_ok_and(|v| v == "1");
 
         let widget_boot_pos = config.widget.pos;
         let widget_boot_size = config.widget.size;
@@ -240,6 +267,8 @@ impl DeskDoApp {
             active_tab: initial_tab,
             calendar_mode: initial_cal_mode,
             sidebar_filter: SidebarFilter::Today,
+            task_sort_mode: TaskSortMode::Smart,
+            calendar_source_filter: None,
             search_query: String::new(),
             focus_search_requested: false,
             show_settings: false,
@@ -255,12 +284,23 @@ impl DeskDoApp {
             data_dir_input,
             ics_name_input: String::new(),
             ics_url_input: String::new(),
-            ics_color_input: "#F59E0B".to_string(),
+            ics_color_input: "#0078D4".to_string(),
             new_list_name: String::new(),
             rename_list_target: None,
             inline_list_quick_add: String::new(),
             matrix_quick_inputs: Default::default(),
             matrix_show_all_active: true,
+            weather_city_query: String::new(),
+            weather_city_results: Vec::new(),
+            weather_searching: false,
+            last_weather_refresh: None,
+            flyout_open: start_flyout,
+            flyout_style_applied: false,
+            flyout_opened_at: if start_flyout { Some(Instant::now()) } else { None },
+            flyout_calendar_month: first_of_month,
+            flyout_selected_date: today,
+            flyout_quick_input: String::new(),
+            applied_flyout_theme: None,
             main_calendar_month: first_of_month,
             main_selected_date: today,
             widget_calendar_month: first_of_month,
@@ -274,6 +314,7 @@ impl DeskDoApp {
             quick_add: QuickAddState::default(),
             edit_draft: None,
             event_edit_draft: None,
+            readonly_event_detail: None,
             subtask_input: String::new(),
             pending_undo: None,
             status_banner: None,
@@ -297,6 +338,8 @@ impl DeskDoApp {
             widget_boot_size,
             quadrant_boot_pos,
             quadrant_boot_size,
+            widget_last_size: [widget_boot_size[0] as i32, widget_boot_size[1] as i32],
+            quadrant_last_size: [quadrant_boot_size[0] as i32, quadrant_boot_size[1] as i32],
             widget_drag_anchor: None,
             quadrant_drag_anchor: None,
             applied_main_theme: None,
@@ -318,6 +361,13 @@ impl DeskDoApp {
         platform::update_global_hotkeys(
             &app.config.shortcuts.quick_add_global,
             &app.config.shortcuts.toggle_main_global,
+            &app.config.taskbar_calendar.toggle_hotkey,
+        );
+        platform::set_taskbar_clock_intercept(
+            app.config.taskbar_calendar.enabled && app.config.taskbar_calendar.intercept_windows_clock,
+        );
+        platform::set_tray_click_opens_flyout(
+            app.config.taskbar_calendar.enabled && app.config.taskbar_calendar.tray_click_opens_flyout,
         );
 
         // Automatically recover Google OAuth Client ID/Secret from Windows Credential Manager,
@@ -328,8 +378,14 @@ impl DeskDoApp {
         if platform::has_saved_tokens() && !cid.is_empty() {
             app.trigger_sync();
         }
+        if platform::has_ms_saved_tokens() && !app.config.microsoft_client_id.trim().is_empty() {
+            app.trigger_ms_sync();
+        }
         if !app.config.ics_subscriptions.is_empty() {
             app.trigger_ics_sync();
+        }
+        if app.config.weather.enabled && std::env::var("DESKDO_NO_WEATHER_BOOT").is_err() {
+            app.trigger_weather_refresh();
         }
 
         if start_minimized && !cfg!(windows) {
@@ -354,6 +410,14 @@ impl DeskDoApp {
         );
         platform::set_quadrant_pin_watchdog(
             self.config.quadrant_widget.enabled && self.config.quadrant_widget.pin_to_desktop,
+        );
+        platform::set_taskbar_clock_intercept(
+            self.config.taskbar_calendar.enabled
+                && self.config.taskbar_calendar.intercept_windows_clock,
+        );
+        platform::set_tray_click_opens_flyout(
+            self.config.taskbar_calendar.enabled
+                && self.config.taskbar_calendar.tray_click_opens_flyout,
         );
         if let Err(e) = self.store.save_config(&self.config) {
             tracing::error!("Failed to save config: {e}");
@@ -597,6 +661,94 @@ impl DeskDoApp {
         });
     }
 
+    pub fn trigger_ms_sign_in(&mut self) {
+        if self.config.microsoft_client_id.trim().is_empty() {
+            let msg = self
+                .i18n()
+                .pick(
+                    "请先在下方填入 Microsoft Azure 应用 ID (Client ID)，再点击连接。",
+                    "Please enter a Microsoft Azure Client ID below before connecting.",
+                )
+                .to_string();
+            self.set_banner(msg);
+            return;
+        }
+        let msg = self
+            .i18n()
+            .pick(
+                "已打开浏览器，请在页面中登录 Microsoft 账号授权 To Do...",
+                "Browser opened — please sign in with your Microsoft account...",
+            )
+            .to_string();
+        self.set_banner(msg);
+        let _ = self.sync_tx.send(SyncCommand::MsSignIn {
+            client_id: self.config.microsoft_client_id.clone(),
+            proxy_url: self.config.proxy_url.clone(),
+            local_priorities: self.cache.local_priorities.clone(),
+            local_quadrants: self.cache.local_quadrants.clone(),
+            local_reminder_times: self.cache.local_reminder_times.clone(),
+            pending_ops: self.cache.pending_ops.clone(),
+        });
+    }
+
+    pub fn trigger_ms_sign_out(&mut self) {
+        let _ = self.sync_tx.send(SyncCommand::MsSignOut);
+    }
+
+    pub fn trigger_ms_sync(&mut self) {
+        if !platform::has_ms_saved_tokens() {
+            return;
+        }
+        let _ = self.sync_tx.send(SyncCommand::MsSyncNow {
+            client_id: self.config.microsoft_client_id.clone(),
+            proxy_url: self.config.proxy_url.clone(),
+            local_priorities: self.cache.local_priorities.clone(),
+            local_quadrants: self.cache.local_quadrants.clone(),
+            local_reminder_times: self.cache.local_reminder_times.clone(),
+            pending_ops: self.cache.pending_ops.clone(),
+        });
+    }
+
+    /// Triggers Google Tasks/Calendar + Microsoft To Do + Outlook/Google ICS feeds together.
+    pub fn trigger_all_syncs(&mut self) {
+        if platform::has_saved_tokens() {
+            self.trigger_sync();
+        } else {
+            self.trigger_ics_sync();
+        }
+        if platform::has_ms_saved_tokens() {
+            self.trigger_ms_sync();
+        }
+    }
+
+    pub fn trigger_weather_refresh(&mut self) {
+        if !self.config.weather.enabled {
+            return;
+        }
+        self.last_weather_refresh = Some(Instant::now());
+        let _ = self.sync_tx.send(SyncCommand::FetchWeather {
+            proxy_url: self.config.proxy_url.clone(),
+            auto_location: self.config.weather.auto_location,
+            city_name: self.config.weather.city_name.clone(),
+            latitude: self.config.weather.latitude,
+            longitude: self.config.weather.longitude,
+        });
+    }
+
+    pub fn trigger_weather_city_search(&mut self) {
+        let q = self.weather_city_query.trim().to_string();
+        if q.is_empty() {
+            self.weather_city_results.clear();
+            return;
+        }
+        self.weather_searching = true;
+        let _ = self.sync_tx.send(SyncCommand::SearchWeatherCities {
+            proxy_url: self.config.proxy_url.clone(),
+            query: q,
+            is_zh: self.i18n().is_zh(),
+        });
+    }
+
     pub fn open_quick_add(&mut self, as_event: bool) {
         self.quick_add.open = true;
         self.quick_add.focus_requested = true;
@@ -763,10 +915,30 @@ impl DeskDoApp {
                     let n_tasks = snap.tasks.len();
                     let n_events = snap.events.len();
 
-                    // Completely replace demo/local cache with real Google data & wipe all demo_* metadata
+                    // Preserve existing Microsoft To Do lists & tasks while replacing Google/demo items
+                    let existing_ms_lists: Vec<_> = self
+                        .cache
+                        .task_lists
+                        .iter()
+                        .filter(|l| crate::microsoft::is_ms_list_id(&l.id))
+                        .cloned()
+                        .collect();
+                    let existing_ms_tasks: Vec<_> = self
+                        .cache
+                        .tasks
+                        .iter()
+                        .filter(|t| {
+                            crate::microsoft::is_ms_list_id(&t.list_id)
+                                || crate::microsoft::is_ms_task_id(&t.id)
+                        })
+                        .cloned()
+                        .collect();
+
                     self.cache.account_email = snap.account_email;
                     self.cache.task_lists = snap.task_lists;
+                    self.cache.task_lists.extend(existing_ms_lists);
                     self.cache.tasks = snap.tasks;
+                    self.cache.tasks.extend(existing_ms_tasks);
                     self.cache.calendars = snap.calendars;
                     self.cache.events = snap.events;
                     self.cache.pending_ops = snap.remaining_pending_ops;
@@ -814,6 +986,88 @@ impl DeskDoApp {
                     } else if count > 0 {
                         tracing::info!("Updated {count} subscribed ICS events");
                     }
+                }
+                SyncEvent::MsSignedIn => {
+                    let msg = self
+                        .i18n()
+                        .pick(
+                            "Microsoft To Do 登录成功，正在拉取待办...",
+                            "Signed in to Microsoft To Do, syncing...",
+                        )
+                        .to_string();
+                    self.set_banner(msg);
+                }
+                SyncEvent::MsSignedOut => {
+                    self.cache.ms_account_email = None;
+                    self.cache
+                        .task_lists
+                        .retain(|l| !crate::microsoft::is_ms_list_id(&l.id));
+                    self.cache.tasks.retain(|t| {
+                        !crate::microsoft::is_ms_list_id(&t.list_id)
+                            && !crate::microsoft::is_ms_task_id(&t.id)
+                    });
+                    if self.cache.task_lists.is_empty() {
+                        self.cache.ensure_default_list();
+                    }
+                    self.save_cache();
+                    let msg = self
+                        .i18n()
+                        .pick("已断开 Microsoft To Do 连接", "Disconnected Microsoft To Do")
+                        .to_string();
+                    self.set_banner(msg);
+                }
+                SyncEvent::MsSyncSucceeded(snap) => {
+                    if self.cache.is_demo_data {
+                        self.cache.clear_demo_data();
+                    }
+                    let n_lists = snap.task_lists.len();
+                    let n_tasks = snap.tasks.len();
+                    self.cache.ms_account_email = snap.account_email;
+                    // Replace only MS To Do lists & tasks, keeping Google/local untouched
+                    self.cache
+                        .task_lists
+                        .retain(|l| !crate::microsoft::is_ms_list_id(&l.id));
+                    self.cache.task_lists.extend(snap.task_lists);
+                    self.cache.tasks.retain(|t| {
+                        !crate::microsoft::is_ms_list_id(&t.list_id)
+                            && !crate::microsoft::is_ms_task_id(&t.id)
+                    });
+                    self.cache.tasks.extend(snap.tasks);
+                    // Retain non-MS pending ops + any remaining MS ops
+                    self.cache.pending_ops.retain(|r| match &r.op {
+                        crate::model::PendingOp::CreateTask { list_id, .. } => {
+                            !crate::microsoft::is_ms_list_id(list_id)
+                        }
+                        crate::model::PendingOp::UpdateTask {
+                            list_id, task_id, ..
+                        }
+                        | crate::model::PendingOp::DeleteTask { list_id, task_id } => {
+                            !crate::microsoft::is_ms_list_id(list_id)
+                                && !crate::microsoft::is_ms_task_id(task_id)
+                        }
+                        _ => true,
+                    });
+                    self.cache.pending_ops.extend(snap.remaining_ms_ops);
+                    self.cache.last_sync_utc = Some(snap.synced_at);
+                    self.sync_status = SyncStatus::Idle;
+                    self.save_cache();
+                    tracing::info!("Microsoft To Do synced {n_lists} lists, {n_tasks} tasks");
+                }
+                SyncEvent::MsSyncFailed(msg) => {
+                    self.sync_status = SyncStatus::Error(msg.clone());
+                    self.set_banner(msg);
+                }
+                SyncEvent::WeatherFetched(snap) => {
+                    self.cache.weather = Some(snap);
+                    self.save_cache();
+                }
+                SyncEvent::WeatherFailed(msg) => {
+                    self.weather_searching = false;
+                    tracing::warn!("Weather fetch/search error: {msg}");
+                }
+                SyncEvent::WeatherCitiesFound(list) => {
+                    self.weather_searching = false;
+                    self.weather_city_results = list;
                 }
                 SyncEvent::Offline(msg) => {
                     self.sync_status = SyncStatus::Offline(msg.clone());
@@ -874,6 +1128,12 @@ impl DeskDoApp {
                         self.show_and_focus_main(ctx);
                     }
                 }
+                PlatformEvent::ToggleTaskbarCalendar => {
+                    if self.config.taskbar_calendar.enabled {
+                        taskbar_flyout::toggle_flyout(self);
+                        ctx.request_repaint();
+                    }
+                }
                 PlatformEvent::TrayQuickAdd | PlatformEvent::HotkeyQuickAdd => {
                     self.show_and_focus_main(ctx);
                     self.open_quick_add(false);
@@ -900,7 +1160,7 @@ impl DeskDoApp {
                     self.pomodoro.toggle();
                     self.sync_tray_tooltip();
                 }
-                PlatformEvent::TraySyncNow => self.trigger_sync(),
+                PlatformEvent::TraySyncNow => self.trigger_all_syncs(),
                 PlatformEvent::TrayQuit => {
                     tracing::info!("Clean quit requested from tray");
                     self.quit_cleanly();
@@ -973,8 +1233,11 @@ impl DeskDoApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Num4)) {
             self.active_tab = MainTab::Calendar;
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Num5)) {
+            self.active_tab = MainTab::Focus;
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::R)) {
-            self.trigger_sync();
+            self.trigger_all_syncs();
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if self.command_palette_open {
@@ -987,6 +1250,8 @@ impl DeskDoApp {
                 self.quick_add.open = false;
             } else if self.show_settings {
                 self.show_settings = false;
+            } else if self.readonly_event_detail.is_some() {
+                self.readonly_event_detail = None;
             } else if self.event_edit_draft.is_some() {
                 self.event_edit_draft = None;
             } else if self.edit_draft.is_some() {
@@ -1215,13 +1480,26 @@ impl eframe::App for DeskDoApp {
         }
 
         if self.config.auto_sync_interval_secs >= 30
-            && platform::has_saved_tokens()
-            && !self.effective_google_credentials().0.is_empty()
             && self.sync_status == SyncStatus::Idle
             && self.last_auto_sync.elapsed()
                 >= StdDuration::from_secs(self.config.auto_sync_interval_secs)
         {
-            self.trigger_sync();
+            if (platform::has_saved_tokens() && !self.effective_google_credentials().0.is_empty())
+                || platform::has_ms_saved_tokens()
+            {
+                self.trigger_all_syncs();
+                self.last_auto_sync = Instant::now();
+            }
+        }
+
+        // Periodic background weather refresh every 45 minutes (zero idle CPU)
+        if self.config.weather.enabled
+            && std::env::var("DESKDO_NO_WEATHER_BOOT").is_err()
+            && self
+                .last_weather_refresh
+                .is_none_or(|t| t.elapsed() >= StdDuration::from_secs(45 * 60))
+        {
+            self.trigger_weather_refresh();
         }
 
         // Handle Window / Taskbar Close cleanly!
@@ -1264,6 +1542,10 @@ impl eframe::App for DeskDoApp {
         let theme_key = (self.config.theme, self.config.accent, palette.is_dark);
         if self.applied_main_theme != Some(theme_key) {
             palette.apply_to_ctx(ctx);
+            let _ = platform::apply_main_window_chrome(
+                palette.is_dark,
+                (palette.bg.r(), palette.bg.g(), palette.bg.b()),
+            );
             self.applied_main_theme = Some(theme_key);
         }
 
@@ -1318,6 +1600,11 @@ impl eframe::App for DeskDoApp {
                     self.quadrant_widget_style_applied = true;
                 }
             }
+        }
+
+        // 3. Taskbar Calendar Flyout viewport (Mini Calendar + Tasks + Pomodoro + Weather)
+        if self.flyout_open && self.config.taskbar_calendar.enabled {
+            taskbar_flyout::render_taskbar_flyout_viewport(self, ctx, palette);
         }
     }
 

@@ -53,7 +53,11 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
 
         let i18n = app.i18n();
         let today = Local::now().date_naive();
-        let opacity = app.config.quadrant_widget.opacity.clamp(0.0, 1.0);
+        let opacity = app
+            .config
+            .quadrant_widget
+            .opacity
+            .clamp(crate::config::WIDGET_OPACITY_MIN, 1.0);
         let scale = app.config.quadrant_widget.font_scale.clamp(0.85, 1.35);
 
         // Save position/size ONLY for next launch (never feed back into ViewportBuilder!)
@@ -68,6 +72,14 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
         }
         if let Some(inner) = wctx.input(|i| i.viewport().inner_rect) {
             let new_size = [inner.width(), inner.height()];
+            let sz_i = [new_size[0].round() as i32, new_size[1].round() as i32];
+            if sz_i != app.quadrant_last_size {
+                app.quadrant_last_size = sz_i;
+                let _ = crate::platform::apply_window_round_region(
+                    QUADRANT_WIDGET_WINDOW_TITLE,
+                    20.0,
+                );
+            }
             if (new_size[0] - app.config.quadrant_widget.size[0]).abs() > 6.0
                 || (new_size[1] - app.config.quadrant_widget.size[1]).abs() > 6.0
             {
@@ -76,24 +88,14 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
             }
         }
 
-        let pure_transparent_bg = opacity <= 0.02;
-        let (ck_r, ck_g, ck_b) = crate::platform::widget_transparent_colorkey_rgb(p.is_dark);
-        let colorkey_color = Color32::from_rgb(ck_r, ck_g, ck_b);
+        // On Windows, native DWM LWA_ALPHA + CreateRoundRectRgn(20px) provides true rounded glass corners!
         let panel_fill = if cfg!(windows) {
-            if pure_transparent_bg {
-                colorkey_color
-            } else {
-                p.bg
-            }
+            p.sidebar_bg
         } else {
-            Palette::with_alpha(p.bg, opacity)
+            Palette::with_alpha(p.sidebar_bg, opacity)
         };
         let card_fill = if cfg!(windows) {
-            if pure_transparent_bg {
-                colorkey_color
-            } else {
-                p.card_bg
-            }
+            p.card_bg
         } else {
             Palette::with_alpha(p.card_bg, (opacity * 0.90).min(0.98))
         };
@@ -103,11 +105,10 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
         } else {
             Margin::same(4)
         };
-        let outer_radius = if cfg!(windows) {
-            CornerRadius::ZERO
-        } else {
-            CornerRadius::same(18)
-        };
+        let outer_radius = CornerRadius::same(20);
+        let pointer_in_widget = wctx.input(|i| i.pointer.has_pointer());
+        let show_top_bar = !app.config.quadrant_widget.hide_top_bar
+            && (!app.config.quadrant_widget.hover_reveal_top_bar || pointer_in_widget);
 
         egui::CentralPanel::default()
             .frame(
@@ -165,6 +166,17 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                         app.save_config();
                         ui.close_menu();
                     }
+                    let hover_lbl = if app.config.quadrant_widget.hover_reveal_top_bar {
+                        i18n.pick("关闭悬停显隐顶栏", "Disable Hover-Reveal Top Bar")
+                    } else {
+                        i18n.pick("开启悬停显隐顶栏", "Enable Hover-Reveal Top Bar")
+                    };
+                    if ui.button(hover_lbl).clicked() {
+                        app.config.quadrant_widget.hover_reveal_top_bar =
+                            !app.config.quadrant_widget.hover_reveal_top_bar;
+                        app.save_config();
+                        ui.close_menu();
+                    }
                     ui.separator();
                     ui.menu_button(i18n.pick("切换主题", "Switch Theme"), |ui| {
                         for preset in ThemePreset::ALL.iter().copied() {
@@ -179,7 +191,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                         }
                     });
                     if ui.button(i18n.sync_now()).clicked() {
-                        app.trigger_sync();
+                        app.trigger_all_syncs();
                         ui.close_menu();
                     }
                 });
@@ -191,7 +203,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                     .inner_margin(Margin::same(13))
                     .show(ui, |ui| {
                         // ── Top Bar ──
-                        if !app.config.quadrant_widget.hide_top_bar {
+                        if show_top_bar {
                             ui.horizontal(|ui| {
                                 let title_sense = if app.config.quadrant_widget.locked {
                                     Sense::hover()
@@ -556,6 +568,13 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                 {
                                                                     app.cache
                                                                         .delete_task(&t.id, crate::platform::has_saved_tokens());
+                                                                    if app
+                                                                        .edit_draft
+                                                                        .as_ref()
+                                                                        .is_some_and(|d| d.task_id == t.id)
+                                                                    {
+                                                                        app.edit_draft = None;
+                                                                    }
                                                                     app.save_cache();
                                                                     app.trigger_sync();
                                                                     ui.close_menu();

@@ -42,6 +42,43 @@ pub fn delete_oauth_tokens() -> Result<(), String> {
     Ok(())
 }
 
+fn ms_token_file_path() -> PathBuf {
+    LocalStore::default_dir().join("ms_credentials.json")
+}
+
+pub fn save_ms_oauth_tokens(tokens: &StoredTokens) -> Result<(), String> {
+    let path = ms_token_file_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = serde_json::to_vec_pretty(tokens).map_err(|e| e.to_string())?;
+    fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn load_ms_oauth_tokens() -> Result<Option<StoredTokens>, String> {
+    let path = ms_token_file_path();
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let tokens = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(Some(tokens))
+}
+
+pub fn delete_ms_oauth_tokens() -> Result<(), String> {
+    let path = ms_token_file_path();
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn is_autostart_enabled() -> bool {
     false
 }
@@ -60,6 +97,26 @@ pub fn spawn_platform_services(
 pub fn cleanup_platform_services() {}
 
 pub fn init_high_dpi() {}
+
+pub fn apply_main_window_chrome(_is_dark: bool, _bg_rgb: (u8, u8, u8)) -> bool {
+    false
+}
+
+pub fn apply_window_round_region(_window_title: &str, _corner_radius_logical: f32) -> bool {
+    false
+}
+
+pub fn apply_flyout_window_style(
+    _window_title: &str,
+    _is_dark: bool,
+    _corner_radius: f32,
+) -> bool {
+    false
+}
+
+pub fn primary_work_area_logical() -> Option<(f32, f32, f32, f32)> {
+    Some((0.0, 0.0, 1280.0, 760.0))
+}
 
 pub fn apply_main_window_opacity(_opacity: f32) -> bool {
     false
@@ -95,6 +152,10 @@ pub fn set_widget_pin_watchdog(_enabled: bool) {}
 
 pub fn set_quadrant_pin_watchdog(_enabled: bool) {}
 
+pub fn set_taskbar_clock_intercept(_enabled: bool) {}
+
+pub fn set_tray_click_opens_flyout(_enabled: bool) {}
+
 pub fn send_desktop_notification(title: &str, body: &str) {
     tracing::info!("[DeskDo Reminder] {title}: {body}");
 }
@@ -119,10 +180,14 @@ pub fn is_main_window_visible() -> bool {
 
 pub fn update_tray_tooltip(_tip: &str) {}
 
-pub fn update_global_hotkeys(_quick_add: &str, _toggle_main: &str) {}
+pub fn update_global_hotkeys(_quick_add: &str, _toggle_main: &str, _toggle_flyout: &str) {}
 
 pub fn detect_system_dark_mode() -> bool {
     true
+}
+
+pub fn detect_system_accent_color() -> Option<(u8, u8, u8)> {
+    None
 }
 
 pub fn detect_system_proxy() -> Option<String> {

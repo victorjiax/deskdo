@@ -4,21 +4,25 @@ use crate::platform::MAIN_WINDOW_TITLE;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
+    CreateRoundRectRgn, DeleteObject, RedrawWindow, SetWindowRgn, RDW_ALLCHILDREN, RDW_ERASE,
+    RDW_FRAME, RDW_INVALIDATE,
 };
 use windows_sys::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsIconic,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT,
-    GWL_EXSTYLE, HWND_BOTTOM, LWA_ALPHA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
+    SystemParametersInfoW, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, LWA_ALPHA,
+    SPI_GETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 /// Enables Per-Monitor V2 DPI awareness before any Win32 window is created so Windows 10/11
@@ -50,6 +54,145 @@ unsafe fn refresh_layered_frame(hwnd: HWND) {
         null_mut(),
         RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
     );
+}
+
+/// Applies Win11 immersive dark/light titlebar + matching caption background color + rounded corners
+/// to the main DeskDo window (0 KB RAM overhead, fails silently on older Win10 builds).
+pub fn apply_main_window_chrome(is_dark: bool, bg_rgb: (u8, u8, u8)) -> bool {
+    if super::tray::is_main_window_cloaked() {
+        return false;
+    }
+    unsafe {
+        let hwnd = find_widget_hwnd(MAIN_WINDOW_TITLE);
+        if hwnd.is_null() {
+            return false;
+        }
+        let dark_val: i32 = if is_dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark_val as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        // Win32 COLORREF is 0x00BBGGRR
+        let colorref: u32 =
+            ((bg_rgb.2 as u32) << 16) | ((bg_rgb.1 as u32) << 8) | (bg_rgb.0 as u32);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR as u32,
+            (&colorref as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let pref = DWMWCP_ROUND as u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&pref as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        true
+    }
+}
+
+/// Clips a borderless Win32 window to a true DPI-scaled rounded rectangle using `CreateRoundRectRgn`
+/// + `SetWindowRgn` so desktop widgets & flyouts NEVER display harsh square corners on Win10/11!
+/// Uses 0 KB extra RAM. Safe to call whenever widget dimensions change.
+pub fn apply_window_round_region(window_title: &str, corner_radius_logical: f32) -> bool {
+    unsafe {
+        let hwnd = find_widget_hwnd(window_title);
+        if hwnd.is_null() {
+            return false;
+        }
+        apply_hwnd_round_region(hwnd, corner_radius_logical)
+    }
+}
+
+unsafe fn apply_hwnd_round_region(hwnd: HWND, corner_radius_logical: f32) -> bool {
+    let mut rect: RECT = std::mem::zeroed();
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+        return false;
+    }
+    let w = (rect.right - rect.left).max(1);
+    let h = (rect.bottom - rect.top).max(1);
+    let dpi = GetDpiForWindow(hwnd);
+    let scale = if dpi >= 72 { dpi as f32 / 96.0 } else { 1.0 };
+    let diameter = ((corner_radius_logical * scale * 2.0).round() as i32).clamp(8, w.min(h));
+    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+    if rgn.is_null() {
+        return false;
+    }
+    if SetWindowRgn(hwnd, rgn, 1) == 0 {
+        DeleteObject(rgn);
+        return false;
+    }
+    // Ownership of `rgn` transferred to Windows upon successful SetWindowRgn
+    true
+}
+
+/// Returns the primary monitor work area `(left, top, width, height)` in logical pixels
+/// (excluding the Windows taskbar) so the Taskbar Calendar Flyout anchors cleanly above the clock.
+pub fn primary_work_area_logical() -> Option<(f32, f32, f32, f32)> {
+    unsafe {
+        let mut rect: RECT = std::mem::zeroed();
+        if SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            (&mut rect as *mut RECT).cast(),
+            0,
+        ) == 0
+        {
+            return None;
+        }
+        let dpi = GetDpiForSystem();
+        let scale = if dpi >= 72 { dpi as f32 / 96.0 } else { 1.0 };
+        Some((
+            rect.left as f32 / scale,
+            rect.top as f32 / scale,
+            (rect.right - rect.left) as f32 / scale,
+            (rect.bottom - rect.top) as f32 / scale,
+        ))
+    }
+}
+
+/// Applies Win11 floating rounded topmost tool-window styling to the Taskbar Calendar Flyout.
+pub fn apply_flyout_window_style(window_title: &str, is_dark: bool, corner_radius: f32) -> bool {
+    unsafe {
+        let hwnd = find_widget_hwnd(window_title);
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        ex_style |= WS_EX_TOOLWINDOW as isize;
+        ex_style &= !(WS_EX_APPWINDOW as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+
+        let dark_val: i32 = if is_dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark_val as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let pref = DWMWCP_ROUND as u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&pref as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = apply_hwnd_round_region(hwnd, corner_radius);
+
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+        );
+        true
+    }
 }
 
 /// Applies safe hardware-accelerated DWM transparency to the DeskDo main window
@@ -104,8 +247,8 @@ pub fn apply_main_window_opacity(opacity: f32) -> bool {
 }
 
 /// Applies 100% flicker-free Windows desktop widget styles with safe DWM translucency
-/// (`WIDGET_OPACITY_MIN` = `0.30` .. `1.0` opaque) using pure `LWA_ALPHA` (never `LWA_COLORKEY`,
-/// which turns hardware WGL OpenGL windows invisible on Windows 10/11 DWM).
+/// (`WIDGET_OPACITY_MIN` = `0.30` .. `1.0` opaque) and true `20px` Win32 rounded clipping
+/// using pure `LWA_ALPHA` (never `LWA_COLORKEY`).
 pub fn apply_desktop_widget_window_style(
     window_title: &str,
     pin_to_desktop: bool,
@@ -152,6 +295,8 @@ pub fn apply_desktop_widget_window_style(
             (&pref as *const u32).cast(),
             std::mem::size_of::<u32>() as u32,
         );
+        // Apply true DPI-scaled rounded clipping so corners are smooth arcs on Win10 & Win11!
+        let _ = apply_hwnd_round_region(hwnd, 20.0);
 
         let (insert_after, flags) = if pin_to_desktop {
             (
