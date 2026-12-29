@@ -42,43 +42,6 @@ pub fn delete_oauth_tokens() -> Result<(), String> {
     Ok(())
 }
 
-fn ms_token_file_path() -> PathBuf {
-    LocalStore::default_dir().join("ms_credentials.json")
-}
-
-pub fn save_ms_oauth_tokens(tokens: &StoredTokens) -> Result<(), String> {
-    let path = ms_token_file_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let bytes = serde_json::to_vec_pretty(tokens).map_err(|e| e.to_string())?;
-    fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
-}
-
-pub fn load_ms_oauth_tokens() -> Result<Option<StoredTokens>, String> {
-    let path = ms_token_file_path();
-    if !path.exists() {
-        return Ok(None);
-    }
-    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-    let tokens = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    Ok(Some(tokens))
-}
-
-pub fn delete_ms_oauth_tokens() -> Result<(), String> {
-    let path = ms_token_file_path();
-    if path.exists() {
-        fs::remove_file(&path).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 pub fn is_autostart_enabled() -> bool {
     false
 }
@@ -133,6 +96,8 @@ pub fn apply_taskbar_capsule_style(
 ) -> bool {
     false
 }
+
+pub fn update_embedded_taskbar_pill(_state: &crate::platform::EmbeddedTaskbarState) {}
 
 pub fn apply_main_window_opacity(_opacity: f32) -> bool {
     false

@@ -387,7 +387,6 @@ pub struct CachedData {
     pub pending_ops: Vec<PendingOpRecord>,
     pub last_sync_utc: Option<DateTime<Utc>>,
     pub account_email: Option<String>,
-    pub ms_account_email: Option<String>,
     pub weather: Option<crate::weather::WeatherSnapshot>,
     pub is_demo_data: bool,
 }

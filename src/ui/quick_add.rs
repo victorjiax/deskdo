@@ -23,7 +23,7 @@ pub fn extract_trailing_hash_query(input: &str) -> Option<(usize, &str)> {
     Some((hash_idx, query))
 }
 
-/// Refined Go2Do Quick Add modal with vector segmented mode toggle, live `空格 + #` list-picker popover,
+/// Refined Quick Add modal with vector segmented mode toggle, live `空格 + #` list-picker popover,
 /// recurrence selector, multiline notes, and live NLP preview.
 pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
     let i18n = app.i18n();
@@ -54,7 +54,14 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
         )
         .show(ctx, |ui| {
             ui.set_width((win_w - 36.0).max(320.0));
-            let (parsed, effective_date, effective_time, effective_priority, effective_quadrant) =
+            let (
+                parsed,
+                effective_date,
+                effective_time,
+                effective_priority,
+                effective_quadrant,
+                effective_recurrence,
+            ) =
                 egui::ScrollArea::vertical()
                     .id_salt("quick_add_body_scroll")
                     .auto_shrink([false, true])
@@ -294,17 +301,33 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 .unwrap_or_else(|| {
                     crate::model::TaskQuadrant::infer(effective_priority, effective_date, today)
                 });
+            let effective_recurrence = if app.quick_add.manual_recurrence != TaskRecurrence::None {
+                app.quick_add.manual_recurrence
+            } else {
+                parsed.recurrence.unwrap_or(TaskRecurrence::None)
+            };
 
-            ui.add_space(8.0);
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(i18n.pick(
+                    "支持自然语言：明天14:30开会 · 明晚8点 · 3天后 · 12-30 · 每天/工作日/每周一 · #清单 · !高 / !q1",
+                    "Natural language: tomorrow 14:30 · in 3 days · 12-30 · daily/weekdays · #list · !high / !q1",
+                ))
+                .size(10.5)
+                .color(p.muted),
+            );
+
+            ui.add_space(6.0);
             egui::Frame::NONE
                 .fill(p.sidebar_bg)
                 .stroke(Stroke::new(1.0_f32, p.hairline))
                 .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(10, 8))
+                .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = 22.0;
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            RichText::new(i18n.pick("智能识别：", "Detected:"))
+                            RichText::new(i18n.pick("识别结果：", "Detected:"))
                                 .size(11.5)
                                 .color(p.muted),
                         );
@@ -328,11 +351,11 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             );
                         }
                         if !app.quick_add.create_as_event {
-                            if app.quick_add.manual_recurrence != TaskRecurrence::None {
+                            if effective_recurrence != TaskRecurrence::None {
                                 soft_badge(
                                     ui,
                                     Some(Icon::Repeat),
-                                    app.quick_add.manual_recurrence.label(i18n.is_zh()),
+                                    effective_recurrence.label(i18n.is_zh()),
                                     p.accent,
                                 );
                             }
@@ -347,6 +370,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 });
 
             ui.add_space(8.0);
+            ui.spacing_mut().interact_size.y = 26.0;
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(i18n.pick("日期：", "Date:")).size(12.0).color(p.muted));
                 if ui.small_button(i18n.today()).clicked() {
@@ -364,13 +388,19 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 if !app.quick_add.create_as_event {
                     ui.add_space(6.0);
                     ui.label(RichText::new(i18n.pick("象限：", "Quad:")).size(12.0).color(p.muted));
-                    for q in crate::model::TaskQuadrant::ALL.iter().copied() {
-                        if ui
-                            .selectable_label(effective_quadrant == q, q.code())
-                            .clicked()
-                        {
-                            app.quick_add.manual_quadrant = Some(q);
-                        }
+                    let mut cur_q = effective_quadrant;
+                    if crate::ui::components::pill_selector(
+                        ui,
+                        &[
+                            (crate::model::TaskQuadrant::Q1UrgentImportant, "Q1"),
+                            (crate::model::TaskQuadrant::Q2NotUrgentImportant, "Q2"),
+                            (crate::model::TaskQuadrant::Q3UrgentNotImportant, "Q3"),
+                            (crate::model::TaskQuadrant::Q4Neither, "Q4"),
+                        ],
+                        &mut cur_q,
+                        p,
+                    ) {
+                        app.quick_add.manual_quadrant = Some(cur_q);
                     }
                 }
             });
@@ -383,16 +413,15 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             .size(12.0)
                             .color(p.muted),
                     );
-                    for rec in TaskRecurrence::ALL.iter().copied() {
-                        if ui
-                            .selectable_label(
-                                app.quick_add.manual_recurrence == rec,
-                                rec.label(i18n.is_zh()),
-                            )
-                            .clicked()
-                        {
-                            app.quick_add.manual_recurrence = rec;
-                        }
+                    let mut cur_rec = effective_recurrence;
+                    let is_zh = i18n.is_zh();
+                    let rec_items: Vec<(TaskRecurrence, &'static str)> = TaskRecurrence::ALL
+                        .iter()
+                        .copied()
+                        .map(|r| (r, r.label(is_zh)))
+                        .collect();
+                    if crate::ui::components::pill_selector(ui, &rec_items, &mut cur_rec, p) {
+                        app.quick_add.manual_recurrence = cur_rec;
                     }
                 });
             }
@@ -476,6 +505,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         effective_time,
                         effective_priority,
                         effective_quadrant,
+                        effective_recurrence,
                     )
                 })
                 .inner;
@@ -485,11 +515,12 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 submitted = true;
             }
 
+            ui.spacing_mut().interact_size.y = 28.0;
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(i18n.pick(
-                        "空格+# 选清单 · !q1~q4 / !高 · Ctrl+Enter 立即创建",
-                        "Space+# list picker · !q1~q4 / !high · Ctrl+Enter to create",
+                        "空格+# 选清单 · Ctrl+Enter 立即创建",
+                        "Space+# pick list · Ctrl+Enter to create",
                     ))
                     .size(11.0)
                     .color(p.muted),
@@ -546,10 +577,10 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         None,
                         enqueue,
                     );
-                    if app.quick_add.manual_recurrence != TaskRecurrence::None {
+                    if effective_recurrence != TaskRecurrence::None {
                         app.cache.set_task_recurrence(
                             &created.id,
-                            app.quick_add.manual_recurrence,
+                            effective_recurrence,
                             enqueue,
                         );
                     }

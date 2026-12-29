@@ -255,7 +255,6 @@ impl CachedData {
     pub fn new_local_empty() -> Self {
         Self {
             account_email: None,
-            ms_account_email: None,
             weather: None,
             task_lists: vec![TaskList {
                 id: "local-list-default".to_string(),

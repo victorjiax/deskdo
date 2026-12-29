@@ -318,7 +318,6 @@ pub fn build_demo_data() -> CachedData {
         pending_ops: Vec::new(),
         last_sync_utc: None,
         account_email: None,
-        ms_account_email: None,
         weather: None,
         is_demo_data: true,
     }

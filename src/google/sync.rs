@@ -33,23 +33,6 @@ pub enum SyncCommand {
         proxy_url: String,
         subscriptions: Vec<crate::config::IcsSubscription>,
     },
-    MsSignIn {
-        client_id: String,
-        proxy_url: String,
-        local_priorities: HashMap<String, TaskPriority>,
-        local_quadrants: HashMap<String, crate::model::TaskQuadrant>,
-        local_reminder_times: HashMap<String, NaiveTime>,
-        pending_ops: Vec<PendingOpRecord>,
-    },
-    MsSignOut,
-    MsSyncNow {
-        client_id: String,
-        proxy_url: String,
-        local_priorities: HashMap<String, TaskPriority>,
-        local_quadrants: HashMap<String, crate::model::TaskQuadrant>,
-        local_reminder_times: HashMap<String, NaiveTime>,
-        pending_ops: Vec<PendingOpRecord>,
-    },
     FetchWeather {
         proxy_url: String,
         auto_location: bool,
@@ -88,10 +71,6 @@ pub enum SyncEvent {
         events: Vec<CalendarEvent>,
         warning: Option<String>,
     },
-    MsSignedIn,
-    MsSignedOut,
-    MsSyncSucceeded(crate::microsoft::MsSyncSnapshot),
-    MsSyncFailed(String),
     WeatherFetched(crate::weather::WeatherSnapshot),
     WeatherFailed(String),
     WeatherCitiesFound(Vec<crate::weather::CitySearchResult>),
@@ -361,75 +340,6 @@ pub fn spawn_sync_worker(
                                 },
                             });
                         }
-                        SyncCommand::MsSignIn {
-                            client_id,
-                            proxy_url,
-                            local_priorities,
-                            local_quadrants,
-                            local_reminder_times,
-                            pending_ops,
-                        } => {
-                            emit(SyncEvent::StatusAuthenticating);
-                            let http = get_http(&mut http_slot, &proxy_url);
-                            match crate::microsoft::sign_in_interactive(http, &client_id).await {
-                                Ok(tokens) => {
-                                    if let Err(e) = platform::save_ms_oauth_tokens(&tokens) {
-                                        emit(SyncEvent::MsSyncFailed(format!(
-                                            "保存 Microsoft 凭据失败：{e}"
-                                        )));
-                                        continue;
-                                    }
-                                    emit(SyncEvent::MsSignedIn);
-                                    emit(SyncEvent::StatusSyncing);
-                                    match crate::microsoft::perform_ms_todo_sync(
-                                        http,
-                                        &client_id,
-                                        tokens,
-                                        &pending_ops,
-                                        &local_priorities,
-                                        &local_quadrants,
-                                        &local_reminder_times,
-                                    )
-                                    .await
-                                    {
-                                        Ok(snap) => emit(SyncEvent::MsSyncSucceeded(snap)),
-                                        Err(e) => emit(SyncEvent::MsSyncFailed(e)),
-                                    }
-                                }
-                                Err(e) => emit(SyncEvent::MsSyncFailed(e)),
-                            }
-                        }
-                        SyncCommand::MsSignOut => {
-                            let _ = platform::delete_ms_oauth_tokens();
-                            emit(SyncEvent::MsSignedOut);
-                        }
-                        SyncCommand::MsSyncNow {
-                            client_id,
-                            proxy_url,
-                            local_priorities,
-                            local_quadrants,
-                            local_reminder_times,
-                            pending_ops,
-                        } => {
-                            let Ok(Some(tokens)) = platform::load_ms_oauth_tokens() else {
-                                continue;
-                            };
-                            let http = get_http(&mut http_slot, &proxy_url);
-                            match crate::microsoft::perform_ms_todo_sync(
-                                http,
-                                &client_id,
-                                tokens,
-                                &pending_ops,
-                                &local_priorities,
-                                &local_quadrants,
-                                &local_reminder_times,
-                            )
-                            .await
-                            {
-                                Ok(snap) => emit(SyncEvent::MsSyncSucceeded(snap)),
-                                Err(e) => emit(SyncEvent::MsSyncFailed(e)),
-                            }
-                        }
                         SyncCommand::FetchWeather {
                             proxy_url,
                             auto_location,
@@ -577,23 +487,6 @@ async fn perform_full_sync(
     let mut remaining_pending_ops = Vec::new();
 
     for mut rec in ctx.pending_ops.clone() {
-        let is_ms_op = match &rec.op {
-            PendingOp::CreateTask { list_id, .. } => crate::microsoft::is_ms_list_id(list_id),
-            PendingOp::UpdateTask {
-                list_id, task_id, ..
-            }
-            | PendingOp::DeleteTask { list_id, task_id } => {
-                crate::microsoft::is_ms_list_id(list_id) || crate::microsoft::is_ms_task_id(task_id)
-            }
-            PendingOp::RenameList { list_id, .. } | PendingOp::DeleteList { list_id } => {
-                crate::microsoft::is_ms_list_id(list_id)
-            }
-            _ => false,
-        };
-        if is_ms_op {
-            remaining_pending_ops.push(rec);
-            continue;
-        }
         let res: Result<(), String> = match &rec.op {
             PendingOp::CreateList { local_id, title } => {
                 if is_demo_id(local_id) {

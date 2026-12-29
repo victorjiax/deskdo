@@ -247,31 +247,43 @@ impl Default for ShortcutConfig {
     }
 }
 
-/// Optional floating rolling capsule pill resting on the Windows taskbar.
+/// Where the native embedded taskbar capsule docks inside the Windows taskbar (`Shell_TrayWnd`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum TaskbarCapsuleDock {
+    /// Embedded just to the left of the Windows system tray (`TrayNotifyWnd`).
+    #[default]
+    TrayLeft,
+    /// Embedded on the far left of the Windows taskbar (ideal for Win11 centered taskbar).
+    TaskbarLeft,
+}
+
+/// Optional embedded rolling capsule pill docked directly inside the Windows taskbar (`Shell_TrayWnd`).
 /// Cycles between live Weather, next Today Task/Event, and active Pomodoro Focus countdown.
 /// Disabled by default (0 extra RAM when disabled).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaskbarCapsuleConfig {
     pub enabled: bool,
+    pub dock: TaskbarCapsuleDock,
+    /// Horizontal fine-tune offset in logical pixels (-240..=240).
+    pub offset_x: i32,
     pub show_weather: bool,
     pub show_tasks: bool,
     pub show_focus: bool,
     /// Rotation interval in seconds (3..=60, default 8).
     pub rotate_secs: u64,
-    /// Optional custom logical position `(x, y)` saved when user drags the capsule.
-    pub pos: Option<[f32; 2]>,
 }
 
 impl Default for TaskbarCapsuleConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            dock: TaskbarCapsuleDock::TrayLeft,
+            offset_x: 0,
             show_weather: true,
             show_tasks: true,
             show_focus: true,
             rotate_secs: 8,
-            pos: None,
         }
     }
 }
@@ -303,8 +315,6 @@ pub struct AppConfig {
     pub ui_zoom: f32,
     pub google_client_id: String,
     pub google_client_secret: String,
-    /// Azure App Registration (Public Client) Application ID for Microsoft To Do OAuth PKCE sync.
-    pub microsoft_client_id: String,
     /// Optional HTTP/HTTPS proxy URL (e.g. "http://127.0.0.1:7890").
     /// When empty, DeskDo automatically reads the Windows System Proxy (WinINET) and env vars.
     pub proxy_url: String,
@@ -359,6 +369,7 @@ impl AppConfig {
             1.0
         };
         self.taskbar_capsule.rotate_secs = self.taskbar_capsule.rotate_secs.clamp(3, 60);
+        self.taskbar_capsule.offset_x = self.taskbar_capsule.offset_x.clamp(-240, 240);
     }
 }
 
@@ -382,7 +393,6 @@ impl Default for AppConfig {
             ui_zoom: 1.0,
             google_client_id: std::env::var("DESKDO_GOOGLE_CLIENT_ID").unwrap_or_default(),
             google_client_secret: std::env::var("DESKDO_GOOGLE_CLIENT_SECRET").unwrap_or_default(),
-            microsoft_client_id: std::env::var("DESKDO_MICROSOFT_CLIENT_ID").unwrap_or_default(),
             proxy_url: String::new(),
             calendar_read_only: false,
             hidden_calendar_ids: HashSet::new(),

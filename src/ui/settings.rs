@@ -1,4 +1,7 @@
-use crate::config::{AccentPreset, IcsSubscription, Language, ShortcutConfig, ThemePreset};
+use crate::config::{
+    AccentPreset, DesktopCalendarViewMode, IcsSubscription, Language, ShortcutConfig,
+    TaskbarCapsuleDock, ThemePreset,
+};
 use crate::google::auth::{
     auto_detect_credentials_in_downloads, builtin_google_client_id, parse_google_credentials_json,
     GOOGLE_CALENDAR_API_URL, GOOGLE_CLOUD_CREDENTIALS_URL, GOOGLE_OAUTH_AUDIENCE_URL,
@@ -7,7 +10,7 @@ use crate::google::auth::{
 use crate::model::SyncStatus;
 use crate::platform;
 use crate::theme::{parse_hex_color, Palette};
-use crate::ui::components::{accent_button, sidebar_row, surface_button};
+use crate::ui::components::{accent_button, pill_selector, sidebar_row, surface_button};
 use crate::ui::icons::{paint_icon, Icon};
 use crate::ui::{install_lightweight_fonts, DeskDoApp, SettingsTab};
 use eframe::egui::{
@@ -81,7 +84,7 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                 (
                                     SettingsTab::Widgets,
                                     Icon::Matrix,
-                                    i18n.pick("桌面插件", "Desktop Widgets"),
+                                    i18n.pick("桌面与任务栏", "Widgets & Taskbar"),
                                 ),
                                 (
                                     SettingsTab::Data,
@@ -106,13 +109,9 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
 
                             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                                 ui.label(
-                                    RichText::new(concat!(
-                                        "DeskDo v",
-                                        env!("CARGO_PKG_VERSION"),
-                                        " · Rust"
-                                    ))
-                                    .size(10.5)
-                                    .color(p.muted),
+                                    RichText::new(concat!("DeskDo v", env!("CARGO_PKG_VERSION")))
+                                        .size(10.5)
+                                        .color(p.muted),
                                 );
                             });
                         });
@@ -157,7 +156,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     section_card(
         ui,
         p,
-        i18n.pick("Google 账号与同步", "Google Account & Sync"),
+        i18n.pick("Google 同步", "Google Sync"),
         |ui| {
             let has_tokens = platform::has_saved_tokens();
             let (eff_id, _) = app.effective_google_credentials();
@@ -167,28 +166,26 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 SyncStatus::Authenticating | SyncStatus::Syncing
             );
 
-            ui.add(
-                egui::Label::new(
-                    RichText::new(i18n.pick(
-                        "支持纯本地离线使用（无需登录），也可直连 Google API 双向同步（无任何中转服务器，令牌加密存于 Windows 凭据管理器）。",
-                        "Works 100% locally without sign-in, or syncs directly with Google APIs (zero backend servers, encrypted in Windows Credential Manager).",
-                    ))
-                    .size(12.0)
-                    .color(p.muted),
-                )
-                .wrap(),
-            );
-            ui.add_space(8.0);
+            if let Some(email) = &app.cache.account_email {
+                ui.label(
+                    RichText::new(format!("✓ {email}"))
+                        .size(12.0)
+                        .strong()
+                        .color(p.success),
+                );
+            }
 
+            ui.spacing_mut().interact_size.y = 28.0;
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                 if !has_tokens {
                     if accent_button(
                         ui,
                         Some(Icon::Sync),
                         if busy {
-                            i18n.pick("等待网页授权中...", "Waiting for browser...")
+                            i18n.pick("授权中...", "Authorizing...")
                         } else {
-                            i18n.pick("一键连接 Google 账号（网页登录）", "Connect Google Account (Browser)")
+                            i18n.pick("连接 Google 账号", "Connect Google")
                         },
                         p,
                     )
@@ -201,7 +198,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     if surface_button(
                         ui,
                         None,
-                        i18n.pick("自动导入下载目录 JSON", "Auto-import Downloads JSON"),
+                        i18n.pick("导入凭据 JSON", "Import JSON"),
                         !busy,
                         p,
                     )
@@ -227,8 +224,8 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                             app.show_oauth_wizard = true;
                             let msg = i18n
                                 .pick(
-                                    "未在 Downloads 目录找到 client_secret_*.json，可点下方按钮一键打开 Google Cloud 下载或直接粘贴 JSON。",
-                                    "No client_secret_*.json found in Downloads. Open Google Cloud below or paste JSON.",
+                                    "未找到 client_secret_*.json，可在下方粘贴或配置。",
+                                    "No client_secret_*.json found. Paste JSON below.",
                                 )
                                 .to_string();
                             app.set_banner(msg);
@@ -239,7 +236,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         && surface_button(
                             ui,
                             None,
-                            i18n.pick("清空示例，纯本地使用", "Use Locally (Clear Demo)"),
+                            i18n.pick("清空示例数据", "Clear Demo"),
                             true,
                             p,
                         )
@@ -251,7 +248,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     if surface_button(
                         ui,
                         Some(Icon::Sync),
-                        i18n.pick("立即刷新同步", "Refresh & Sync"),
+                        i18n.pick("立即同步", "Sync Now"),
                         !busy,
                         p,
                     )
@@ -263,7 +260,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         && surface_button(
                             ui,
                             None,
-                            i18n.pick("自动导入下载目录 JSON", "Auto-import Downloads JSON"),
+                            i18n.pick("导入凭据 JSON", "Import JSON"),
                             !busy,
                             p,
                         )
@@ -277,31 +274,21 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                                 .file_name()
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("client_secret.json");
-                            let msg = if i18n.is_zh() {
-                                format!("已导入 {fname} 并写入凭据管理器，正在刷新同步...")
-                            } else {
-                                format!("Imported {fname}, refreshing sync...")
-                            };
-                            app.set_banner(msg);
+                            app.set_banner(format!("已导入 {fname}，正在同步..."));
                             app.show_oauth_wizard = false;
                             app.trigger_sync();
                         } else {
                             app.show_oauth_wizard = true;
-                            let msg = i18n
-                                .pick(
-                                    "未在下载目录/桌面/exe 目录找到 client_secret_*.json，请在下方粘贴 JSON 或手动填入 Client ID。",
-                                    "No client_secret_*.json found in Downloads/Desktop/exe folder. Paste JSON or enter Client ID below.",
-                                )
-                                .to_string();
-                            app.set_banner(msg);
                         }
                     }
-                    if ui
-                        .button(
-                            RichText::new(i18n.pick("退出并切换本地模式", "Sign Out (Keep Local)"))
-                                .color(p.danger),
-                        )
-                        .clicked()
+                    if surface_button(
+                        ui,
+                        None,
+                        i18n.pick("退出账号", "Sign Out"),
+                        true,
+                        p,
+                    )
+                    .clicked()
                     {
                         app.trigger_sign_out();
                     }
@@ -309,7 +296,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             });
 
             if let SyncStatus::Error(err) | SyncStatus::Offline(err) = &app.sync_status {
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 egui::Frame::NONE
                     .fill(Palette::with_alpha(p.danger, 0.12))
                     .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.danger, 0.45)))
@@ -318,87 +305,42 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     .show(ui, |ui| {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(format!(
-                                    "{}: {err}",
-                                    i18n.pick("最近同步异常", "Last Sync Error")
-                                ))
-                                .size(11.5)
-                                .color(p.danger),
+                                RichText::new(err).size(11.5).color(p.danger),
                             )
                             .wrap(),
                         );
                     });
             }
 
-            // Guided Browser OAuth Setup Wizard (also shown if signed in but missing Client ID!)
             if eff_id.is_empty() || (!has_tokens && app.show_oauth_wizard) {
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 egui::Frame::NONE
                     .fill(p.bg)
                     .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.35)))
                     .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(12))
+                    .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
-                            let wizard_title = if has_tokens {
-                                i18n.pick(
-                                    "补充 OAuth Client ID（检测到已登录令牌，缺少桌面应用凭据）",
-                                    "Restore OAuth Client ID (tokens found, missing Client ID)",
-                                )
-                            } else {
-                                i18n.pick(
-                                    "首次使用快捷向导（Google OAuth 需要一个桌面应用凭据）",
-                                    "Quick Setup Wizard (Google OAuth requires a Desktop App credential)",
-                                )
-                            };
                             ui.label(
-                                RichText::new(wizard_title)
-                                    .size(12.5)
+                                RichText::new(i18n.pick("OAuth 凭据配置", "OAuth Setup"))
+                                    .size(12.0)
                                     .strong()
                                     .color(p.text),
                             );
                             ui.add_space(4.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(i18n.pick(
-                                        "下载一次 client_secret_*.json 后点击「自动导入」，或在下方直接粘贴 JSON 内容，今后将加密随令牌保存不再丢失。",
-                                        "Download client_secret_*.json once, click Auto-import, or paste JSON below — it will be saved securely alongside your tokens.",
-                                    ))
-                                    .size(11.5)
-                                    .color(p.muted),
-                                )
-                                .wrap(),
-                            );
-                            ui.add_space(8.0);
-
                             ui.horizontal_wrapped(|ui| {
-                                if surface_button(
-                                    ui,
-                                    None,
-                                    i18n.pick("1. 启用 Calendar API", "1. Enable Calendar API"),
-                                    true,
-                                    p,
-                                )
-                                .clicked()
-                                {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                                if surface_button(ui, None, "Calendar API", true, p).clicked() {
                                     let _ = open::that(GOOGLE_CALENDAR_API_URL);
                                 }
-                                if surface_button(
-                                    ui,
-                                    None,
-                                    i18n.pick("2. 启用 Tasks API", "2. Enable Tasks API"),
-                                    true,
-                                    p,
-                                )
-                                .clicked()
-                                {
+                                if surface_button(ui, None, "Tasks API", true, p).clicked() {
                                     let _ = open::that(GOOGLE_TASKS_API_URL);
                                 }
                                 if surface_button(
                                     ui,
                                     None,
-                                    i18n.pick("3. 创建并下载桌面凭据", "3. Create Desktop OAuth"),
+                                    i18n.pick("创建凭据", "Credentials"),
                                     true,
                                     p,
                                 )
@@ -409,7 +351,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                                 if surface_button(
                                     ui,
                                     None,
-                                    i18n.pick("4. 添加测试用户(避免 403)", "4. Add Test User (Fix 403)"),
+                                    i18n.pick("测试用户", "Test Users"),
                                     true,
                                     p,
                                 )
@@ -418,34 +360,16 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                                     let _ = open::that(GOOGLE_OAUTH_AUDIENCE_URL);
                                 }
                             });
-                            ui.add_space(4.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(i18n.pick(
-                                        "提示：如遇「错误 403: access_denied」，点第 4 步进入 Google Auth Platform → 目标对象(Audience) → 测试用户(Test users)，添加你的 Gmail 即可通过授权。",
-                                        "Tip: If you see Error 403: access_denied, click 4 -> Audience -> Test users and add your Gmail address.",
-                                    ))
-                                    .size(11.0)
-                                    .color(p.warning),
-                                )
-                                .wrap(),
-                            );
-
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new(i18n.pick(
-                                    "或直接粘贴 client_secret_*.json 内容（粘贴后自动保存并同步）：",
-                                    "Or paste client_secret_*.json content (auto-saves and syncs):",
-                                ))
-                                .size(11.5)
-                                .color(p.text_secondary),
-                            );
+                            ui.add_space(6.0);
                             if ui
                                 .add(
                                     egui::TextEdit::multiline(&mut app.oauth_json_paste)
                                         .desired_rows(2)
                                         .desired_width(f32::INFINITY)
-                                        .hint_text(r#"{"installed":{"client_id":"...","client_secret":"..."}}"#),
+                                        .hint_text(i18n.pick(
+                                            "粘贴 client_secret_*.json 内容自动保存...",
+                                            "Paste client_secret_*.json content...",
+                                        )),
                                 )
                                 .changed()
                             {
@@ -464,35 +388,27 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                             }
                         });
                     });
-            } else if has_builtin && app.config.google_client_id.trim().is_empty() {
-                ui.add_space(4.0);
+            } else if has_builtin && app.config.google_client_id.trim().is_empty() && !has_tokens {
                 ui.label(
-                    RichText::new(i18n.pick(
-                        "已内置官方 OAuth 凭据，直接点击上方按钮即可打开网页登录。",
-                        "Built-in OAuth credential ready — click Connect above to sign in.",
-                    ))
-                    .size(11.5)
-                    .color(p.success),
+                    RichText::new(i18n.pick("点击上方按钮即可直接网页授权", "Ready to connect"))
+                        .size(11.0)
+                        .color(p.muted),
                 );
             }
 
-            ui.add_space(6.0);
+            ui.add_space(2.0);
             egui::CollapsingHeader::new(
-                RichText::new(i18n.pick(
-                    "高级：手动填写 / 覆盖 OAuth Client ID & Secret",
-                    "Advanced: Manual OAuth Client ID & Secret",
-                ))
-                .size(12.0)
-                .color(p.muted),
+                RichText::new(i18n.pick("自定义 OAuth 凭据", "Custom OAuth Credentials"))
+                    .size(11.5)
+                    .color(p.muted),
             )
             .default_open(false)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Client ID:").size(12.0));
+                setting_row(ui, "Client ID", p, |ui| {
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut app.config.google_client_id)
-                                .desired_width(300.0)
+                                .desired_width(290.0)
                                 .hint_text("xxxx.apps.googleusercontent.com"),
                         )
                         .changed()
@@ -502,13 +418,12 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         app.save_recovered_google_credentials(id, sec);
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Client Secret:").size(12.0));
+                setting_row(ui, "Client Secret", p, |ui| {
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut app.config.google_client_secret)
                                 .password(true)
-                                .desired_width(275.0)
+                                .desired_width(270.0)
                                 .hint_text(i18n.pick("可选", "Optional")),
                         )
                         .changed()
@@ -521,10 +436,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 if ui
                     .checkbox(
                         &mut app.config.calendar_read_only,
-                        i18n.pick(
-                            "仅请求只读日历权限 (calendar.events.readonly)",
-                            "Read-only Calendar scope (calendar.events.readonly)",
-                        ),
+                        i18n.pick("仅只读日历权限", "Read-only calendar scope"),
                     )
                     .changed()
                 {
@@ -536,59 +448,31 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
 
     ui.add_space(10.0);
 
-    // ── Network Proxy & Auto-Sync Interval ──
     section_card(
         ui,
         p,
-        i18n.pick("网络代理与自动同步频率", "Network Proxy & Sync Interval"),
+        i18n.pick("网络与同步", "Network & Sync"),
         |ui| {
             let detected_proxy = platform::detect_system_proxy();
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(i18n.pick("HTTP 代理（留空自动读取系统代理）：", "HTTP Proxy (blank = auto system):"))
-                        .size(12.0)
-                        .color(p.text_secondary),
-                );
+            setting_row(ui, i18n.pick("代理地址", "Proxy"), p, |ui| {
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut app.config.proxy_url)
-                            .desired_width(210.0)
-                            .hint_text("http://127.0.0.1:7890"),
+                            .desired_width(220.0)
+                            .hint_text(
+                                detected_proxy
+                                    .as_deref()
+                                    .unwrap_or("http://127.0.0.1:7890"),
+                            ),
                     )
+                    .on_hover_text(i18n.pick("留空自动跟随系统代理", "Leave blank to follow system proxy"))
                     .changed()
                 {
                     app.save_config();
                 }
             });
-            let proxy_hint = match &detected_proxy {
-                Some(pr) if app.config.proxy_url.trim().is_empty() => {
-                    if i18n.is_zh() {
-                        format!("✓ 已自动检测到 Windows 系统代理：{pr}")
-                    } else {
-                        format!("✓ Auto-detected system proxy: {pr}")
-                    }
-                }
-                None if app.config.proxy_url.trim().is_empty() => i18n
-                    .pick(
-                        "当前未检测到系统代理（直连 Google API；如用 Clash/v2ray 请开启系统代理或在此填入端口）",
-                        "No system proxy detected (direct connection).",
-                    )
-                    .to_string(),
-                _ => format!(
-                    "{}: {}",
-                    i18n.pick("当前使用手动代理", "Using manual proxy"),
-                    app.config.proxy_url.trim()
-                ),
-            };
-            ui.add(egui::Label::new(RichText::new(proxy_hint).size(11.0).color(p.muted)).wrap());
 
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(i18n.pick("后台同步间隔：", "Auto-sync interval:"))
-                        .size(12.0)
-                        .color(p.text_secondary),
-                );
+            setting_row(ui, i18n.pick("同步间隔", "Sync Interval"), p, |ui| {
                 let mut mins = (app.config.auto_sync_interval_secs / 60).clamp(1, 30);
                 if ui
                     .add(
@@ -614,11 +498,12 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
         section_card(
             ui,
             p,
-            i18n.pick("显示的 Google 日历", "Visible Calendars"),
+            i18n.pick("显示的日历", "Visible Calendars"),
             |ui| {
                 let cals = app.cache.calendars.clone();
                 for cal in cals {
                     let mut visible = !app.config.hidden_calendar_ids.contains(&cal.id);
+                    ui.spacing_mut().interact_size.y = 24.0;
                     ui.horizontal(|ui| {
                         let (dot, _) =
                             ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
@@ -645,76 +530,8 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     section_card(
         ui,
         p,
-        i18n.pick(
-            "Outlook / Google 日历融合（.ics 订阅，支持重复会议与会议链接）",
-            "Outlook / Google Calendar Fusion (.ics Feeds with RRULE & Meeting Links)",
-        ),
+        i18n.pick("日历订阅 (.ics)", "Calendar Feeds (.ics)"),
         |ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(i18n.pick(
-                        "零门槛融合 Outlook.com、Microsoft 365、Google 日历或本地 .ics 文件：自动展开 RRULE 重复会议、自动转换 webcal:// 链接，点击日程即可一键加入 Teams / Zoom / Meet 会议。",
-                        "Fuse Outlook.com, Microsoft 365, Google Calendar, or local .ics feeds: expands RRULE recurring meetings, normalizes webcal://, and opens Teams / Zoom / Meet links in one click.",
-                    ))
-                    .size(11.5)
-                    .color(p.muted),
-                )
-                .wrap(),
-            );
-            ui.add_space(4.0);
-
-            // 1-Click Browser Launchers to Outlook & Google ICS publishing pages
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
-                if surface_button(
-                    ui,
-                    Some(Icon::ExternalLink),
-                    i18n.pick("打开 Outlook.com 日历发布页", "Outlook.com ICS"),
-                    true,
-                    p,
-                )
-                .clicked()
-                {
-                    let _ = open::that(
-                        "https://outlook.live.com/calendar/0/options/calendar/SharedCalendars",
-                    );
-                }
-                if surface_button(
-                    ui,
-                    Some(Icon::ExternalLink),
-                    i18n.pick("打开 Microsoft 365 工作日历", "Microsoft 365 ICS"),
-                    true,
-                    p,
-                )
-                .clicked()
-                {
-                    let _ = open::that(
-                        "https://outlook.office.com/calendar/options/calendar/SharedCalendars",
-                    );
-                }
-                if surface_button(
-                    ui,
-                    Some(Icon::ExternalLink),
-                    i18n.pick("打开 Google 日历 ICS 设置", "Google ICS"),
-                    true,
-                    p,
-                )
-                .clicked()
-                {
-                    let _ = open::that("https://calendar.google.com/calendar/u/0/r/settings");
-                }
-            });
-            ui.label(
-                RichText::new(i18n.pick(
-                    "3步上手：① 点上方按钮打开日历设置 → ② 在「发布日历」选择日历并复制 ICS 链接 → ③ 粘贴到下方点击添加即可融合显示",
-                    "3 steps: ① Open calendar settings above → ② Publish calendar & copy the ICS link → ③ Paste below and click Add Feed",
-                ))
-                .size(10.5)
-                .color(p.muted),
-            );
-            ui.add_space(6.0);
-
-            // Existing subscriptions list
             let mut remove_idx: Option<usize> = None;
             let mut changed_any = false;
             for (idx, sub) in app.config.ics_subscriptions.iter_mut().enumerate() {
@@ -724,6 +541,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::symmetric(8, 5))
                     .show(ui, |ui| {
+                        ui.spacing_mut().interact_size.y = 24.0;
                         ui.horizontal(|ui| {
                             let (dot, _) =
                                 ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
@@ -735,16 +553,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                             if ui.checkbox(&mut sub.enabled, "").changed() {
                                 changed_any = true;
                             }
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.label(RichText::new(&sub.name).size(12.5).strong().color(p.text));
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&sub.url).size(10.5).color(p.muted),
-                                    )
-                                    .truncate(),
-                                );
-                            });
+                            ui.label(RichText::new(&sub.name).size(12.0).strong().color(p.text));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -771,25 +580,20 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 app.trigger_ics_sync();
             }
 
-            ui.add_space(6.0);
+            ui.spacing_mut().interact_size.y = 28.0;
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.ics_name_input)
-                        .desired_width(120.0)
-                        .hint_text(i18n.pick("名称（如：Outlook 工作）", "Name (e.g. Outlook)")),
+                        .desired_width(115.0)
+                        .hint_text(i18n.pick("名称", "Name")),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut app.ics_url_input)
-                        .desired_width(240.0)
-                        .hint_text(i18n.pick(
-                            "https://... / webcal://... 或本地路径",
-                            "https://... / webcal://... or local .ics",
-                        )),
+                        .desired_width(245.0)
+                        .hint_text("https://... / webcal://..."),
                 );
             });
-            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(i18n.pick("颜色：", "Color:")).size(11.5).color(p.muted));
                 for hex in ["#0078D4", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6"] {
                     let col = parse_hex_color(hex);
                     let active = app.ics_color_input.eq_ignore_ascii_case(hex);
@@ -804,17 +608,12 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 }
                 ui.add_space(6.0);
                 let can_add = !app.ics_url_input.trim().is_empty();
-                if accent_button(ui, Some(Icon::Plus), i18n.pick("添加订阅", "Add Feed"), p)
-                    .clicked()
+                if accent_button(ui, Some(Icon::Plus), i18n.pick("添加订阅", "Add"), p).clicked()
                     && can_add
                 {
                     let url = app.ics_url_input.trim().to_string();
                     let name = if app.ics_name_input.trim().is_empty() {
-                        if url.to_ascii_lowercase().contains("outlook") {
-                            "Outlook".to_string()
-                        } else {
-                            i18n.pick("自定义 .ics 日历", "Custom .ics Feed").to_string()
-                        }
+                        i18n.pick("ICS 日历", "ICS Feed").to_string()
                     } else {
                         app.ics_name_input.trim().to_string()
                     };
@@ -838,7 +637,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 if surface_button(
                     ui,
                     Some(Icon::Sync),
-                    i18n.pick("立即刷新 .ics", "Refresh .ics"),
+                    i18n.pick("刷新", "Refresh"),
                     !app.config.ics_subscriptions.is_empty(),
                     p,
                 )
@@ -850,131 +649,14 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if !app.cache.ics_events.is_empty() {
                 ui.label(
                     RichText::new(if i18n.is_zh() {
-                        format!("✓ 已融合 {} 条 Outlook / .ics 订阅日程", app.cache.ics_events.len())
+                        format!("✓ 已同步 {} 条订阅日程", app.cache.ics_events.len())
                     } else {
-                        format!("✓ Fused {} Outlook / .ics calendar events", app.cache.ics_events.len())
+                        format!("✓ {} subscribed events", app.cache.ics_events.len())
                     })
                     .size(11.0)
                     .color(p.success),
                 );
             }
-        },
-    );
-
-    ui.add_space(10.0);
-
-    // ── Microsoft To Do (Outlook 待办) Bidirectional OAuth PKCE Sync Card ──
-    section_card(
-        ui,
-        p,
-        i18n.pick(
-            "Microsoft To Do (Outlook 待办) 双向同步",
-            "Microsoft To Do (Outlook Tasks) Two-Way Sync",
-        ),
-        |ui| {
-            let ms_connected = platform::has_ms_saved_tokens();
-            ui.add(
-                egui::Label::new(
-                    RichText::new(i18n.pick(
-                        "通过 Microsoft Graph PKCE OAuth 双向读写 Outlook / Microsoft To Do 清单与待办，与 Google Tasks 无缝共存（无需客户端密钥，凭据加密存于系统凭据管理器）。",
-                        "Two-way sync for Outlook / Microsoft To Do lists & tasks via Microsoft Graph PKCE OAuth, coexisting cleanly with Google Tasks.",
-                    ))
-                    .size(11.5)
-                    .color(p.muted),
-                )
-                .wrap(),
-            );
-
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(i18n.pick("Azure 应用 ID (Client ID)：", "Azure Client ID:"))
-                        .size(12.0)
-                        .color(p.text_secondary),
-                );
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut app.config.microsoft_client_id)
-                            .desired_width(240.0)
-                            .hint_text("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"),
-                    )
-                    .changed()
-                {
-                    app.save_config();
-                }
-            });
-
-            if ms_connected {
-                let acct = app
-                    .cache
-                    .ms_account_email
-                    .as_deref()
-                    .unwrap_or_else(|| i18n.pick("已连接 Microsoft 账号", "Microsoft Account Connected"));
-                ui.label(
-                    RichText::new(format!("✓ {acct}"))
-                        .size(12.0)
-                        .strong()
-                        .color(p.success),
-                );
-            }
-
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
-                if ms_connected {
-                    if accent_button(
-                        ui,
-                        Some(Icon::Sync),
-                        i18n.pick("立即同步 Microsoft To Do", "Sync MS To Do"),
-                        p,
-                    )
-                    .clicked()
-                    {
-                        app.trigger_ms_sync();
-                    }
-                    if surface_button(
-                        ui,
-                        None,
-                        i18n.pick("断开 Microsoft 账号", "Disconnect"),
-                        true,
-                        p,
-                    )
-                    .clicked()
-                    {
-                        app.trigger_ms_sign_out();
-                    }
-                } else if accent_button(
-                    ui,
-                    Some(Icon::ExternalLink),
-                    i18n.pick("连接 Microsoft To Do", "Connect Microsoft To Do"),
-                    p,
-                )
-                .clicked()
-                {
-                    app.trigger_ms_sign_in();
-                }
-
-                if surface_button(
-                    ui,
-                    Some(Icon::ExternalLink),
-                    i18n.pick("打开 Azure 应用注册", "Open Azure Portal"),
-                    true,
-                    p,
-                )
-                .clicked()
-                {
-                    let _ = open::that(
-                        "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
-                    );
-                }
-            });
-
-            ui.label(
-                RichText::new(i18n.pick(
-                    "配置指引：Azure 新建注册 → 账户类型选「任何组织目录和个人 Microsoft 账户」→ 重定向 URI 选「移动和桌面应用」填 http://localhost → 复制「应用程序(客户端) ID」填入上方。",
-                    "Setup: Azure App Registration → Any org + personal MS accounts → Mobile & desktop redirect URI: http://localhost → paste Application (client) ID above.",
-                ))
-                .size(10.5)
-                .color(p.muted),
-            );
         },
     );
 }
@@ -987,7 +669,7 @@ fn accent_display_name(acc: AccentPreset, is_zh: bool) -> &'static str {
         (AccentPreset::Coral, true) => "珊瑚粉",
         (AccentPreset::Violet, true) => "紫罗兰",
         (AccentPreset::Slate, true) => "岩灰",
-        (AccentPreset::Wallpaper, true) => "壁纸跟随 (0KB)",
+        (AccentPreset::Wallpaper, true) => "壁纸跟随",
         (AccentPreset::Emerald, false) => "Emerald",
         (AccentPreset::Ocean, false) => "Ocean",
         (AccentPreset::Amber, false) => "Amber",
@@ -1330,16 +1012,11 @@ fn render_appearance_tab(
     section_card(
         ui,
         p,
-        i18n.pick("窗口不透明度与清晰度（半透明 ↔ 不透明）", "Window Opacity & Sharpness"),
+        i18n.pick("透明度与缩放", "Opacity & Zoom"),
         |ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 120.0).clamp(180.0, 340.0);
-            // Main window opacity (50% translucent -> 100% opaque; safe floor prevents invisibility)
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(i18n.pick("主窗口不透明度：", "Main Window Opacity:"))
-                        .size(12.0)
-                        .color(p.text_secondary),
-                );
+
+            setting_row(ui, i18n.pick("主窗口", "Main Window"), p, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for (lbl, val) in [("100%", 1.0_f32), ("85%", 0.85_f32), ("65%", 0.65_f32)] {
                         if ui.small_button(lbl).clicked() {
@@ -1364,14 +1041,7 @@ fn render_appearance_tab(
                 app.save_config();
             }
 
-            ui.add_space(2.0);
-            // Calendar Desktop Widget opacity (30% translucent -> 100% opaque)
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(i18n.pick("日历桌面插件：", "Calendar Widget:"))
-                        .size(12.0)
-                        .color(p.text_secondary),
-                );
+            setting_row(ui, i18n.pick("桌面日历", "Calendar Widget"), p, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for (lbl, val) in [("100%", 1.0_f32), ("75%", 0.75_f32), ("45%", 0.45_f32)] {
                         if ui.small_button(lbl).clicked() {
@@ -1396,14 +1066,7 @@ fn render_appearance_tab(
                 app.save_config();
             }
 
-            ui.add_space(2.0);
-            // Quadrant Desktop Widget opacity (30% translucent -> 100% opaque)
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(i18n.pick("四象限桌面插件：", "Quadrant Widget:"))
-                        .size(12.0)
-                        .color(p.text_secondary),
-                );
+            setting_row(ui, i18n.pick("桌面四象限", "Quadrant Widget"), p, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for (lbl, val) in [("100%", 1.0_f32), ("75%", 0.75_f32), ("45%", 0.45_f32)] {
                         if ui.small_button(lbl).clicked() {
@@ -1428,13 +1091,7 @@ fn render_appearance_tab(
                 app.save_config();
             }
 
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(i18n.pick("界面清晰度缩放：", "UI Scale / Zoom:"))
-                        .size(12.0)
-                        .color(p.text_secondary),
-                );
+            setting_row(ui, i18n.pick("界面缩放", "UI Scale"), p, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("100%").clicked() {
                         app.config.ui_zoom = 1.0;
@@ -1454,17 +1111,6 @@ fn render_appearance_tab(
                 app.applied_ui_zoom = None;
                 app.save_config();
             }
-            ui.add(
-                egui::Label::new(
-                    RichText::new(i18n.pick(
-                        "已启用 Windows Per-Monitor V2 高清 DPI 与像素对齐；不透明度设有安全下限（主窗 50% / 桌面插件 30%），确保文字始终清晰可见、不会隐身。",
-                        "Per-Monitor V2 HiDPI & pixel-snapped text active; safe opacity floors (50% main / 30% widgets) guarantee text stays crisp and never disappears.",
-                    ))
-                    .size(11.0)
-                    .color(p.muted),
-                )
-                .wrap(),
-            );
         },
     );
 
@@ -1473,20 +1119,15 @@ fn render_appearance_tab(
     section_card(
         ui,
         p,
-        i18n.pick("语言、日历与字体", "Language, Calendar & Font"),
+        i18n.pick("语言与显示", "Language & Display"),
         |ui| {
-            ui.horizontal(|ui| {
-                ui.label(i18n.pick("界面语言：", "Language:"));
-                if ui
-                    .selectable_value(&mut app.config.language, Language::ZhCn, "简体中文")
-                    .changed()
-                {
-                    app.save_config();
-                }
-                if ui
-                    .selectable_value(&mut app.config.language, Language::EnUs, "English")
-                    .changed()
-                {
+            setting_row(ui, i18n.pick("界面语言", "Language"), p, |ui| {
+                if pill_selector(
+                    ui,
+                    &[(Language::ZhCn, "简体中文"), (Language::EnUs, "English")],
+                    &mut app.config.language,
+                    p,
+                ) {
                     app.save_config();
                 }
             });
@@ -1503,11 +1144,18 @@ fn render_appearance_tab(
 
             if ui
                 .checkbox(
+                    &mut app.config.show_sidebar_today_overview,
+                    i18n.pick("侧边栏显示「今日概览」", "Show sidebar Today Overview"),
+                )
+                .changed()
+            {
+                app.save_config();
+            }
+
+            if ui
+                .checkbox(
                     &mut app.config.use_full_system_font,
-                    i18n.pick(
-                        "优先使用 Windows 原生清晰字体（Segoe UI + 微软雅黑 TrueType，推荐开启；关闭则使用轻量 824KB 内置字体）",
-                        "Use crisp native OS TrueType fonts (Segoe UI + Microsoft YaHei, recommended)",
-                    ),
+                    i18n.pick("使用系统原生清晰字体", "Use native OS TrueType fonts"),
                 )
                 .changed()
             {
@@ -1519,16 +1167,15 @@ fn render_appearance_tab(
 
     ui.add_space(10.0);
 
-    // ── Weather Display Card (Open-Meteo Zero-API-Key, Auto-Location OR City Search) ──
     section_card(
         ui,
         p,
-        i18n.pick("实时天气显示（免费免 Key · 内存 < 0.1 MB）", "Live Weather (Open-Meteo, Free)"),
+        i18n.pick("实时天气", "Weather"),
         |ui| {
             if ui
                 .checkbox(
                     &mut app.config.weather.enabled,
-                    i18n.pick("启用实时天气显示（每 45 分钟后台静默刷新）", "Enable live weather"),
+                    i18n.pick("启用天气显示", "Enable weather"),
                 )
                 .changed()
             {
@@ -1539,49 +1186,37 @@ fn render_appearance_tab(
             }
 
             if app.config.weather.enabled {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .selectable_value(
-                            &mut app.config.weather.auto_location,
-                            true,
-                            i18n.pick("自动获取当前地点 (IP)", "Auto-Detect Location"),
-                        )
-                        .changed()
-                    {
+                setting_row(ui, i18n.pick("定位方式", "Location"), p, |ui| {
+                    if pill_selector(
+                        ui,
+                        &[
+                            (true, i18n.pick("自动定位", "Auto")),
+                            (false, i18n.pick("手动城市", "Manual")),
+                        ],
+                        &mut app.config.weather.auto_location,
+                        p,
+                    ) {
                         app.save_config();
-                        app.trigger_weather_refresh();
+                        if app.config.weather.auto_location {
+                            app.trigger_weather_refresh();
+                        }
                     }
-                    if ui
-                        .selectable_value(
-                            &mut app.config.weather.auto_location,
-                            false,
-                            i18n.pick("手动选择城市", "Manual City"),
-                        )
-                        .changed()
-                    {
-                        app.save_config();
-                    }
-                    ui.add_space(8.0);
-                    if ui
-                        .selectable_value(&mut app.config.weather.use_fahrenheit, false, "°C")
-                        .changed()
-                        || ui
-                            .selectable_value(&mut app.config.weather.use_fahrenheit, true, "°F")
-                            .changed()
-                    {
+                    ui.add_space(6.0);
+                    if pill_selector(
+                        ui,
+                        &[(false, "°C"), (true, "°F")],
+                        &mut app.config.weather.use_fahrenheit,
+                        p,
+                    ) {
                         app.save_config();
                     }
                 });
 
-                // City search box (always accessible — selecting a city switches to Manual City)
-                ui.horizontal(|ui| {
+                setting_row(ui, i18n.pick("搜索城市", "City"), p, |ui| {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut app.weather_city_query)
-                            .desired_width(210.0)
-                            .hint_text(i18n.pick(
-                                "输入城市名（如：北京、上海、Tokyo）...",
-                                "Search city (e.g. Beijing, Tokyo, Seattle)...",
-                            )),
+                            .desired_width(190.0)
+                            .hint_text(i18n.pick("输入城市名...", "City name...")),
                     );
                     let enter = (r.lost_focus() || r.has_focus())
                         && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1592,7 +1227,7 @@ fn render_appearance_tab(
                             if app.weather_searching {
                                 i18n.pick("搜索中...", "Searching...")
                             } else {
-                                i18n.pick("搜索城市", "Search")
+                                i18n.pick("搜索", "Search")
                             },
                             !app.weather_searching,
                             p,
@@ -1605,7 +1240,7 @@ fn render_appearance_tab(
                     if surface_button(
                         ui,
                         Some(Icon::Sync),
-                        i18n.pick("刷新天气", "Refresh"),
+                        i18n.pick("刷新", "Refresh"),
                         true,
                         p,
                     )
@@ -1657,11 +1292,12 @@ fn render_appearance_tab(
                     );
                 }
 
+                ui.spacing_mut().interact_size.y = 24.0;
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .checkbox(
                             &mut app.config.weather.show_in_main_window,
-                            i18n.pick("主窗口顶栏", "Main Window"),
+                            i18n.pick("主窗口顶栏", "Main Bar"),
                         )
                         .changed()
                     {
@@ -1670,7 +1306,7 @@ fn render_appearance_tab(
                     if ui
                         .checkbox(
                             &mut app.config.weather.show_in_flyout,
-                            i18n.pick("任务栏日历面板", "Taskbar Calendar"),
+                            i18n.pick("任务栏面板", "Flyout"),
                         )
                         .changed()
                     {
@@ -1679,7 +1315,7 @@ fn render_appearance_tab(
                     if ui
                         .checkbox(
                             &mut app.config.weather.show_in_desktop_widget,
-                            i18n.pick("桌面日历插件", "Desktop Widget"),
+                            i18n.pick("桌面插件", "Widget"),
                         )
                         .changed()
                     {
@@ -1695,22 +1331,15 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     let i18n = app.i18n();
     let is_zh = i18n.is_zh();
 
-    // ── Taskbar Calendar Flyout (Replace / Enhance Windows Taskbar Clock Calendar) ──
     section_card(
         ui,
         p,
-        i18n.pick(
-            "任务栏日历面板（替换 Windows 原版日历 · 含当日任务、番茄专注与天气）",
-            "Taskbar Calendar Flyout (Windows Clock Calendar Replacement)",
-        ),
+        i18n.pick("任务栏日历面板", "Taskbar Calendar Flyout"),
         |ui| {
             if ui
                 .checkbox(
                     &mut app.config.taskbar_calendar.enabled,
-                    i18n.pick(
-                        "启用 DeskDo 任务栏日历面板（锚定屏幕右下角，集成月历 + 当日清单 + 番茄钟 + 天气）",
-                        "Enable DeskDo Taskbar Calendar Flyout (Calendar + Tasks + Pomodoro + Weather)",
-                    ),
+                    i18n.pick("启用任务栏日历面板", "Enable Taskbar Calendar Flyout"),
                 )
                 .changed()
             {
@@ -1721,11 +1350,12 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 if ui
                     .checkbox(
                         &mut app.config.taskbar_calendar.intercept_windows_clock,
-                        i18n.pick(
-                            "替换 Windows 任务栏右下角时钟点击（纯 Win32 轻量接管；按住 Shift+点击可临时打开系统原版通知中心）",
-                            "Replace Windows taskbar clock click (Hold Shift+Click to open native Notification Center)",
-                        ),
+                        i18n.pick("替换 Windows 任务栏时钟点击", "Replace Windows taskbar clock click"),
                     )
+                    .on_hover_text(i18n.pick(
+                        "按住 Shift+点击时钟可打开系统原版通知中心",
+                        "Hold Shift+Click on the clock to open native Notification Center",
+                    ))
                     .changed()
                 {
                     app.save_config();
@@ -1734,34 +1364,20 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 if ui
                     .checkbox(
                         &mut app.config.taskbar_calendar.tray_click_opens_flyout,
-                        i18n.pick(
-                            "单击 DeskDo 托盘图标直接弹出日历面板（双击打开主窗口）",
-                            "Single-click DeskDo tray icon opens Calendar Flyout (double-click opens main window)",
-                        ),
+                        i18n.pick("单击托盘图标弹出日历面板", "Single-click tray opens flyout"),
                     )
                     .changed()
                 {
                     app.save_config();
                 }
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(i18n.pick("全局弹出快捷键：", "Global Toggle Hotkey:"))
-                            .size(12.0)
-                            .color(p.text_secondary),
-                    );
+                setting_row(ui, i18n.pick("弹出快捷键", "Hotkey"), p, |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.config.taskbar_calendar.toggle_hotkey)
                             .desired_width(110.0),
                     );
-                    if surface_button(
-                        ui,
-                        Some(Icon::Check),
-                        i18n.pick("保存快捷键", "Apply"),
-                        true,
-                        p,
-                    )
-                    .clicked()
+                    if surface_button(ui, Some(Icon::Check), i18n.pick("应用", "Apply"), true, p)
+                        .clicked()
                     {
                         app.save_config();
                         platform::update_global_hotkeys(
@@ -1773,7 +1389,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     if accent_button(
                         ui,
                         Some(Icon::CalendarDay),
-                        i18n.pick("立即预览日历面板", "Preview Flyout"),
+                        i18n.pick("预览面板", "Preview"),
                         p,
                     )
                     .clicked()
@@ -1790,40 +1406,47 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     section_card(
         ui,
         p,
-        i18n.pick(
-            "任务栏滚动胶囊条（可选 · 天气 / 待办 / 专注）",
-            "Taskbar Rolling Capsule Pill (Optional)",
-        ),
+        i18n.pick("内嵌任务栏胶囊", "Embedded Taskbar Pill"),
         |ui| {
-            ui.label(
-                RichText::new(i18n.pick(
-                    "贴靠在 Windows 任务栏上的小巧圆角胶囊，自动轮播天气、下一条待办/日程或专注倒计时，点击直接呼出日历面板；关闭时 0 额外内存。",
-                    "A sleek pill on the Windows taskbar cycling Weather, next Task/Event, or active Focus countdown. 0 extra RAM when disabled.",
-                ))
-                .size(11.5)
-                .color(p.muted),
-            );
-            ui.add_space(6.0);
             if ui
                 .checkbox(
                     &mut app.config.taskbar_capsule.enabled,
-                    i18n.pick(
-                        "开启任务栏滚动胶囊条（可鼠标拖动调整在任务栏的位置）",
-                        "Enable Taskbar Rolling Capsule (draggable along taskbar)",
-                    ),
+                    i18n.pick("在 Windows 任务栏内嵌信息胶囊", "Embed info pill inside Windows taskbar"),
                 )
+                .on_hover_text(i18n.pick(
+                    "直接嵌入系统任务栏内部（非悬浮），轮播天气、待办日程或专注倒计时",
+                    "Embedded directly inside the Windows taskbar (non-floating), rotating weather, tasks, and active focus.",
+                ))
                 .changed()
             {
-                app.capsule_style_applied = false;
                 app.save_config();
             }
+
             if app.config.taskbar_capsule.enabled {
+                setting_row(ui, i18n.pick("嵌入位置", "Dock Position"), p, |ui| {
+                    if pill_selector(
+                        ui,
+                        &[
+                            (TaskbarCapsuleDock::TrayLeft, i18n.pick("托盘左侧", "Left of Tray")),
+                            (
+                                TaskbarCapsuleDock::TaskbarLeft,
+                                i18n.pick("任务栏左侧", "Taskbar Left"),
+                            ),
+                        ],
+                        &mut app.config.taskbar_capsule.dock,
+                        p,
+                    ) {
+                        app.save_config();
+                    }
+                });
+
+                ui.spacing_mut().interact_size.y = 24.0;
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.spacing_mut().item_spacing.x = 12.0;
                     if ui
                         .checkbox(
                             &mut app.config.taskbar_capsule.show_weather,
-                            i18n.pick("轮播天气", "Weather"),
+                            i18n.pick("天气", "Weather"),
                         )
                         .changed()
                     {
@@ -1832,7 +1455,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     if ui
                         .checkbox(
                             &mut app.config.taskbar_capsule.show_tasks,
-                            i18n.pick("轮播今日日程与待办", "Today's Tasks & Events"),
+                            i18n.pick("今日日程与待办", "Today's Tasks"),
                         )
                         .changed()
                     {
@@ -1841,40 +1464,45 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     if ui
                         .checkbox(
                             &mut app.config.taskbar_capsule.show_focus,
-                            i18n.pick("专注时优先显示倒计时", "Prioritize Active Focus"),
+                            i18n.pick("专注倒计时", "Focus Timer"),
                         )
                         .changed()
                     {
                         app.save_config();
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(i18n.pick("轮播间隔（秒）：", "Rotate interval (s):"))
-                            .size(11.5)
-                            .color(p.text_secondary),
-                    );
+
+                setting_row(ui, i18n.pick("轮播 / 微调", "Interval / Offset"), p, |ui| {
                     if ui
                         .add(
                             egui::DragValue::new(&mut app.config.taskbar_capsule.rotate_secs)
-                                .range(3..=60),
+                                .range(3..=60)
+                                .suffix(i18n.pick(" 秒", "s")),
                         )
                         .changed()
                     {
                         app.save_config();
                     }
-                    if surface_button(
-                        ui,
-                        None,
-                        i18n.pick("重置位置", "Reset Pos"),
-                        true,
-                        p,
-                    )
-                    .clicked()
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(i18n.pick("水平偏移", "X"))
+                            .size(11.5)
+                            .color(p.muted),
+                    );
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut app.config.taskbar_capsule.offset_x)
+                                .range(-240..=240)
+                                .suffix(" px"),
+                        )
+                        .changed()
                     {
-                        app.config.taskbar_capsule.pos = None;
-                        app.capsule_boot_pos = None;
-                        app.capsule_style_applied = false;
+                        app.save_config();
+                    }
+                    if app.config.taskbar_capsule.offset_x != 0
+                        && surface_button(ui, None, i18n.pick("重置", "Reset"), true, p).clicked()
+                    {
+                        app.config.taskbar_capsule.offset_x = 0;
                         app.save_config();
                     }
                 });
@@ -1887,69 +1515,38 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     section_card(
         ui,
         p,
-        i18n.pick(
-            "日历 + 待办桌面插件（Win32 真圆角 · 支持月/周/天）",
-            "Calendar & Tasks Desktop Widget (Month / Week / Day)",
-        ),
+        i18n.pick("桌面日历插件", "Calendar Desktop Widget"),
         |ui| {
             if ui
                 .checkbox(
                     &mut app.config.widget.enabled,
-                    i18n.pick("启用桌面日历与待办插件", "Enable Calendar Desktop Widget"),
+                    i18n.pick("启用桌面日历插件", "Enable Calendar Widget"),
                 )
                 .changed()
             {
                 app.widget_style_applied = false;
                 app.save_config();
             }
-            if ui
-                .checkbox(
-                    &mut app.config.show_sidebar_today_overview,
-                    i18n.pick(
-                        "在主窗口左侧边栏底部显示「今日概览」进度卡",
-                        "Show compact Today Overview card in left sidebar",
-                    ),
-                )
-                .changed()
-            {
-                app.save_config();
-            }
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(i18n.pick("桌面日历默认视图：", "Default Calendar View:"))
-                        .size(12.0)
-                        .color(p.text_secondary),
-                );
-                for (m, lbl) in [
-                    (
-                        crate::config::DesktopCalendarViewMode::Month,
-                        i18n.pick("月视图", "Month"),
-                    ),
-                    (
-                        crate::config::DesktopCalendarViewMode::Week,
-                        i18n.pick("周视图", "Week"),
-                    ),
-                    (
-                        crate::config::DesktopCalendarViewMode::Day,
-                        i18n.pick("天视图", "Day"),
-                    ),
-                ] {
-                    if ui
-                        .selectable_label(app.config.widget.view_mode == m, lbl)
-                        .clicked()
-                    {
-                        app.config.widget.view_mode = m;
-                        app.save_config();
-                    }
+
+            setting_row(ui, i18n.pick("默认视图", "Default View"), p, |ui| {
+                if pill_selector(
+                    ui,
+                    &[
+                        (DesktopCalendarViewMode::Month, i18n.pick("月视图", "Month")),
+                        (DesktopCalendarViewMode::Week, i18n.pick("周视图", "Week")),
+                        (DesktopCalendarViewMode::Day, i18n.pick("天视图", "Day")),
+                    ],
+                    &mut app.config.widget.view_mode,
+                    p,
+                ) {
+                    app.save_config();
                 }
             });
+
             if ui
                 .checkbox(
                     &mut app.config.widget.pin_to_desktop,
-                    i18n.pick(
-                        "贴附在桌面底层（不遮挡窗口，Win+D 显示桌面时保持可见）",
-                        "Pin behind windows on desktop (survives Win+D)",
-                    ),
+                    i18n.pick("贴附桌面底层", "Pin to desktop layer"),
                 )
                 .changed()
             {
@@ -1959,10 +1556,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .checkbox(
                     &mut app.config.widget.locked,
-                    i18n.pick(
-                        "锁定位置与大小（解锁后可拖拽四周边缘自由缩放）",
-                        "Lock position & size (unlock to resize edges)",
-                    ),
+                    i18n.pick("锁定位置与大小", "Lock position & size"),
                 )
                 .changed()
             {
@@ -1972,7 +1566,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .checkbox(
                     &mut app.config.widget.click_through_when_locked,
-                    i18n.pick("锁定时启用鼠标穿透（Windows）", "Click-through when locked"),
+                    i18n.pick("锁定时鼠标穿透", "Click-through when locked"),
                 )
                 .changed()
             {
@@ -1982,10 +1576,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .checkbox(
                     &mut app.config.widget.hover_reveal_top_bar,
-                    i18n.pick(
-                        "悬停显隐顶栏工具按钮（平时极简无干扰，鼠标移入自动浮现）",
-                        "Hover-reveal top action bar",
-                    ),
+                    i18n.pick("悬停显示顶栏按钮", "Hover-reveal top bar"),
                 )
                 .changed()
             {
@@ -1994,7 +1585,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .checkbox(
                     &mut app.config.widget.hide_top_bar,
-                    i18n.pick("完全隐藏插件顶栏（极简纯日历）", "Always hide top bar"),
+                    i18n.pick("隐藏顶栏", "Hide top bar"),
                 )
                 .changed()
             {
@@ -2003,15 +1594,14 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .checkbox(
                     &mut app.config.widget.show_tasks,
-                    i18n.pick("在插件中显示待办勾选清单", "Show inline tasks checklist"),
+                    i18n.pick("显示待办清单", "Show tasks list"),
                 )
                 .changed()
             {
                 app.save_config();
             }
 
-            ui.horizontal(|ui| {
-                ui.label(i18n.pick("不透明度（30% ~ 100%）：", "Opacity (30%–100%):"));
+            setting_row(ui, i18n.pick("不透明度", "Opacity"), p, |ui| {
                 if ui
                     .add(
                         egui::Slider::new(
@@ -2026,8 +1616,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     app.save_config();
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label(i18n.pick("字体缩放：", "Font Scale:"));
+            setting_row(ui, i18n.pick("字体缩放", "Font Scale"), p, |ui| {
                 if ui
                     .add(
                         egui::Slider::new(&mut app.config.widget.font_scale, 0.85..=1.35)
@@ -2046,12 +1635,12 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     section_card(
         ui,
         p,
-        i18n.pick("四象限待办桌面插件（Win32 真圆角）", "Quadrant Desktop Widget"),
+        i18n.pick("桌面四象限插件", "Quadrant Desktop Widget"),
         |ui| {
             if ui
                 .checkbox(
                     &mut app.config.quadrant_widget.enabled,
-                    i18n.pick("启用四象限待办桌面插件", "Enable Quadrant Desktop Widget"),
+                    i18n.pick("启用四象限插件", "Enable Quadrant Widget"),
                 )
                 .changed()
             {
@@ -2061,10 +1650,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .checkbox(
                     &mut app.config.quadrant_widget.pin_to_desktop,
-                    i18n.pick(
-                        "贴附在桌面底层（Win+D 保持可见，点 + 弹窗快速添加待办）",
-                        "Pin to desktop layer (survives Win+D)",
-                    ),
+                    i18n.pick("贴附桌面底层", "Pin to desktop layer"),
                 )
                 .changed()
             {
@@ -2084,7 +1670,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .checkbox(
                     &mut app.config.quadrant_widget.hover_reveal_top_bar,
-                    i18n.pick("悬停显隐顶栏工具按钮", "Hover-reveal top action bar"),
+                    i18n.pick("悬停显示顶栏按钮", "Hover-reveal top bar"),
                 )
                 .changed()
             {
@@ -2093,14 +1679,13 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .checkbox(
                     &mut app.config.quadrant_widget.hide_top_bar,
-                    i18n.pick("完全隐藏顶栏", "Always hide top bar"),
+                    i18n.pick("隐藏顶栏", "Hide top bar"),
                 )
                 .changed()
             {
                 app.save_config();
             }
-            ui.horizontal(|ui| {
-                ui.label(i18n.pick("不透明度（30% ~ 100%）：", "Opacity (30%–100%):"));
+            setting_row(ui, i18n.pick("不透明度", "Opacity"), p, |ui| {
                 if ui
                     .add(
                         egui::Slider::new(
@@ -2115,8 +1700,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     app.save_config();
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label(i18n.pick("字体缩放：", "Font Scale:"));
+            setting_row(ui, i18n.pick("字体缩放", "Font Scale"), p, |ui| {
                 if ui
                     .add(
                         egui::Slider::new(&mut app.config.quadrant_widget.font_scale, 0.85..=1.35)
@@ -2136,30 +1720,19 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     section_card(
         ui,
         p,
-        i18n.pick("便携数据目录（单文件免安装）", "Portable Data Directory"),
+        i18n.pick("数据目录", "Data Directory"),
         |ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(i18n.pick(
-                        "默认保存在 exe 同级 deskdo_data 目录，支持命令行 --data-dir 指定，也可在此一键迁移。",
-                        "Defaults to deskdo_data next to deskdo.exe; supports --data-dir CLI flag or 1-click migration below.",
-                    ))
-                    .size(12.0)
-                    .color(p.muted),
-                )
-                .wrap(),
-            );
-            ui.add_space(4.0);
+            ui.spacing_mut().interact_size.y = 28.0;
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.data_dir_input)
-                        .desired_width(290.0)
+                        .desired_width(270.0)
                         .hint_text(r"D:\DeskDo\data"),
                 );
                 if surface_button(
                     ui,
                     None,
-                    i18n.pick("应用并迁移", "Apply & Migrate"),
+                    i18n.pick("应用并迁移", "Apply"),
                     !app.data_dir_input.trim().is_empty(),
                     p,
                 )
@@ -2168,38 +1741,24 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     let target = std::path::PathBuf::from(app.data_dir_input.trim());
                     app.apply_custom_data_dir(target, true);
                 }
-                if surface_button(
-                    ui,
-                    None,
-                    i18n.pick("恢复 exe 目录", "Reset to Exe Dir"),
-                    true,
-                    p,
-                )
-                .clicked()
-                {
+                if surface_button(ui, None, i18n.pick("默认目录", "Default"), true, p).clicked() {
                     if let Some(def_dir) = crate::storage::LocalStore::default_exe_data_dir() {
                         app.apply_custom_data_dir(def_dir, false);
                     }
                 }
-                if ui.button(i18n.pick("打开目录", "Open")).clicked() {
+                if surface_button(ui, None, i18n.pick("打开目录", "Open"), true, p).clicked() {
                     let _ = open::that(app.store.data_dir());
                 }
-                if ui.button(i18n.pick("打开日志", "Open Log")).clicked() {
+                if surface_button(ui, None, i18n.pick("查看日志", "Log"), true, p).clicked() {
                     let log_file = app.store.data_dir().join(crate::logging::LOG_FILE_NAME);
                     let _ = open::that(log_file);
                 }
             });
             ui.add(
                 egui::Label::new(
-                    RichText::new(format!(
-                        "{}: {}  |  {}: {}",
-                        i18n.pick("当前生效目录", "Active Directory"),
-                        app.store.data_dir().display(),
-                        i18n.pick("运行日志", "Log"),
-                        crate::logging::LOG_FILE_NAME
-                    ))
-                    .size(11.0)
-                    .color(p.muted),
+                    RichText::new(app.store.data_dir().display().to_string())
+                        .size(11.0)
+                        .color(p.muted),
                 )
                 .wrap(),
             );
@@ -2211,15 +1770,12 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     section_card(
         ui,
         p,
-        i18n.pick("启动、托盘与提醒", "Startup, Tray & Reminders"),
+        i18n.pick("启动与提醒", "Startup & Reminders"),
         |ui| {
             if ui
                 .checkbox(
                     &mut app.config.start_with_windows,
-                    i18n.pick(
-                        "Windows 开机静默自启动（HKCU Run，免管理员权限，无闪窗）",
-                        "Start silently with Windows (HKCU Run, no admin, zero flash)",
-                    ),
+                    i18n.pick("开机自动启动", "Start with Windows"),
                 )
                 .changed()
             {
@@ -2234,10 +1790,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .checkbox(
                     &mut app.config.minimize_to_tray_on_close,
-                    i18n.pick(
-                        "点击关闭按钮时最小化到托盘而非直接退出",
-                        "Minimize to tray on close instead of quitting",
-                    ),
+                    i18n.pick("关闭窗口时最小化到托盘", "Minimize to tray on close"),
                 )
                 .changed()
             {
@@ -2246,16 +1799,12 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if ui
                 .checkbox(
                     &mut app.config.enable_desktop_reminders,
-                    i18n.pick(
-                        "开启 Windows 原生气泡提醒（日程前 10 分钟 & 任务提醒时间）",
-                        "Enable native Windows reminders (10m before events & task times)",
-                    ),
+                    i18n.pick("开启日程与任务提醒", "Enable desktop reminders"),
                 )
                 .changed()
             {
                 app.save_config();
             }
-
         },
     );
 
@@ -2264,27 +1813,15 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     section_card(
         ui,
         p,
-        i18n.pick("自定义快捷键（全局 + 应用内）", "Custom Shortcuts (Global & In-App)"),
+        i18n.pick("快捷键", "Shortcuts"),
         |ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(i18n.pick(
-                        "格式示例：Ctrl+Alt+N、Ctrl+Shift+K、Ctrl+N、Alt+Space。修改后点击「应用快捷键」立即生效。",
-                        "Format examples: Ctrl+Alt+N, Ctrl+Shift+K, Ctrl+N, Alt+Space. Click Apply Shortcuts to activate immediately.",
-                    ))
-                    .size(11.5)
-                    .color(p.muted),
-                )
-                .wrap(),
-            );
-            ui.add_space(4.0);
-
+            ui.spacing_mut().interact_size.y = 26.0;
             egui::Grid::new("deskdo_shortcuts_grid")
                 .num_columns(2)
-                .spacing([12.0, 6.0])
+                .spacing([14.0, 6.0])
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new(i18n.pick("全局快速添加：", "Global Quick Add:"))
+                        RichText::new(i18n.pick("全局快速添加", "Global Quick Add"))
                             .size(12.0)
                             .color(p.text_secondary),
                     );
@@ -2295,7 +1832,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     ui.end_row();
 
                     ui.label(
-                        RichText::new(i18n.pick("全局显示/隐藏主窗：", "Global Toggle Window:"))
+                        RichText::new(i18n.pick("全局显示/隐藏", "Global Toggle"))
                             .size(12.0)
                             .color(p.text_secondary),
                     );
@@ -2306,7 +1843,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     ui.end_row();
 
                     ui.label(
-                        RichText::new(i18n.pick("应用内快速添加：", "In-App Quick Add:"))
+                        RichText::new(i18n.pick("快速添加", "Quick Add"))
                             .size(12.0)
                             .color(p.text_secondary),
                     );
@@ -2317,7 +1854,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     ui.end_row();
 
                     ui.label(
-                        RichText::new(i18n.pick("应用内搜索任务：", "In-App Search:"))
+                        RichText::new(i18n.pick("搜索任务", "Search"))
                             .size(12.0)
                             .color(p.text_secondary),
                     );
@@ -2328,7 +1865,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     ui.end_row();
 
                     ui.label(
-                        RichText::new(i18n.pick("应用内命令面板：", "In-App Command Palette:"))
+                        RichText::new(i18n.pick("命令面板", "Command Palette"))
                             .size(12.0)
                             .color(p.text_secondary),
                     );
@@ -2341,12 +1878,13 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     ui.end_row();
                 });
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
+            ui.spacing_mut().interact_size.y = 28.0;
             ui.horizontal_wrapped(|ui| {
                 if accent_button(
                     ui,
                     Some(Icon::Check),
-                    i18n.pick("应用快捷键", "Apply Shortcuts"),
+                    i18n.pick("保存快捷键", "Apply"),
                     p,
                 )
                 .clicked()
@@ -2357,15 +1895,12 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         &app.config.shortcuts.toggle_main_global,
                         &app.config.taskbar_calendar.toggle_hotkey,
                     );
-                    app.set_banner(i18n.pick(
-                        "已保存并重新注册自定义快捷键（含 Windows 全局热键）",
-                        "Custom shortcuts saved and re-registered",
-                    ));
+                    app.set_banner(i18n.pick("快捷键已生效", "Shortcuts applied"));
                 }
                 if surface_button(
                     ui,
                     None,
-                    i18n.pick("恢复默认快捷键", "Reset Defaults"),
+                    i18n.pick("恢复默认", "Reset"),
                     true,
                     p,
                 )
@@ -2378,19 +1913,36 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         &app.config.shortcuts.toggle_main_global,
                         &app.config.taskbar_calendar.toggle_hotkey,
                     );
-                    app.set_banner(i18n.pick("已恢复默认快捷键", "Restored default shortcuts"));
+                    app.set_banner(i18n.pick("已恢复默认快捷键", "Restored defaults"));
                 }
             });
-            ui.label(
-                RichText::new(i18n.pick(
-                    "另支持内置快捷键：Ctrl+\\ 收起/展开侧边栏 · Ctrl+1~5 切换视图（含专注页）· Esc 关闭弹窗",
-                    "Also built-in: Ctrl+\\ toggle sidebar · Ctrl+1~5 switch views (incl. Focus) · Esc close modal",
-                ))
-                .size(11.0)
-                .color(p.muted),
-            );
         },
     );
+}
+
+/// Vertically dead-centered setting row (fixed 28px baseline alignment between label and controls).
+fn setting_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    p: Palette,
+    add_controls: impl FnOnce(&mut egui::Ui),
+) {
+    ui.spacing_mut().interact_size.y = 28.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let g = ui.painter().layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(12.0),
+            p.text_secondary,
+        );
+        let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x.max(76.0), 28.0), Sense::hover());
+        ui.painter().galley(
+            Pos2::new(r.left(), r.center().y - g.size().y * 0.5),
+            g,
+            p.text_secondary,
+        );
+        add_controls(ui);
+    });
 }
 
 fn section_card(

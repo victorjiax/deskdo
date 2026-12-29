@@ -391,7 +391,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     TaskPriority::Medium,
                                     q,
                                     None,
-                                    platform::has_saved_tokens() || platform::has_ms_saved_tokens(),
+                                    platform::has_saved_tokens(),
                                 );
                                 app.save_cache();
                                 app.trigger_all_syncs();

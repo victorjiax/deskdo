@@ -500,7 +500,7 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::model::PomodoroRecord;
 
     // 1. Version incremented cleanly to 0.4.0
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.0");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.1");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -563,18 +563,19 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
 }
 
 #[test]
-fn e2e_v030_flyout_weather_outlook_ics_and_ms_todo_config() {
-    use deskdo::config::{AccentPreset, AppConfig};
-    use deskdo::microsoft::{is_ms_list_id, is_ms_task_id, wrap_ms_list_id, wrap_ms_task_id};
+fn e2e_v041_flyout_weather_ics_embedded_taskbar_and_nlp() {
+    use deskdo::config::{AccentPreset, AppConfig, DesktopCalendarViewMode, TaskbarCapsuleDock};
     use deskdo::model::ics::{extract_meeting_url, normalize_ics_url};
-    use deskdo::model::{CachedData, CalendarEvent};
+    use deskdo::model::{CachedData, CalendarEvent, TaskPriority, TaskRecurrence};
+    use deskdo::nlp::parse_quick_add;
     use deskdo::weather::{DailyForecast, WeatherSnapshot};
 
-    let dir = std::env::temp_dir().join(format!("deskdo-v030-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("deskdo-v041-{}", Uuid::new_v4()));
     let store = LocalStore::new(dir.clone()).unwrap();
 
-    // 1. Config persistence for Taskbar Calendar Flyout, Weather, Wallpaper accent, hover-reveal, MS client_id
+    // 1. Config persistence for Taskbar Flyout, Embedded Taskbar Pill, Weather, Wallpaper accent & Widget View
     let mut cfg = AppConfig::default();
+    assert_eq!(cfg.taskbar_capsule.dock, TaskbarCapsuleDock::TrayLeft);
     cfg.accent = AccentPreset::Wallpaper;
     cfg.taskbar_calendar.enabled = true;
     cfg.taskbar_calendar.intercept_windows_clock = true;
@@ -586,11 +587,12 @@ fn e2e_v030_flyout_weather_outlook_ics_and_ms_todo_config() {
     cfg.weather.longitude = Some(121.4737);
     cfg.weather.use_fahrenheit = false;
     cfg.widget.hover_reveal_top_bar = true;
-    cfg.widget.view_mode = deskdo::config::DesktopCalendarViewMode::Week;
+    cfg.widget.view_mode = DesktopCalendarViewMode::Week;
     cfg.show_sidebar_today_overview = true;
     cfg.taskbar_capsule.enabled = true;
+    cfg.taskbar_capsule.dock = TaskbarCapsuleDock::TaskbarLeft;
+    cfg.taskbar_capsule.offset_x = 999; // clamps to 240 on sanitize
     cfg.taskbar_capsule.rotate_secs = 2; // clamps to >= 3 on sanitize
-    cfg.microsoft_client_id = "00000000-1111-2222-3333-444444444444".into();
     store.save_config(&cfg).unwrap();
 
     let loaded = store.load_config();
@@ -599,17 +601,12 @@ fn e2e_v030_flyout_weather_outlook_ics_and_ms_todo_config() {
     assert_eq!(loaded.taskbar_calendar.toggle_hotkey, "Alt+C");
     assert_eq!(loaded.weather.city_name, "上海");
     assert!(loaded.widget.hover_reveal_top_bar);
-    assert_eq!(
-        loaded.widget.view_mode,
-        deskdo::config::DesktopCalendarViewMode::Week
-    );
+    assert_eq!(loaded.widget.view_mode, DesktopCalendarViewMode::Week);
     assert!(loaded.show_sidebar_today_overview);
     assert!(loaded.taskbar_capsule.enabled);
+    assert_eq!(loaded.taskbar_capsule.dock, TaskbarCapsuleDock::TaskbarLeft);
+    assert_eq!(loaded.taskbar_capsule.offset_x, 240);
     assert_eq!(loaded.taskbar_capsule.rotate_secs, 3);
-    assert_eq!(
-        loaded.microsoft_client_id,
-        "00000000-1111-2222-3333-444444444444"
-    );
 
     // 2. WeatherSnapshot caches cleanly inside CachedData
     let mut cache = CachedData::new_local_empty();
@@ -638,7 +635,7 @@ fn e2e_v030_flyout_weather_outlook_ics_and_ms_todo_config() {
         Some("上海")
     );
 
-    // 3. Outlook webcal normalization & Teams meeting link extraction
+    // 3. ICS webcal normalization & meeting link extraction
     assert_eq!(
         normalize_ics_url("webcal://outlook.live.com/owa/calendar/abc/reachcalendar.ics"),
         "https://outlook.live.com/owa/calendar/abc/reachcalendar.ics"
@@ -664,15 +661,15 @@ fn e2e_v030_flyout_weather_outlook_ics_and_ms_todo_config() {
         Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc")
     );
 
-    // 4. Microsoft To Do ID prefix isolation
-    let ms_list = wrap_ms_list_id("AAMkAG1");
-    let ms_task = wrap_ms_task_id("AAMkAG1", "AAMkAG2");
-    assert!(is_ms_list_id(&ms_list));
-    assert!(is_ms_task_id(&ms_task));
-    assert!(!is_ms_list_id("google-list-1"));
+    // 4. Upgraded Quick Add NLP (no-space 24h time, no-space tags, recurrence)
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+    let p = parse_quick_add("明天14:30产品评审#工作!高 每天", today);
+    assert_eq!(p.clean_title, "产品评审");
+    assert_eq!(p.due_date, chrono::NaiveDate::from_ymd_opt(2026, 12, 30));
+    assert_eq!(p.time, chrono::NaiveTime::from_hms_opt(14, 30, 0));
+    assert_eq!(p.list_hint.as_deref(), Some("工作"));
+    assert_eq!(p.priority, Some(TaskPriority::High));
+    assert_eq!(p.recurrence, Some(TaskRecurrence::Daily));
 
     let _ = std::fs::remove_dir_all(dir);
 }
-
-
-

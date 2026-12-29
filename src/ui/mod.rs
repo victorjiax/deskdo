@@ -141,14 +141,10 @@ pub struct DeskDoApp {
     pub applied_flyout_theme:
         Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
 
-    // Optional Taskbar Rolling Capsule state (0 RAM when disabled)
-    pub capsule_style_applied: bool,
-    pub capsule_boot_pos: Option<[f32; 2]>,
-    pub capsule_drag_anchor: Option<(i32, i32, i32, i32)>,
+    // Optional native embedded taskbar capsule state (< 0.2 MB RAM when enabled, 0 KB when disabled)
     pub capsule_ticker_index: usize,
     pub capsule_last_rotate: Instant,
-    pub applied_capsule_theme:
-        Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
+    pub last_embedded_capsule_state: Option<platform::EmbeddedTaskbarState>,
 
     // Calendar & Desktop Widgets state
     pub main_calendar_month: NaiveDate,
@@ -311,12 +307,9 @@ impl DeskDoApp {
             flyout_selected_date: today,
             flyout_quick_input: String::new(),
             applied_flyout_theme: None,
-            capsule_style_applied: false,
-            capsule_boot_pos: None,
-            capsule_drag_anchor: None,
             capsule_ticker_index: 0,
             capsule_last_rotate: Instant::now(),
-            applied_capsule_theme: None,
+            last_embedded_capsule_state: None,
             main_calendar_month: first_of_month,
             main_selected_date: today,
             widget_calendar_month: first_of_month,
@@ -393,9 +386,6 @@ impl DeskDoApp {
         let (cid, _) = app.effective_google_credentials();
         if platform::has_saved_tokens() && !cid.is_empty() {
             app.trigger_sync();
-        }
-        if platform::has_ms_saved_tokens() && !app.config.microsoft_client_id.trim().is_empty() {
-            app.trigger_ms_sync();
         }
         if !app.config.ics_subscriptions.is_empty() {
             app.trigger_ics_sync();
@@ -677,63 +667,12 @@ impl DeskDoApp {
         });
     }
 
-    pub fn trigger_ms_sign_in(&mut self) {
-        if self.config.microsoft_client_id.trim().is_empty() {
-            let msg = self
-                .i18n()
-                .pick(
-                    "请先在下方填入 Microsoft Azure 应用 ID (Client ID)，再点击连接。",
-                    "Please enter a Microsoft Azure Client ID below before connecting.",
-                )
-                .to_string();
-            self.set_banner(msg);
-            return;
-        }
-        let msg = self
-            .i18n()
-            .pick(
-                "已打开浏览器，请在页面中登录 Microsoft 账号授权 To Do...",
-                "Browser opened — please sign in with your Microsoft account...",
-            )
-            .to_string();
-        self.set_banner(msg);
-        let _ = self.sync_tx.send(SyncCommand::MsSignIn {
-            client_id: self.config.microsoft_client_id.clone(),
-            proxy_url: self.config.proxy_url.clone(),
-            local_priorities: self.cache.local_priorities.clone(),
-            local_quadrants: self.cache.local_quadrants.clone(),
-            local_reminder_times: self.cache.local_reminder_times.clone(),
-            pending_ops: self.cache.pending_ops.clone(),
-        });
-    }
-
-    pub fn trigger_ms_sign_out(&mut self) {
-        let _ = self.sync_tx.send(SyncCommand::MsSignOut);
-    }
-
-    pub fn trigger_ms_sync(&mut self) {
-        if !platform::has_ms_saved_tokens() {
-            return;
-        }
-        let _ = self.sync_tx.send(SyncCommand::MsSyncNow {
-            client_id: self.config.microsoft_client_id.clone(),
-            proxy_url: self.config.proxy_url.clone(),
-            local_priorities: self.cache.local_priorities.clone(),
-            local_quadrants: self.cache.local_quadrants.clone(),
-            local_reminder_times: self.cache.local_reminder_times.clone(),
-            pending_ops: self.cache.pending_ops.clone(),
-        });
-    }
-
-    /// Triggers Google Tasks/Calendar + Microsoft To Do + Outlook/Google ICS feeds together.
+    /// Triggers Google Tasks/Calendar + subscribed ICS feeds together.
     pub fn trigger_all_syncs(&mut self) {
         if platform::has_saved_tokens() {
             self.trigger_sync();
         } else {
             self.trigger_ics_sync();
-        }
-        if platform::has_ms_saved_tokens() {
-            self.trigger_ms_sync();
         }
     }
 
@@ -931,30 +870,9 @@ impl DeskDoApp {
                     let n_tasks = snap.tasks.len();
                     let n_events = snap.events.len();
 
-                    // Preserve existing Microsoft To Do lists & tasks while replacing Google/demo items
-                    let existing_ms_lists: Vec<_> = self
-                        .cache
-                        .task_lists
-                        .iter()
-                        .filter(|l| crate::microsoft::is_ms_list_id(&l.id))
-                        .cloned()
-                        .collect();
-                    let existing_ms_tasks: Vec<_> = self
-                        .cache
-                        .tasks
-                        .iter()
-                        .filter(|t| {
-                            crate::microsoft::is_ms_list_id(&t.list_id)
-                                || crate::microsoft::is_ms_task_id(&t.id)
-                        })
-                        .cloned()
-                        .collect();
-
                     self.cache.account_email = snap.account_email;
                     self.cache.task_lists = snap.task_lists;
-                    self.cache.task_lists.extend(existing_ms_lists);
                     self.cache.tasks = snap.tasks;
-                    self.cache.tasks.extend(existing_ms_tasks);
                     self.cache.calendars = snap.calendars;
                     self.cache.events = snap.events;
                     self.cache.pending_ops = snap.remaining_pending_ops;
@@ -1002,76 +920,6 @@ impl DeskDoApp {
                     } else if count > 0 {
                         tracing::info!("Updated {count} subscribed ICS events");
                     }
-                }
-                SyncEvent::MsSignedIn => {
-                    let msg = self
-                        .i18n()
-                        .pick(
-                            "Microsoft To Do 登录成功，正在拉取待办...",
-                            "Signed in to Microsoft To Do, syncing...",
-                        )
-                        .to_string();
-                    self.set_banner(msg);
-                }
-                SyncEvent::MsSignedOut => {
-                    self.cache.ms_account_email = None;
-                    self.cache
-                        .task_lists
-                        .retain(|l| !crate::microsoft::is_ms_list_id(&l.id));
-                    self.cache.tasks.retain(|t| {
-                        !crate::microsoft::is_ms_list_id(&t.list_id)
-                            && !crate::microsoft::is_ms_task_id(&t.id)
-                    });
-                    if self.cache.task_lists.is_empty() {
-                        self.cache.ensure_default_list();
-                    }
-                    self.save_cache();
-                    let msg = self
-                        .i18n()
-                        .pick("已断开 Microsoft To Do 连接", "Disconnected Microsoft To Do")
-                        .to_string();
-                    self.set_banner(msg);
-                }
-                SyncEvent::MsSyncSucceeded(snap) => {
-                    if self.cache.is_demo_data {
-                        self.cache.clear_demo_data();
-                    }
-                    let n_lists = snap.task_lists.len();
-                    let n_tasks = snap.tasks.len();
-                    self.cache.ms_account_email = snap.account_email;
-                    // Replace only MS To Do lists & tasks, keeping Google/local untouched
-                    self.cache
-                        .task_lists
-                        .retain(|l| !crate::microsoft::is_ms_list_id(&l.id));
-                    self.cache.task_lists.extend(snap.task_lists);
-                    self.cache.tasks.retain(|t| {
-                        !crate::microsoft::is_ms_list_id(&t.list_id)
-                            && !crate::microsoft::is_ms_task_id(&t.id)
-                    });
-                    self.cache.tasks.extend(snap.tasks);
-                    // Retain non-MS pending ops + any remaining MS ops
-                    self.cache.pending_ops.retain(|r| match &r.op {
-                        crate::model::PendingOp::CreateTask { list_id, .. } => {
-                            !crate::microsoft::is_ms_list_id(list_id)
-                        }
-                        crate::model::PendingOp::UpdateTask {
-                            list_id, task_id, ..
-                        }
-                        | crate::model::PendingOp::DeleteTask { list_id, task_id } => {
-                            !crate::microsoft::is_ms_list_id(list_id)
-                                && !crate::microsoft::is_ms_task_id(task_id)
-                        }
-                        _ => true,
-                    });
-                    self.cache.pending_ops.extend(snap.remaining_ms_ops);
-                    self.cache.last_sync_utc = Some(snap.synced_at);
-                    self.sync_status = SyncStatus::Idle;
-                    self.save_cache();
-                    tracing::info!("Microsoft To Do synced {n_lists} lists, {n_tasks} tasks");
-                }
-                SyncEvent::MsSyncFailed(msg) => {
-                    self.sync_status = SyncStatus::Error(msg.clone());
-                    self.set_banner(msg);
                 }
                 SyncEvent::WeatherFetched(snap) => {
                     self.cache.weather = Some(snap);
@@ -1149,6 +997,29 @@ impl DeskDoApp {
                         taskbar_flyout::toggle_flyout(self);
                         ctx.request_repaint();
                     }
+                }
+                PlatformEvent::TaskbarCapsuleNextSlide => {
+                    self.capsule_ticker_index = self.capsule_ticker_index.wrapping_add(1);
+                    self.capsule_last_rotate = Instant::now();
+                    ctx.request_repaint();
+                }
+                PlatformEvent::TaskbarCapsuleToggleDock => {
+                    self.config.taskbar_capsule.dock = match self.config.taskbar_capsule.dock {
+                        crate::config::TaskbarCapsuleDock::TrayLeft => {
+                            crate::config::TaskbarCapsuleDock::TaskbarLeft
+                        }
+                        crate::config::TaskbarCapsuleDock::TaskbarLeft => {
+                            crate::config::TaskbarCapsuleDock::TrayLeft
+                        }
+                    };
+                    self.config.taskbar_capsule.offset_x = 0;
+                    self.save_config();
+                    ctx.request_repaint();
+                }
+                PlatformEvent::TaskbarCapsuleHide => {
+                    self.config.taskbar_capsule.enabled = false;
+                    self.save_config();
+                    ctx.request_repaint();
                 }
                 PlatformEvent::TrayQuickAdd | PlatformEvent::HotkeyQuickAdd => {
                     self.show_and_focus_main(ctx);
@@ -1500,9 +1371,7 @@ impl eframe::App for DeskDoApp {
             && self.last_auto_sync.elapsed()
                 >= StdDuration::from_secs(self.config.auto_sync_interval_secs)
         {
-            if (platform::has_saved_tokens() && !self.effective_google_credentials().0.is_empty())
-                || platform::has_ms_saved_tokens()
-            {
+            if platform::has_saved_tokens() && !self.effective_google_credentials().0.is_empty() {
                 self.trigger_all_syncs();
                 self.last_auto_sync = Instant::now();
             }
@@ -1623,10 +1492,8 @@ impl eframe::App for DeskDoApp {
             taskbar_flyout::render_taskbar_flyout_viewport(self, ctx, palette);
         }
 
-        // 4. Optional Taskbar Rolling Capsule Pill (0 extra RAM when disabled!)
-        if self.config.taskbar_capsule.enabled {
-            taskbar_capsule::render_taskbar_capsule_viewport(self, ctx, palette);
-        }
+        // 4. Native Win32 Embedded Taskbar Capsule (WS_CHILD inside Shell_TrayWnd, 0 KB RAM when off)
+        taskbar_capsule::sync_embedded_taskbar_capsule(self, ctx, palette);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

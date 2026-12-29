@@ -7,9 +7,9 @@ use crate::platform;
 use crate::storage::strip_metadata_from_notes;
 use crate::theme::{parse_hex_color, Palette};
 use crate::ui::components::{
-    accent_button, circular_checkbox, empty_state_card, icon_button, list_dot_color,
-    section_group_header, segmented_tabs, sidebar_list_row_resp, sidebar_rail_item, sidebar_row,
-    soft_badge, surface_button,
+    accent_button, circular_checkbox, compact_accent_button, empty_state_card, icon_button,
+    list_dot_color, section_group_header, segmented_tabs, sidebar_list_row_resp, sidebar_rail_item,
+    sidebar_row, soft_badge, surface_button,
 };
 use crate::ui::icons::{paint_icon, Icon};
 use crate::ui::quadrant_widget::quadrant_color;
@@ -875,6 +875,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     .inner_margin(Margin::symmetric(12, 6))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        ui.spacing_mut().interact_size.y = 28.0;
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::Label::new(
@@ -1071,84 +1072,96 @@ fn render_living_focus_pill(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) 
         .max(1) as f32;
     let progress = 1.0 - (app.pomodoro.remaining_secs as f32 / total).clamp(0.0, 1.0);
 
-    let frame = egui::Frame::NONE
-        .fill(Palette::with_alpha(pomo_col, if app.pomodoro.running { 0.16 } else { 0.10 }))
-        .stroke(Stroke::new(1.0_f32, Palette::with_alpha(pomo_col, 0.42)))
-        .corner_radius(CornerRadius::same(16))
-        .inner_margin(Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                ui.painter().circle_filled(dot_r.center(), 3.6, pomo_col);
+    let time_txt = app.pomodoro.formatted();
+    let time_galley = ui.painter().layout_no_wrap(
+        time_txt,
+        egui::FontId::proportional(11.5),
+        p.text,
+    );
+    let pill_w = (time_galley.size().x + 48.0).clamp(84.0, 128.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(pill_w, 26.0), Sense::click());
 
-                let timer_resp = ui.add(
-                    egui::Label::new(
-                        RichText::new(app.pomodoro.formatted())
-                            .size(12.5)
-                            .strong()
-                            .color(p.text),
-                    )
-                    .sense(Sense::click()),
-                );
-                if timer_resp.clicked() {
-                    app.active_tab = MainTab::Focus;
-                }
+    let fill = Palette::with_alpha(
+        pomo_col,
+        if resp.hovered() {
+            0.22
+        } else if app.pomodoro.running {
+            0.16
+        } else {
+            0.10
+        },
+    );
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(13),
+        fill,
+        Stroke::new(1.0_f32, Palette::with_alpha(pomo_col, 0.42)),
+        StrokeKind::Inside,
+    );
 
-                if let Some(title) = app.pomodoro.task_title.clone() {
-                    let short: String = title.chars().take(18).collect();
-                    let label = if title.chars().count() > 18 {
-                        format!("{short}…")
-                    } else {
-                        short
-                    };
-                    let t_resp = ui.add(
-                        egui::Label::new(
-                            RichText::new(label).size(11.5).color(p.text_secondary),
-                        )
-                        .sense(Sense::click()),
-                    );
-                    if t_resp
-                        .on_hover_text(i18n.pick("打开内嵌专注视图 (Ctrl+5)", "Open Focus View (Ctrl+5)"))
-                        .clicked()
-                    {
-                        app.active_tab = MainTab::Focus;
-                    }
-                }
+    // Status dot
+    ui.painter()
+        .circle_filled(Pos2::new(rect.left() + 11.0, rect.center().y), 3.3, pomo_col);
 
-                if icon_button(
-                    ui,
-                    if app.pomodoro.running {
-                        Icon::Pause
-                    } else {
-                        Icon::Play
-                    },
-                    20.0,
-                    pomo_col,
-                    Palette::with_alpha(pomo_col, 0.22),
-                    if app.pomodoro.running {
-                        i18n.pick("暂停专注", "Pause")
-                    } else {
-                        i18n.pick("继续专注", "Resume")
-                    },
-                )
-                .clicked()
-                {
-                    app.pomodoro.toggle();
-                    app.sync_tray_tooltip();
-                }
-            });
-        });
+    // Countdown text (pixel-centered)
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + 19.0,
+            rect.center().y - time_galley.size().y * 0.5,
+        ),
+        time_galley,
+        p.text,
+    );
+
+    // Play/Pause hit zone on right side of pill
+    let play_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 13.0, rect.center().y),
+        Vec2::splat(18.0),
+    );
+    let play_resp = ui.interact(
+        play_rect,
+        ui.id().with("deskdo_living_focus_play"),
+        Sense::click(),
+    );
+    if play_resp.hovered() {
+        ui.painter().circle_filled(
+            play_rect.center(),
+            8.5,
+            Palette::with_alpha(pomo_col, 0.22),
+        );
+    }
+    paint_icon(
+        ui.painter(),
+        Rect::from_center_size(play_rect.center(), Vec2::splat(10.5)),
+        if app.pomodoro.running {
+            Icon::Pause
+        } else {
+            Icon::Play
+        },
+        pomo_col,
+    );
 
     // Subtle living progress hairline along bottom of pill
     if progress > 0.01 {
-        let r = frame.response.rect;
-        let bar_w = (r.width() - 20.0).max(0.0) * progress;
-        let y = r.bottom() - 2.0;
+        let bar_w = (rect.width() - 20.0).max(0.0) * progress;
+        let y = rect.bottom() - 1.5;
         ui.painter().line_segment(
-            [Pos2::new(r.left() + 10.0, y), Pos2::new(r.left() + 10.0 + bar_w, y)],
+            [
+                Pos2::new(rect.left() + 10.0, y),
+                Pos2::new(rect.left() + 10.0 + bar_w, y),
+            ],
             Stroke::new(2.0_f32, pomo_col),
         );
+    }
+
+    if play_resp.clicked() {
+        app.pomodoro.toggle();
+        app.sync_tray_tooltip();
+    } else if resp
+        .on_hover_text(i18n.pick("打开专注视图 (Ctrl+5)", "Open Focus View (Ctrl+5)"))
+        .clicked()
+    {
+        app.active_tab = MainTab::Focus;
     }
 }
 
@@ -1184,31 +1197,45 @@ fn render_toolbar_weather_pill(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palett
         lines.join("\n")
     };
 
-    let resp = egui::Frame::NONE
-        .fill(p.card_bg)
-        .stroke(Stroke::new(1.0_f32, p.hairline))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::symmetric(10, 5))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                paint_icon(ui.painter(), ir, w.icon(), p.warning);
-                ui.label(
-                    RichText::new(w.format_temp(use_f))
-                        .size(12.0)
-                        .strong()
-                        .color(p.text),
-                );
-                let city_short: String = w.city_name.chars().take(8).collect();
-                ui.label(RichText::new(city_short).size(11.5).color(p.muted));
-            });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_text(tooltip);
+    // Compact icon + temperature only (city & forecast in hover tooltip) so the top bar stays airy and never clips.
+    let temp_galley = ui.painter().layout_no_wrap(
+        w.format_temp(use_f),
+        egui::FontId::proportional(11.5),
+        p.text,
+    );
+    let desired = Vec2::new(temp_galley.size().x + 34.0, 26.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let fill = if resp.hovered() {
+        p.card_hover
+    } else {
+        p.card_bg
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(13),
+        fill,
+        Stroke::new(1.0_f32, p.hairline),
+        StrokeKind::Inside,
+    );
+    let ir = Rect::from_center_size(
+        Pos2::new(rect.left() + 14.0, rect.center().y),
+        Vec2::splat(13.5),
+    );
+    paint_icon(ui.painter(), ir, w.icon(), p.warning);
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + 25.0,
+            rect.center().y - temp_galley.size().y * 0.5,
+        ),
+        temp_galley,
+        p.text,
+    );
 
-    if resp.clicked() {
+    if resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+        .clicked()
+    {
         app.trigger_weather_refresh();
     }
 }
@@ -1733,8 +1760,9 @@ fn handle_main_window_borderless_resize(ctx: &egui::Context) {
     }
 }
 
-/// Single unified frameless top bar merging Brand, 5 Workspace Tabs, draggable caption zone,
-/// Living Focus Pill, Weather Pill, Quick Add, Overflow Menu (`···`), and native Window Controls.
+/// Single unified frameless top bar with balanced 3-zone geometry:
+/// Left (Brand), True Center (5-Tab Workspace Switcher), Right (Weather / Focus / + Add / ··· / — □ ✕).
+/// All right-side controls share an exact 26px height and vertical center axis.
 fn render_unified_top_bar(
     app: &mut DeskDoApp,
     ctx: &egui::Context,
@@ -1753,22 +1781,23 @@ fn render_unified_top_bar(
                 .inner_margin(Margin {
                     left: 12,
                     right: 10,
-                    top: 6,
-                    bottom: 4,
+                    top: 5,
+                    bottom: 5,
                 }),
         )
         .show(ctx, |ui| {
             let bar_rect = ui.max_rect();
+
             // Subtle bottom hairline separator beneath the unified top bar
             ui.painter().line_segment(
                 [
-                    Pos2::new(bar_rect.left() - 12.0, bar_rect.bottom() + 3.5),
-                    Pos2::new(bar_rect.right() + 10.0, bar_rect.bottom() + 3.5),
+                    Pos2::new(bar_rect.left() - 12.0, bar_rect.bottom() + 4.5),
+                    Pos2::new(bar_rect.right() + 10.0, bar_rect.bottom() + 4.5),
                 ],
                 Stroke::new(1.0_f32, p.hairline),
             );
 
-            // Background drag layer across empty regions of the unified bar (native Win32 Aero Snap!)
+            // Background drag layer across empty regions of the unified bar (native Win32 Aero Snap)
             let drag_resp = ui.interact(
                 bar_rect,
                 ui.id().with("deskdo_titlebar_drag"),
@@ -1783,61 +1812,136 @@ fn render_unified_top_bar(
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
             }
 
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+            let tab_items = [
+                (MainTab::List, Icon::List, i18n.tab_list()),
+                (MainTab::Matrix, Icon::Matrix, i18n.tab_matrix()),
+                (MainTab::Board, Icon::Board, i18n.tab_board()),
+                (MainTab::Calendar, Icon::Calendar, i18n.tab_calendar()),
+                (MainTab::Focus, Icon::Focus, i18n.tab_focus()),
+            ];
 
-                // ── Left Brand Block (compact, replaces duplicate sidebar brand header) ──
-                let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                paint_icon(ui.painter(), logo_rect, Icon::BrandLogo, p.accent);
-                ui.label(RichText::new("DeskDo").size(14.0).strong().color(p.text));
-                let mode_chip = if app.cache.account_email.is_some()
-                    || app.cache.ms_account_email.is_some()
-                {
-                    None
-                } else if app.cache.is_demo_data {
-                    Some(i18n.pick("演示", "Demo"))
+            // Measure exact segmented_tabs width so we can truly center it in `bar_rect`
+            let tabs_w: f32 = tab_items
+                .iter()
+                .map(|(_, _, lbl)| {
+                    ui.painter()
+                        .layout_no_wrap((*lbl).to_string(), egui::FontId::proportional(12.5), p.text)
+                        .size()
+                        .x
+                        + 34.0
+                })
+                .sum::<f32>()
+                + (tab_items.len().saturating_sub(1) as f32) * 2.0
+                + 8.0;
+
+            let mode_chip = if app.cache.account_email.is_some() {
+                None
+            } else if app.cache.is_demo_data {
+                Some(i18n.pick("演示", "Demo"))
+            } else {
+                Some(i18n.pick("本地", "Local"))
+            };
+            let left_reserve = if mode_chip.is_some() { 136.0 } else { 98.0 };
+
+            let show_pomo_pill = app.pomodoro.running
+                || !app.pomodoro.is_at_full_duration()
+                || app.pomodoro.task_title.is_some();
+            let show_weather_pill = app.config.weather.enabled
+                && app.config.weather.show_in_main_window
+                && app.cache.weather.is_some()
+                && bar_rect.width() >= 760.0;
+
+            let right_reserve = 216.0
+                + if show_weather_pill { 74.0 } else { 0.0 }
+                + if show_pomo_pill && bar_rect.width() >= 880.0 {
+                    104.0
                 } else {
-                    Some(i18n.pick("本地", "Local"))
+                    0.0
                 };
-                if let Some(chip) = mode_chip {
-                    egui::Frame::NONE
-                        .fill(p.card_bg)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(5, 1))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(chip).size(10.0).color(p.muted));
-                        });
-                }
 
-                ui.add_space(6.0);
+            let ideal_tabs_left = bar_rect.center().x - tabs_w * 0.5;
+            let min_tabs_left = bar_rect.left() + left_reserve;
+            let max_tabs_left = (bar_rect.right() - right_reserve - tabs_w).max(min_tabs_left);
+            let tabs_left = ideal_tabs_left.clamp(min_tabs_left, max_tabs_left);
 
-                // ── Segmented 5-Tab Workspace Switcher ──
-                segmented_tabs(
-                    ui,
-                    &[
-                        (MainTab::List, Icon::List, i18n.tab_list()),
-                        (MainTab::Matrix, Icon::Matrix, i18n.tab_matrix()),
-                        (MainTab::Board, Icon::Board, i18n.tab_board()),
-                        (MainTab::Calendar, Icon::Calendar, i18n.tab_calendar()),
-                        (MainTab::Focus, Icon::Focus, i18n.tab_focus()),
-                    ],
-                    &mut app.active_tab,
-                    p,
-                );
+            // ── 1. Left Brand Zone (clean, anchored left, vertically centered) ──
+            let left_rect = Rect::from_min_max(
+                bar_rect.left_top(),
+                Pos2::new((tabs_left - 8.0).max(bar_rect.left() + 90.0), bar_rect.bottom()),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(left_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                    paint_icon(ui.painter(), logo_rect, Icon::BrandLogo, p.accent);
+                    let brand_galley = ui.painter().layout_no_wrap(
+                        "DeskDo".to_string(),
+                        egui::FontId::proportional(14.0),
+                        p.text,
+                    );
+                    let (brand_r, _) = ui.allocate_exact_size(
+                        Vec2::new(brand_galley.size().x, 26.0),
+                        Sense::hover(),
+                    );
+                    ui.painter().galley(
+                        Pos2::new(
+                            brand_r.left(),
+                            brand_r.center().y - brand_galley.size().y * 0.5,
+                        ),
+                        brand_galley,
+                        p.text,
+                    );
+                    if let Some(chip) = mode_chip {
+                        let cg = ui.painter().layout_no_wrap(
+                            chip.to_string(),
+                            egui::FontId::proportional(10.0),
+                            p.muted,
+                        );
+                        let (cr, _) = ui.allocate_exact_size(
+                            Vec2::new(cg.size().x + 10.0, 18.0),
+                            Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(cr, CornerRadius::same(6), p.card_bg);
+                        ui.painter().galley(
+                            Pos2::new(cr.center().x - cg.size().x * 0.5, cr.center().y - cg.size().y * 0.5),
+                            cg,
+                            p.muted,
+                        );
+                    }
+                },
+            );
 
-                // ── Living Focus Pill (only when Pomodoro is active or has progress) ──
-                let show_pomo_pill = app.pomodoro.running
-                    || !app.pomodoro.is_at_full_duration()
-                    || app.pomodoro.task_title.is_some();
-                if show_pomo_pill && ui.available_width() > 300.0 {
-                    render_living_focus_pill(app, ui, p);
-                }
+            // ── 2. True Center Zone: 5-Tab Workspace Switcher ──
+            let center_rect = Rect::from_min_max(
+                Pos2::new(tabs_left, bar_rect.top()),
+                Pos2::new((tabs_left + tabs_w + 4.0).min(bar_rect.right()), bar_rect.bottom()),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(center_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    segmented_tabs(ui, &tab_items, &mut app.active_tab, p);
+                },
+            );
 
-                // ── Right-Aligned Utility Strip + Native Window Controls (NEVER wraps!) ──
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // ── 3. Right Utility & Native Window Controls Zone (all exact 26px height!) ──
+            let right_rect = Rect::from_min_max(
+                Pos2::new((tabs_left + tabs_w + 8.0).min(bar_rect.right() - 180.0), bar_rect.top()),
+                bar_rect.right_bottom(),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(right_rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
 
-                    // Window Close button (respects minimize_to_tray_on_close)
+                    // Window Close button
                     let close_btn = paint_window_ctl_button(
                         ui,
                         WindowCtlKind::Close,
@@ -1896,20 +2000,36 @@ fn render_unified_top_bar(
                         Stroke::new(1.0_f32, p.hairline),
                     );
 
-                    // Compact Overflow Menu (`···`) holding secondary tools so top bar NEVER wraps!
+                    // Compact Overflow Menu (`···`, vector-painted 3 dots at exact 28x26)
                     let menu_id = ui.make_persistent_id("deskdo_topbar_overflow");
-                    let menu_btn = ui
-                        .add(
-                            egui::Button::new(RichText::new("···").size(13.0).strong().color(p.text_secondary))
-                                .fill(p.input_bg)
-                                .stroke(Stroke::new(1.0_f32, p.hairline))
-                                .corner_radius(CornerRadius::same(8))
-                                .min_size(Vec2::new(28.0, 26.0)),
-                        )
-                        .on_hover_text(i18n.pick(
-                            "更多操作（同步 / 日历浮窗 / 日报 / 命令面板）",
-                            "More Actions (Sync / Flyout / Daily Summary / Commands)",
-                        ));
+                    let (m_rect, menu_btn) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 26.0), Sense::click());
+                    let m_fill = if menu_btn.hovered() {
+                        p.card_hover
+                    } else {
+                        p.input_bg
+                    };
+                    ui.painter().rect(
+                        m_rect,
+                        CornerRadius::same(8),
+                        m_fill,
+                        Stroke::new(1.0_f32, p.hairline),
+                        StrokeKind::Inside,
+                    );
+                    let mc = m_rect.center();
+                    let dot_col = if menu_btn.hovered() {
+                        p.text
+                    } else {
+                        p.text_secondary
+                    };
+                    for dx in [-4.5_f32, 0.0, 4.5] {
+                        ui.painter()
+                            .circle_filled(Pos2::new(mc.x + dx, mc.y), 1.35, dot_col);
+                    }
+                    let menu_btn = menu_btn.on_hover_text(i18n.pick(
+                        "更多操作（同步 / 日历浮窗 / 日报 / 命令面板）",
+                        "More Actions (Sync / Flyout / Daily Summary / Commands)",
+                    ));
                     if menu_btn.clicked() {
                         ui.memory_mut(|m| m.toggle_popup(menu_id));
                     }
@@ -1929,7 +2049,7 @@ fn render_unified_top_bar(
                                 )
                                 .clicked()
                             {
-                                if platform::has_saved_tokens() || platform::has_ms_saved_tokens() {
+                                if platform::has_saved_tokens() {
                                     app.trigger_all_syncs();
                                 } else if !app.config.ics_subscriptions.is_empty() {
                                     app.trigger_ics_sync();
@@ -1989,8 +2109,8 @@ fn render_unified_top_bar(
                         },
                     );
 
-                    // Primary `+ 添加` CTA
-                    if accent_button(
+                    // Primary `+ 添加` CTA (exact 26px height, pixel-aligned with `···` & `— □ ✕`)
+                    if compact_accent_button(
                         ui,
                         Some(Icon::Plus),
                         i18n.pick("添加", "Add"),
@@ -2001,15 +2121,17 @@ fn render_unified_top_bar(
                         app.open_quick_add(app.active_tab == MainTab::Calendar);
                     }
 
-                    // Weather Pill (hidden automatically only on ultra-narrow widths)
-                    if app.config.weather.enabled
-                        && app.config.weather.show_in_main_window
-                        && ui.available_width() > 96.0
-                    {
+                    // Compact Weather Pill (exact 26px height, icon + temp only)
+                    if show_weather_pill && ui.available_width() >= 68.0 {
                         render_toolbar_weather_pill(app, ui, p);
                     }
-                });
-            });
+
+                    // Living Focus Pill (exact 26px height, shown only while Pomodoro is active)
+                    if show_pomo_pill && ui.available_width() >= 94.0 {
+                        render_living_focus_pill(app, ui, p);
+                    }
+                },
+            );
         });
 }
 
@@ -2081,8 +2203,10 @@ fn paint_window_ctl_button(
     resp.on_hover_text(tooltip)
 }
 
-/// Compact Today Overview companion card nestled in the lower sidebar to eliminate dead whitespace:
-/// shows Today completion progress bar, next upcoming event (with meeting indicator), and Focus link.
+/// Interactive Today Overview companion card nestled in the lower sidebar:
+/// - Click Header/Progress → jumps to List · Today
+/// - Click Next Event → jumps to Calendar · Today
+/// - Click Focus Footer → jumps to Focus Studio
 fn render_sidebar_today_overview(
     app: &mut DeskDoApp,
     ui: &mut egui::Ui,
@@ -2137,31 +2261,51 @@ fn render_sidebar_today_overview(
         .fill(p.card_bg)
         .stroke(Stroke::new(1.0_f32, p.hairline))
         .corner_radius(CornerRadius::same(13))
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(8, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.spacing_mut().item_spacing.y = 3.0;
 
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(i18n.pick("今日概览", "Today"))
-                        .size(11.5)
-                        .strong()
-                        .color(p.text),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let ratio = if total > 0 {
-                        format!("{today_done}/{total} · {}%", (pct * 100.0).round() as u32)
-                    } else {
-                        i18n.pick("轻松一天", "Clear day").to_string()
-                    };
-                    ui.label(RichText::new(ratio).size(10.5).color(p.accent));
-                });
-            });
+            // 1. Clickable Header + Progress Block → Jump to List · Today
+            let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), 32.0),
+                Sense::click(),
+            );
+            if hdr_resp.hovered() {
+                ui.painter()
+                    .rect_filled(hdr_rect, CornerRadius::same(7), p.card_hover);
+            }
+            let title_g = ui.painter().layout_no_wrap(
+                i18n.pick("今日概览", "Today").to_string(),
+                egui::FontId::proportional(11.5),
+                p.text,
+            );
+            ui.painter().galley(
+                Pos2::new(hdr_rect.left() + 4.0, hdr_rect.top() + 3.0),
+                title_g,
+                p.text,
+            );
+            let ratio_txt = if total > 0 {
+                format!("{today_done}/{total} · {}%", (pct * 100.0).round() as u32)
+            } else {
+                i18n.pick("轻松一天", "Clear day").to_string()
+            };
+            let ratio_g = ui.painter().layout_no_wrap(
+                ratio_txt,
+                egui::FontId::proportional(10.5),
+                p.accent,
+            );
+            ui.painter().galley(
+                Pos2::new(hdr_rect.right() - 4.0 - ratio_g.size().x, hdr_rect.top() + 4.0),
+                ratio_g,
+                p.accent,
+            );
 
-            // 4px rounded completion progress bar
-            let (bar_r, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.5), Sense::hover());
+            // 4.5px rounded completion progress bar
+            let bar_r = Rect::from_min_max(
+                Pos2::new(hdr_rect.left() + 4.0, hdr_rect.bottom() - 8.0),
+                Pos2::new(hdr_rect.right() - 4.0, hdr_rect.bottom() - 3.5),
+            );
             ui.painter()
                 .rect_filled(bar_r, CornerRadius::same(3), p.input_bg);
             if pct > 0.01 {
@@ -2172,61 +2316,105 @@ fn render_sidebar_today_overview(
                 ui.painter()
                     .rect_filled(fill_r, CornerRadius::same(3), p.accent);
             }
+            if hdr_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(i18n.pick("点击查看今日待办", "View today's tasks"))
+                .clicked()
+            {
+                app.sidebar_filter = SidebarFilter::Today;
+                app.active_tab = MainTab::List;
+            }
 
-            // Next upcoming event snippet (click jumps to Calendar)
+            // 2. Clickable Next Upcoming Event Row → Jump to Calendar · Today
             if let Some(ev) = next_event {
                 let time_txt = ev
                     .start_time
                     .map(|t| t.format("%H:%M").to_string())
                     .unwrap_or_else(|| i18n.pick("全天", "All-day").to_string());
                 let ev_col = parse_hex_color(&ev.color_hex);
-                let row_resp = ui
-                    .horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        let (bar, _) = ui.allocate_exact_size(Vec2::new(2.5, 12.0), Sense::hover());
-                        ui.painter()
-                            .rect_filled(bar, CornerRadius::same(1), ev_col);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("{time_txt} {}", ev.summary))
-                                    .size(11.0)
-                                    .color(p.text_secondary),
-                            )
-                            .truncate(),
-                        );
-                    })
-                    .response
-                    .interact(Sense::click());
-                if row_resp.clicked() {
+                let (ev_rect, ev_resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 22.0),
+                    Sense::click(),
+                );
+                if ev_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(ev_rect, CornerRadius::same(6), p.card_hover);
+                }
+                let bar = Rect::from_center_size(
+                    Pos2::new(ev_rect.left() + 6.0, ev_rect.center().y),
+                    Vec2::new(2.5, 11.0),
+                );
+                ui.painter().rect_filled(bar, CornerRadius::same(1), ev_col);
+
+                let text_rect = Rect::from_min_max(
+                    Pos2::new(ev_rect.left() + 12.0, ev_rect.top()),
+                    Pos2::new(ev_rect.right() - 4.0, ev_rect.bottom()),
+                );
+                let ev_g = ui.painter().layout_no_wrap(
+                    format!("{time_txt} {}", ev.summary),
+                    egui::FontId::proportional(11.0),
+                    p.text_secondary,
+                );
+                ui.painter().with_clip_rect(text_rect).galley(
+                    Pos2::new(text_rect.left(), ev_rect.center().y - ev_g.size().y * 0.5),
+                    ev_g,
+                    p.text_secondary,
+                );
+
+                if ev_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(i18n.pick("点击在日历中查看", "Open in Calendar"))
+                    .clicked()
+                {
                     app.main_selected_date = today;
                     app.active_tab = MainTab::Calendar;
                 }
             }
 
-            // Focus summary + 1-click jump to Focus Studio
-            ui.horizontal(|ui| {
-                let focus_lbl = if i18n.is_zh() {
-                    format!("今日专注 {}m", today_focus_mins)
-                } else {
-                    format!("Focus {}m", today_focus_mins)
-                };
-                ui.label(RichText::new(focus_lbl).size(10.5).color(p.muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(i18n.pick("专注 ›", "Focus ›"))
-                                    .size(10.5)
-                                    .color(p.accent),
-                            )
-                            .frame(false),
-                        )
-                        .clicked()
-                    {
-                        app.active_tab = MainTab::Focus;
-                    }
-                });
-            });
+            // 3. Clickable Focus Footer Row → Jump to Focus Studio
+            let (foc_rect, foc_resp) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), 22.0),
+                Sense::click(),
+            );
+            if foc_resp.hovered() {
+                ui.painter()
+                    .rect_filled(foc_rect, CornerRadius::same(6), p.card_hover);
+            }
+            let focus_lbl = if i18n.is_zh() {
+                format!("今日专注 {}m", today_focus_mins)
+            } else {
+                format!("Focus {}m", today_focus_mins)
+            };
+            let foc_g = ui.painter().layout_no_wrap(
+                focus_lbl,
+                egui::FontId::proportional(10.5),
+                p.muted,
+            );
+            ui.painter().galley(
+                Pos2::new(foc_rect.left() + 4.0, foc_rect.center().y - foc_g.size().y * 0.5),
+                foc_g,
+                p.muted,
+            );
+            let go_g = ui.painter().layout_no_wrap(
+                i18n.pick("专注 ›", "Focus ›").to_string(),
+                egui::FontId::proportional(10.5),
+                p.accent,
+            );
+            ui.painter().galley(
+                Pos2::new(
+                    foc_rect.right() - 4.0 - go_g.size().x,
+                    foc_rect.center().y - go_g.size().y * 0.5,
+                ),
+                go_g,
+                p.accent,
+            );
+            if foc_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(i18n.pick("点击进入专注工作台", "Open Focus Studio"))
+                .clicked()
+            {
+                app.active_tab = MainTab::Focus;
+            }
         });
 }
 
@@ -2254,7 +2442,7 @@ fn compute_sync_summary(app: &DeskDoApp, p: Palette) -> (String, Color32) {
             p.danger,
         ),
         SyncStatus::Idle => {
-            if !platform::has_saved_tokens() && !platform::has_ms_saved_tokens() {
+            if !platform::has_saved_tokens() {
                 (i18n.pick("本地模式", "Local").to_string(), p.muted)
             } else if let Some(ts) = app.cache.last_sync_utc {
                 let age_secs = (Utc::now() - ts).num_seconds().max(0);
@@ -2304,7 +2492,7 @@ fn render_sidebar_sync_status_row(
     ui.painter()
         .circle_filled(Pos2::new(rect.left() + 12.0, rect.center().y), 3.3, dot_color);
 
-    let left_text = if platform::has_saved_tokens() || platform::has_ms_saved_tokens() {
+    let left_text = if platform::has_saved_tokens() {
         i18n.pick("已同步", "Synced")
     } else {
         i18n.pick("同步状态", "Sync")
@@ -3565,7 +3753,7 @@ fn render_task_card(
                         child_acted = true;
                         app.cache.restore_task(
                             &task.id,
-                            platform::has_saved_tokens() || platform::has_ms_saved_tokens(),
+                            platform::has_saved_tokens(),
                         );
                         app.save_cache();
                         app.trigger_all_syncs();
@@ -3639,7 +3827,7 @@ fn render_task_card(
                                                 &task.id,
                                                 Some(today),
                                                 platform::has_saved_tokens()
-                                                    || platform::has_ms_saved_tokens(),
+                                                   ,
                                             );
                                             app.save_cache();
                                             app.trigger_all_syncs();
@@ -3653,7 +3841,7 @@ fn render_task_card(
                                                 &task.id,
                                                 Some(today + Duration::days(1)),
                                                 platform::has_saved_tokens()
-                                                    || platform::has_ms_saved_tokens(),
+                                                   ,
                                             );
                                             app.save_cache();
                                             app.trigger_all_syncs();
@@ -3667,7 +3855,7 @@ fn render_task_card(
                                                 &task.id,
                                                 Some(today + Duration::days(7)),
                                                 platform::has_saved_tokens()
-                                                    || platform::has_ms_saved_tokens(),
+                                                   ,
                                             );
                                             app.save_cache();
                                             app.trigger_all_syncs();
@@ -3689,7 +3877,7 @@ fn render_task_card(
                                                             &task.id,
                                                             target_q,
                                                             platform::has_saved_tokens()
-                                                                || platform::has_ms_saved_tokens(),
+                                                               ,
                                                         );
                                                         app.save_cache();
                                                         app.trigger_all_syncs();
@@ -3708,7 +3896,7 @@ fn render_task_card(
                                             app.cache.delete_task(
                                                 &task.id,
                                                 platform::has_saved_tokens()
-                                                    || platform::has_ms_saved_tokens(),
+                                                   ,
                                             );
                                             app.save_cache();
                                             app.trigger_all_syncs();
@@ -3783,7 +3971,7 @@ fn render_task_card(
                                     app.cache.delete_task(
                                         &task.id,
                                         platform::has_saved_tokens()
-                                            || platform::has_ms_saved_tokens(),
+                                           ,
                                     );
                                     if app
                                         .edit_draft
@@ -3847,7 +4035,7 @@ fn render_task_card(
                                         &task.id,
                                         Some(target_d),
                                         platform::has_saved_tokens()
-                                            || platform::has_ms_saved_tokens(),
+                                           ,
                                     );
                                     app.save_cache();
                                     app.trigger_all_syncs();
@@ -5736,15 +5924,10 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
                 .selected_text(current_list_title)
                 .show_ui(ui, |ui| {
                     for list in &lists_snapshot {
-                        let suffix = if crate::microsoft::is_ms_list_id(&list.id) {
-                            " (MS To Do)"
-                        } else {
-                            ""
-                        };
                         ui.selectable_value(
                             &mut draft.list_id,
                             list.id.clone(),
-                            format!("{}{}", list.title, suffix),
+                            &list.title,
                         );
                     }
                 });
@@ -6004,7 +6187,7 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
         } else {
             Some(draft.notes.clone())
         };
-        let enqueue = platform::has_saved_tokens() || platform::has_ms_saved_tokens();
+        let enqueue = platform::has_saved_tokens();
         app.cache.update_task(
             &draft.task_id,
             draft.title.trim().to_string(),
@@ -6031,7 +6214,7 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
         app.trigger_all_syncs();
         keep_open = false;
     } else if delete_clicked {
-        let enqueue = platform::has_saved_tokens() || platform::has_ms_saved_tokens();
+        let enqueue = platform::has_saved_tokens();
         app.cache.delete_task(&draft.task_id, enqueue);
         app.save_cache();
         app.trigger_all_syncs();

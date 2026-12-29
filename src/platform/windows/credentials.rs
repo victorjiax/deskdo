@@ -8,8 +8,6 @@ use windows_sys::Win32::Security::Credentials::{
 
 const CRED_TARGET_NAME: &str = "DeskDo:google_oauth_tokens";
 const CRED_USER_NAME: &str = "DeskDoGoogleAccount";
-const MS_CRED_TARGET_NAME: &str = "DeskDo:ms_todo_oauth_tokens";
-const MS_CRED_USER_NAME: &str = "DeskDoMicrosoftAccount";
 
 fn save_tokens_to_target(
     target_name: &str,
@@ -90,16 +88,4 @@ pub fn load_oauth_tokens() -> Result<Option<StoredTokens>, String> {
 
 pub fn delete_oauth_tokens() -> Result<(), String> {
     delete_tokens_from_target(CRED_TARGET_NAME)
-}
-
-pub fn save_ms_oauth_tokens(tokens: &StoredTokens) -> Result<(), String> {
-    save_tokens_to_target(MS_CRED_TARGET_NAME, MS_CRED_USER_NAME, tokens)
-}
-
-pub fn load_ms_oauth_tokens() -> Result<Option<StoredTokens>, String> {
-    load_tokens_from_target(MS_CRED_TARGET_NAME)
-}
-
-pub fn delete_ms_oauth_tokens() -> Result<(), String> {
-    delete_tokens_from_target(MS_CRED_TARGET_NAME)
 }

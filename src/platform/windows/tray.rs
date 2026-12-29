@@ -43,6 +43,7 @@ const WM_APP_ACTIVATE_MAIN: u32 = WM_APP + 13;
 const WM_APP_UPDATE_HOTKEYS: u32 = WM_APP + 14;
 const WM_APP_SET_CLOCK_HOOK: u32 = WM_APP + 15;
 const WM_APP_TOGGLE_FLYOUT: u32 = WM_APP + 16;
+const WM_APP_SYNC_TASKBAR_PILL: u32 = WM_APP + 17;
 
 const HOTKEY_QUICK_ADD: i32 = 1001;
 const HOTKEY_TOGGLE_MAIN: i32 = 1002;
@@ -579,7 +580,18 @@ unsafe fn apply_tray_notification_on_tray_thread(hwnd: HWND, title: &str, body: 
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
-fn emit_event(ev: PlatformEvent) {
+/// Non-blocking update for the native `WS_CHILD` pill embedded inside `Shell_TrayWnd`.
+pub fn update_embedded_taskbar_pill(state: &crate::platform::EmbeddedTaskbarState) {
+    super::taskbar_embed::store_latest_state(state);
+    let raw = TRAY_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(raw as HWND, WM_APP_SYNC_TASKBAR_PILL, 0, 0);
+        }
+    }
+}
+
+pub(super) fn emit_event(ev: PlatformEvent) {
     if let Some(d) = TRAY_DISPATCH.get() {
         let _ = d.tx.send(ev);
         (d.repaint)();
@@ -788,6 +800,10 @@ unsafe extern "system" fn tray_wnd_proc(
             emit_event(PlatformEvent::ToggleTaskbarCalendar);
             0
         }
+        WM_APP_SYNC_TASKBAR_PILL => {
+            super::taskbar_embed::sync_embedded_pill_on_tray_thread();
+            0
+        }
         WM_TIMER => {
             if wparam == TIMER_DESKTOP_PIN {
                 if WIDGET_PIN_ACTIVE.load(Ordering::Relaxed) {
@@ -796,6 +812,7 @@ unsafe extern "system" fn tray_wnd_proc(
                 if QUADRANT_PIN_ACTIVE.load(Ordering::Relaxed) {
                     ensure_widget_survives_show_desktop(QUADRANT_WIDGET_WINDOW_TITLE, true);
                 }
+                super::taskbar_embed::sync_embedded_pill_on_tray_thread();
             } else if wparam == TIMER_MEMORY_TRIM {
                 trim_process_working_set();
             }
@@ -871,7 +888,14 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             0
         }
-        WM_DESTROY => 0,
+        WM_CLOSE => {
+            super::taskbar_embed::destroy_embedded_pill_on_tray_thread();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_DESTROY => {
+            super::taskbar_embed::destroy_embedded_pill_on_tray_thread();
+            0
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }

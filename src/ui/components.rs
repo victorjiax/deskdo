@@ -68,28 +68,52 @@ pub fn circular_checkbox(
     resp.clicked()
 }
 
-/// Primary accent button with optional leading vector icon.
+/// Primary accent button with optional leading vector icon (28px height for balanced form alignment).
 pub fn accent_button(
     ui: &mut egui::Ui,
     icon: Option<Icon>,
     label: &str,
     p: Palette,
 ) -> Response {
-    let font = egui::FontId::proportional(13.0);
+    accent_button_sized(ui, icon, label, 28.0, 12.5, p)
+}
+
+/// Compact 26px accent button specifically tuned for the 44px unified top bar so it aligns
+/// dead-center with `···`, Weather pill, and window controls (`— □ ✕`).
+pub fn compact_accent_button(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    label: &str,
+    p: Palette,
+) -> Response {
+    accent_button_sized(ui, icon, label, 26.0, 12.0, p)
+}
+
+fn accent_button_sized(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    label: &str,
+    height: f32,
+    font_size: f32,
+    p: Palette,
+) -> Response {
+    let font = egui::FontId::proportional(font_size);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, Color32::WHITE);
-    let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
-    let desired = Vec2::new(galley.size().x + icon_w + 22.0, 32.0);
+    let icon_w = if icon.is_some() { 16.0 } else { 0.0 };
+    let pad_x = if height <= 26.5 { 10.0 } else { 11.0 };
+    let desired = Vec2::new(galley.size().x + icon_w + pad_x * 2.0, height);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let bg = if resp.hovered() { p.accent_hover } else { p.accent };
-    ui.painter().rect_filled(rect, CornerRadius::same(9), bg);
+    let radius = if height <= 26.5 { 8 } else { 9 };
+    ui.painter().rect_filled(rect, CornerRadius::same(radius), bg);
 
-    let mut x = rect.left() + 11.0;
+    let mut x = rect.left() + pad_x;
     if let Some(ic) = icon {
-        let ir = Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), Vec2::splat(13.0));
+        let ir = Rect::from_center_size(Pos2::new(x + 5.5, rect.center().y), Vec2::splat(12.5));
         paint_icon(ui.painter(), ir, ic, Color32::WHITE);
-        x += 18.0;
+        x += icon_w;
     }
     ui.painter().galley(
         Pos2::new(x, rect.center().y - galley.size().y * 0.5),
@@ -99,7 +123,7 @@ pub fn accent_button(
     resp
 }
 
-/// Subtle ghost/surface button with leading icon.
+/// Subtle ghost/surface button with leading icon (28px height).
 pub fn surface_button(
     ui: &mut egui::Ui,
     icon: Option<Icon>,
@@ -107,13 +131,13 @@ pub fn surface_button(
     enabled: bool,
     p: Palette,
 ) -> Response {
-    let font = egui::FontId::proportional(12.5);
+    let font = egui::FontId::proportional(12.0);
     let text_col = if enabled { p.text_secondary } else { p.muted };
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, text_col);
-    let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
-    let desired = Vec2::new(galley.size().x + icon_w + 20.0, 32.0);
+    let icon_w = if icon.is_some() { 16.0 } else { 0.0 };
+    let desired = Vec2::new(galley.size().x + icon_w + 20.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(
         desired,
         if enabled { Sense::click() } else { Sense::hover() },
@@ -125,7 +149,7 @@ pub fn surface_button(
     };
     ui.painter().rect(
         rect,
-        CornerRadius::same(9),
+        CornerRadius::same(8),
         fill,
         Stroke::new(1.0_f32, p.hairline),
         StrokeKind::Inside,
@@ -133,9 +157,9 @@ pub fn surface_button(
 
     let mut x = rect.left() + 10.0;
     if let Some(ic) = icon {
-        let ir = Rect::from_center_size(Pos2::new(x + 6.0, rect.center().y), Vec2::splat(13.0));
+        let ir = Rect::from_center_size(Pos2::new(x + 5.5, rect.center().y), Vec2::splat(12.5));
         paint_icon(ui.painter(), ir, ic, text_col);
-        x += 18.0;
+        x += icon_w;
     }
     ui.painter().galley(
         Pos2::new(x, rect.center().y - galley.size().y * 0.5),
@@ -143,6 +167,63 @@ pub fn surface_button(
         text_col,
     );
     resp
+}
+
+/// Crisp 26px horizontal pill selector with pixel-centered text (eliminates egui label/button vertical drift).
+/// Returns `true` when the active value changed.
+pub fn pill_selector<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    items: &[(T, &str)],
+    current: &mut T,
+    p: Palette,
+) -> bool {
+    let mut changed = false;
+    egui::Frame::NONE
+        .fill(p.bg)
+        .stroke(Stroke::new(1.0_f32, p.hairline))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for &(val, label) in items {
+                    let active = *current == val;
+                    let fg = if active { p.accent } else { p.text_secondary };
+                    let galley = ui.painter().layout_no_wrap(
+                        label.to_string(),
+                        egui::FontId::proportional(11.5),
+                        fg,
+                    );
+                    let desired = Vec2::new(galley.size().x + 16.0, 22.0);
+                    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+                    if active {
+                        ui.painter().rect(
+                            rect,
+                            CornerRadius::same(7),
+                            p.accent_soft,
+                            Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.35)),
+                            StrokeKind::Inside,
+                        );
+                    } else if resp.hovered() {
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(7), p.card_hover);
+                    }
+                    ui.painter().galley(
+                        Pos2::new(
+                            rect.center().x - galley.size().x * 0.5,
+                            rect.center().y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        fg,
+                    );
+                    if resp.clicked() && !active {
+                        *current = val;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
 }
 
 /// Clean Apple/Linear-style segmented tab control.
