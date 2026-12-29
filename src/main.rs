@@ -45,6 +45,8 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title(deskdo::platform::MAIN_WINDOW_TITLE)
             .with_icon(app_icon_data())
+            .with_decorations(false)
+            .with_resizable(true)
             .with_inner_size([1140.0, 740.0])
             .with_min_inner_size([840.0, 540.0])
             .with_visible(!start_minimized)

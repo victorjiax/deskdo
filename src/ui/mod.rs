@@ -7,6 +7,7 @@ pub mod main_window;
 pub mod quadrant_widget;
 pub mod quick_add;
 pub mod settings;
+pub mod taskbar_capsule;
 pub mod taskbar_flyout;
 
 use crate::config::AppConfig;
@@ -138,6 +139,15 @@ pub struct DeskDoApp {
     pub flyout_selected_date: NaiveDate,
     pub flyout_quick_input: String,
     pub applied_flyout_theme:
+        Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
+
+    // Optional Taskbar Rolling Capsule state (0 RAM when disabled)
+    pub capsule_style_applied: bool,
+    pub capsule_boot_pos: Option<[f32; 2]>,
+    pub capsule_drag_anchor: Option<(i32, i32, i32, i32)>,
+    pub capsule_ticker_index: usize,
+    pub capsule_last_rotate: Instant,
+    pub applied_capsule_theme:
         Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
 
     // Calendar & Desktop Widgets state
@@ -301,6 +311,12 @@ impl DeskDoApp {
             flyout_selected_date: today,
             flyout_quick_input: String::new(),
             applied_flyout_theme: None,
+            capsule_style_applied: false,
+            capsule_boot_pos: None,
+            capsule_drag_anchor: None,
+            capsule_ticker_index: 0,
+            capsule_last_rotate: Instant::now(),
+            applied_capsule_theme: None,
             main_calendar_month: first_of_month,
             main_selected_date: today,
             widget_calendar_month: first_of_month,
@@ -1605,6 +1621,11 @@ impl eframe::App for DeskDoApp {
         // 3. Taskbar Calendar Flyout viewport (Mini Calendar + Tasks + Pomodoro + Weather)
         if self.flyout_open && self.config.taskbar_calendar.enabled {
             taskbar_flyout::render_taskbar_flyout_viewport(self, ctx, palette);
+        }
+
+        // 4. Optional Taskbar Rolling Capsule Pill (0 extra RAM when disabled!)
+        if self.config.taskbar_capsule.enabled {
+            taskbar_capsule::render_taskbar_capsule_viewport(self, ctx, palette);
         }
     }
 

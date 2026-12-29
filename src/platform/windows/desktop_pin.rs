@@ -15,14 +15,16 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, VK_LBUTTON,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsIconic,
+    FindWindowW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsIconic, SendMessageW,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
-    SystemParametersInfoW, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, LWA_ALPHA,
-    SPI_GETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    SystemParametersInfoW, GWLP_HWNDPARENT, GWL_EXSTYLE, HTCAPTION, HWND_BOTTOM, HWND_TOPMOST,
+    LWA_ALPHA, SPI_GETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 /// Enables Per-Monitor V2 DPI awareness before any Win32 window is created so Windows 10/11
@@ -154,6 +156,47 @@ pub fn primary_work_area_logical() -> Option<(f32, f32, f32, f32)> {
     }
 }
 
+/// Returns the primary Windows taskbar rectangle `(left, top, width, height)` in logical pixels
+/// so the optional Taskbar Rolling Capsule can dock cleanly inside the taskbar strip.
+pub fn primary_taskbar_rect_logical() -> Option<(f32, f32, f32, f32)> {
+    unsafe {
+        let cls = to_wide_null("Shell_TrayWnd");
+        let hwnd = FindWindowW(cls.as_ptr(), null());
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
+        }
+        let dpi = GetDpiForWindow(hwnd);
+        let scale = if dpi >= 72 { dpi as f32 / 96.0 } else { 1.0 };
+        Some((
+            rect.left as f32 / scale,
+            rect.top as f32 / scale,
+            (rect.right - rect.left).max(1) as f32 / scale,
+            (rect.bottom - rect.top).max(1) as f32 / scale,
+        ))
+    }
+}
+
+/// Initiates native Win32 caption dragging (`ReleaseCapture` + `WM_NCLBUTTONDOWN`/`HTCAPTION`)
+/// for DeskDo's frameless unified top bar, preserving full Windows 11 Aero Snap and smooth drag.
+pub fn begin_main_window_native_drag() -> bool {
+    if super::tray::is_main_window_cloaked() {
+        return false;
+    }
+    unsafe {
+        let hwnd = find_widget_hwnd(MAIN_WINDOW_TITLE);
+        if hwnd.is_null() {
+            return false;
+        }
+        let _ = ReleaseCapture();
+        let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        true
+    }
+}
+
 /// Applies Win11 floating rounded topmost tool-window styling to the Taskbar Calendar Flyout.
 pub fn apply_flyout_window_style(window_title: &str, is_dark: bool, corner_radius: f32) -> bool {
     unsafe {
@@ -190,6 +233,40 @@ pub fn apply_flyout_window_style(window_title: &str, is_dark: bool, corner_radiu
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+        );
+        true
+    }
+}
+
+/// Applies non-activating topmost pill styling to the optional Windows Taskbar Rolling Capsule.
+pub fn apply_taskbar_capsule_style(window_title: &str, is_dark: bool, corner_radius: f32) -> bool {
+    unsafe {
+        let hwnd = find_widget_hwnd(window_title);
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        ex_style |= (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize;
+        ex_style &= !(WS_EX_APPWINDOW as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+
+        let dark_val: i32 = if is_dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark_val as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = apply_hwnd_round_region(hwnd, corner_radius);
+
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
         );
         true
     }

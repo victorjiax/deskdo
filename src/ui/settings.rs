@@ -1790,7 +1790,107 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     section_card(
         ui,
         p,
-        i18n.pick("日历 + 待办桌面插件（Win32 真圆角）", "Calendar & Tasks Desktop Widget"),
+        i18n.pick(
+            "任务栏滚动胶囊条（可选 · 天气 / 待办 / 专注）",
+            "Taskbar Rolling Capsule Pill (Optional)",
+        ),
+        |ui| {
+            ui.label(
+                RichText::new(i18n.pick(
+                    "贴靠在 Windows 任务栏上的小巧圆角胶囊，自动轮播天气、下一条待办/日程或专注倒计时，点击直接呼出日历面板；关闭时 0 额外内存。",
+                    "A sleek pill on the Windows taskbar cycling Weather, next Task/Event, or active Focus countdown. 0 extra RAM when disabled.",
+                ))
+                .size(11.5)
+                .color(p.muted),
+            );
+            ui.add_space(6.0);
+            if ui
+                .checkbox(
+                    &mut app.config.taskbar_capsule.enabled,
+                    i18n.pick(
+                        "开启任务栏滚动胶囊条（可鼠标拖动调整在任务栏的位置）",
+                        "Enable Taskbar Rolling Capsule (draggable along taskbar)",
+                    ),
+                )
+                .changed()
+            {
+                app.capsule_style_applied = false;
+                app.save_config();
+            }
+            if app.config.taskbar_capsule.enabled {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if ui
+                        .checkbox(
+                            &mut app.config.taskbar_capsule.show_weather,
+                            i18n.pick("轮播天气", "Weather"),
+                        )
+                        .changed()
+                    {
+                        app.save_config();
+                    }
+                    if ui
+                        .checkbox(
+                            &mut app.config.taskbar_capsule.show_tasks,
+                            i18n.pick("轮播今日日程与待办", "Today's Tasks & Events"),
+                        )
+                        .changed()
+                    {
+                        app.save_config();
+                    }
+                    if ui
+                        .checkbox(
+                            &mut app.config.taskbar_capsule.show_focus,
+                            i18n.pick("专注时优先显示倒计时", "Prioritize Active Focus"),
+                        )
+                        .changed()
+                    {
+                        app.save_config();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(i18n.pick("轮播间隔（秒）：", "Rotate interval (s):"))
+                            .size(11.5)
+                            .color(p.text_secondary),
+                    );
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut app.config.taskbar_capsule.rotate_secs)
+                                .range(3..=60),
+                        )
+                        .changed()
+                    {
+                        app.save_config();
+                    }
+                    if surface_button(
+                        ui,
+                        None,
+                        i18n.pick("重置位置", "Reset Pos"),
+                        true,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        app.config.taskbar_capsule.pos = None;
+                        app.capsule_boot_pos = None;
+                        app.capsule_style_applied = false;
+                        app.save_config();
+                    }
+                });
+            }
+        },
+    );
+
+    ui.add_space(10.0);
+
+    section_card(
+        ui,
+        p,
+        i18n.pick(
+            "日历 + 待办桌面插件（Win32 真圆角 · 支持月/周/天）",
+            "Calendar & Tasks Desktop Widget (Month / Week / Day)",
+        ),
         |ui| {
             if ui
                 .checkbox(
@@ -1802,6 +1902,47 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 app.widget_style_applied = false;
                 app.save_config();
             }
+            if ui
+                .checkbox(
+                    &mut app.config.show_sidebar_today_overview,
+                    i18n.pick(
+                        "在主窗口左侧边栏底部显示「今日概览」进度卡",
+                        "Show compact Today Overview card in left sidebar",
+                    ),
+                )
+                .changed()
+            {
+                app.save_config();
+            }
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(i18n.pick("桌面日历默认视图：", "Default Calendar View:"))
+                        .size(12.0)
+                        .color(p.text_secondary),
+                );
+                for (m, lbl) in [
+                    (
+                        crate::config::DesktopCalendarViewMode::Month,
+                        i18n.pick("月视图", "Month"),
+                    ),
+                    (
+                        crate::config::DesktopCalendarViewMode::Week,
+                        i18n.pick("周视图", "Week"),
+                    ),
+                    (
+                        crate::config::DesktopCalendarViewMode::Day,
+                        i18n.pick("天视图", "Day"),
+                    ),
+                ] {
+                    if ui
+                        .selectable_label(app.config.widget.view_mode == m, lbl)
+                        .clicked()
+                    {
+                        app.config.widget.view_mode = m;
+                        app.save_config();
+                    }
+                }
+            });
             if ui
                 .checkbox(
                     &mut app.config.widget.pin_to_desktop,

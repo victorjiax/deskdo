@@ -118,6 +118,22 @@ pub fn primary_work_area_logical() -> Option<(f32, f32, f32, f32)> {
     Some((0.0, 0.0, 1280.0, 760.0))
 }
 
+pub fn primary_taskbar_rect_logical() -> Option<(f32, f32, f32, f32)> {
+    Some((0.0, 760.0, 1280.0, 40.0))
+}
+
+pub fn begin_main_window_native_drag() -> bool {
+    false
+}
+
+pub fn apply_taskbar_capsule_style(
+    _window_title: &str,
+    _is_dark: bool,
+    _corner_radius: f32,
+) -> bool {
+    false
+}
+
 pub fn apply_main_window_opacity(_opacity: f32) -> bool {
     false
 }

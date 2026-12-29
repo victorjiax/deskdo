@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.3.0
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.3.0");
+    // 1. Version incremented cleanly to 0.4.0
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.0");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -586,6 +586,10 @@ fn e2e_v030_flyout_weather_outlook_ics_and_ms_todo_config() {
     cfg.weather.longitude = Some(121.4737);
     cfg.weather.use_fahrenheit = false;
     cfg.widget.hover_reveal_top_bar = true;
+    cfg.widget.view_mode = deskdo::config::DesktopCalendarViewMode::Week;
+    cfg.show_sidebar_today_overview = true;
+    cfg.taskbar_capsule.enabled = true;
+    cfg.taskbar_capsule.rotate_secs = 2; // clamps to >= 3 on sanitize
     cfg.microsoft_client_id = "00000000-1111-2222-3333-444444444444".into();
     store.save_config(&cfg).unwrap();
 
@@ -595,6 +599,13 @@ fn e2e_v030_flyout_weather_outlook_ics_and_ms_todo_config() {
     assert_eq!(loaded.taskbar_calendar.toggle_hotkey, "Alt+C");
     assert_eq!(loaded.weather.city_name, "上海");
     assert!(loaded.widget.hover_reveal_top_bar);
+    assert_eq!(
+        loaded.widget.view_mode,
+        deskdo::config::DesktopCalendarViewMode::Week
+    );
+    assert!(loaded.show_sidebar_today_overview);
+    assert!(loaded.taskbar_capsule.enabled);
+    assert_eq!(loaded.taskbar_capsule.rotate_secs, 3);
     assert_eq!(
         loaded.microsoft_client_id,
         "00000000-1111-2222-3333-444444444444"

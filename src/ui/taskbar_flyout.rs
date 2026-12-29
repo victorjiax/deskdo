@@ -85,23 +85,24 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 8.0;
 
-                // ── 1. Top Clock + Weather + Actions ──
+                // ── 1. Compact Unified Header: Clock+Date (left) + Weather Pill + Open/Close (right) ──
+                // Merging Weather onto row 1 saves ~48px so Today's Agenda & Tasks never get cramped!
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(
                             RichText::new(now.format("%H:%M").to_string())
-                                .size(24.0)
+                                .size(22.0)
                                 .strong()
                                 .color(p.text),
                         );
                         let wd = weekday_label(today.weekday(), i18n.is_zh());
                         let date_line = if i18n.is_zh() {
-                            format!("{}年{}月{}日 · {}", today.year(), today.month(), today.day(), wd)
+                            format!("{}月{}日 · {}", today.month(), today.day(), wd)
                         } else {
-                            format!("{}, {}", wd, today.format("%b %d, %Y"))
+                            format!("{}, {}", wd, today.format("%b %d"))
                         };
-                        ui.label(RichText::new(date_line).size(11.5).color(p.muted));
+                        ui.label(RichText::new(date_line).size(11.0).color(p.muted));
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
@@ -131,13 +132,11 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             open_main_requested = true;
                             close_flyout = true;
                         }
+                        if app.config.weather.enabled && app.config.weather.show_in_flyout {
+                            render_flyout_weather_card(app, ui, p);
+                        }
                     });
                 });
-
-                // Weather Strip (when enabled)
-                if app.config.weather.enabled && app.config.weather.show_in_flyout {
-                    render_flyout_weather_card(app, ui, p);
-                }
 
                 // ── 2. Mini Month Calendar ──
                 egui::Frame::NONE
@@ -578,73 +577,49 @@ fn render_flyout_weather_card(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette
     let i18n = app.i18n();
     let use_f = app.config.weather.use_fahrenheit;
     let snap = app.cache.weather.clone();
-    egui::Frame::NONE
+    let frame_resp = egui::Frame::NONE
         .fill(p.card_bg)
         .stroke(Stroke::new(1.0_f32, p.hairline))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(10, 7))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 if let Some(w) = snap {
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                     paint_icon(ui.painter(), ir, w.icon(), p.warning);
                     ui.label(
-                        RichText::new(w.format_temp(use_f))
-                            .size(14.5)
-                            .strong()
-                            .color(p.text),
-                    );
-                    ui.label(
                         RichText::new(format!(
-                            "{} · {}",
-                            w.condition_label(i18n.is_zh()),
-                            w.city_name
+                            "{} {}",
+                            w.city_name,
+                            w.format_temp(use_f)
                         ))
                         .size(11.5)
-                        .color(p.text_secondary),
+                        .strong()
+                        .color(p.text),
                     );
-                    if let Some(today_d) = w.daily.first() {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icon_button(
-                                ui,
-                                Icon::Sync,
-                                20.0,
-                                p.muted,
-                                p.card_hover,
-                                i18n.pick("刷新天气", "Refresh weather"),
-                            )
-                            .clicked()
-                            {
-                                app.trigger_weather_refresh();
-                            }
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}/{}",
-                                    crate::weather::format_temp_c(today_d.temp_min_c, use_f),
-                                    crate::weather::format_temp_c(today_d.temp_max_c, use_f)
-                                ))
-                                .size(10.5)
-                                .color(p.muted),
-                            );
-                        });
-                    }
-                } else {
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    paint_icon(ui.painter(), ir, Icon::CloudSun, p.muted);
                     ui.label(
-                        RichText::new(i18n.pick("点击获取实时天气", "Click to fetch weather"))
-                            .size(11.5)
+                        RichText::new(w.condition_label(i18n.is_zh()))
+                            .size(11.0)
                             .color(p.muted),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button(i18n.pick("刷新", "Fetch")).clicked() {
-                            app.trigger_weather_refresh();
-                        }
-                    });
+                } else {
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                    paint_icon(ui.painter(), ir, Icon::CloudSun, p.muted);
+                    ui.label(
+                        RichText::new(i18n.pick("天气", "Weather"))
+                            .size(11.0)
+                            .color(p.muted),
+                    );
                 }
             });
-        });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_text(i18n.pick("点击刷新实时天气", "Click to refresh live weather"));
+    if frame_resp.clicked() {
+        app.trigger_weather_refresh();
+    }
 }
 
 fn render_flyout_pomodoro_bar(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {

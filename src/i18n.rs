@@ -156,6 +156,30 @@ impl I18n {
         }
     }
 
+    pub fn weekday_cn_or_en(&self, wd: chrono::Weekday) -> &'static str {
+        if self.is_zh() {
+            match wd {
+                chrono::Weekday::Mon => "周一",
+                chrono::Weekday::Tue => "周二",
+                chrono::Weekday::Wed => "周三",
+                chrono::Weekday::Thu => "周四",
+                chrono::Weekday::Fri => "周五",
+                chrono::Weekday::Sat => "周六",
+                chrono::Weekday::Sun => "周日",
+            }
+        } else {
+            match wd {
+                chrono::Weekday::Mon => "Mon",
+                chrono::Weekday::Tue => "Tue",
+                chrono::Weekday::Wed => "Wed",
+                chrono::Weekday::Thu => "Thu",
+                chrono::Weekday::Fri => "Fri",
+                chrono::Weekday::Sat => "Sat",
+                chrono::Weekday::Sun => "Sun",
+            }
+        }
+    }
+
     pub fn demo_banner(&self) -> &'static str {
         self.pick(
             "演示模式：当前显示示例数据。前往「设置 → 账号与同步」连接 Google / Outlook，或切换到本地模式。",

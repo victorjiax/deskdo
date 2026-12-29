@@ -56,11 +56,21 @@ impl AccentPreset {
     ];
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DesktopCalendarViewMode {
+    #[default]
+    Month,
+    Week,
+    Day,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WidgetConfig {
     /// Whether the DeskCal-style Calendar+Tasks desktop widget window is visible.
     pub enabled: bool,
+    /// Active view inside the Desktop Calendar Widget (`Month` / `Week` / `Day`).
+    pub view_mode: DesktopCalendarViewMode,
     /// Lock widget position and size to prevent accidental dragging.
     pub locked: bool,
     /// Keep widget pinned below all normal windows (Win32 desktop layer).
@@ -87,6 +97,7 @@ impl Default for WidgetConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            view_mode: DesktopCalendarViewMode::Month,
             locked: false,
             pin_to_desktop: true,
             click_through_when_locked: false,
@@ -236,6 +247,35 @@ impl Default for ShortcutConfig {
     }
 }
 
+/// Optional floating rolling capsule pill resting on the Windows taskbar.
+/// Cycles between live Weather, next Today Task/Event, and active Pomodoro Focus countdown.
+/// Disabled by default (0 extra RAM when disabled).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskbarCapsuleConfig {
+    pub enabled: bool,
+    pub show_weather: bool,
+    pub show_tasks: bool,
+    pub show_focus: bool,
+    /// Rotation interval in seconds (3..=60, default 8).
+    pub rotate_secs: u64,
+    /// Optional custom logical position `(x, y)` saved when user drags the capsule.
+    pub pos: Option<[f32; 2]>,
+}
+
+impl Default for TaskbarCapsuleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            show_weather: true,
+            show_tasks: true,
+            show_focus: true,
+            rotate_secs: 8,
+            pos: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -243,6 +283,8 @@ pub struct AppConfig {
     pub theme: ThemePreset,
     pub accent: AccentPreset,
     pub sidebar_collapsed: bool,
+    /// Show the compact Today Overview card (progress bar, next event, focus total) in the left sidebar.
+    pub show_sidebar_today_overview: bool,
     pub start_with_windows: bool,
     /// When false (default), clicking Close on taskbar or window cleanly quits the entire app.
     /// Users can opt in to hide to system tray instead.
@@ -272,6 +314,7 @@ pub struct AppConfig {
     pub widget: WidgetConfig,
     pub quadrant_widget: QuadrantWidgetConfig,
     pub taskbar_calendar: TaskbarCalendarConfig,
+    pub taskbar_capsule: TaskbarCapsuleConfig,
     pub weather: WeatherConfig,
     pub shortcuts: ShortcutConfig,
 }
@@ -315,6 +358,7 @@ impl AppConfig {
         } else {
             1.0
         };
+        self.taskbar_capsule.rotate_secs = self.taskbar_capsule.rotate_secs.clamp(3, 60);
     }
 }
 
@@ -325,6 +369,7 @@ impl Default for AppConfig {
             theme: ThemePreset::Dark,
             accent: AccentPreset::Emerald,
             sidebar_collapsed: false,
+            show_sidebar_today_overview: true,
             start_with_windows: false,
             minimize_to_tray_on_close: false,
             auto_sync_interval_secs: 300,
@@ -345,6 +390,7 @@ impl Default for AppConfig {
             widget: WidgetConfig::default(),
             quadrant_widget: QuadrantWidgetConfig::default(),
             taskbar_calendar: TaskbarCalendarConfig::default(),
+            taskbar_capsule: TaskbarCapsuleConfig::default(),
             weather: WeatherConfig::default(),
             shortcuts: ShortcutConfig::default(),
         }
