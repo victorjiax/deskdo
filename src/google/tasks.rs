@@ -245,11 +245,22 @@ impl<'a> GoogleTasksClient<'a> {
                     .get(&item.id)
                     .copied()
                     .or_else(|| extract_reminder_time_from_notes(item.notes.as_deref()));
-                let priority = local_priorities
-                    .get(&item.id)
-                    .copied()
+                let notes_quadrant =
+                    crate::storage::extract_quadrant_from_notes(item.notes.as_deref());
+                let priority = crate::storage::extract_priority_from_notes(item.notes.as_deref())
+                    .or_else(|| local_priorities.get(&item.id).copied())
+                    .or_else(|| {
+                        notes_quadrant.map(|q| match q {
+                            crate::model::TaskQuadrant::Q1UrgentImportant => TaskPriority::High,
+                            crate::model::TaskQuadrant::Q2NotUrgentImportant
+                            | crate::model::TaskQuadrant::Q3UrgentNotImportant => {
+                                TaskPriority::Medium
+                            }
+                            crate::model::TaskQuadrant::Q4Neither => TaskPriority::Low,
+                        })
+                    })
                     .unwrap_or(TaskPriority::Medium);
-                let quadrant = crate::storage::extract_quadrant_from_notes(item.notes.as_deref())
+                let quadrant = notes_quadrant
                     .or_else(|| local_quadrants.get(&item.id).copied())
                     .unwrap_or_else(|| {
                         crate::model::TaskQuadrant::infer(priority, due_date, today)

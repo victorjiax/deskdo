@@ -1129,6 +1129,7 @@ fn render_appearance_tab(
                     p,
                 ) {
                     app.save_config();
+                    app.sync_tray_tooltip();
                 }
             });
 

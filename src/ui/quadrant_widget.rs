@@ -62,11 +62,18 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
         // Save position/size ONLY for next launch (never feed back into ViewportBuilder!)
         if let Some(outer) = wctx.input(|i| i.viewport().outer_rect) {
             let new_pos = [outer.min.x, outer.min.y];
-            if (new_pos[0] - app.config.quadrant_widget.pos[0]).abs() > 6.0
-                || (new_pos[1] - app.config.quadrant_widget.pos[1]).abs() > 6.0
+            let valid_pos = new_pos[0].is_finite()
+                && new_pos[1].is_finite()
+                && new_pos[0] > -10_000.0
+                && new_pos[1] > -10_000.0
+                && new_pos[0] < 16_000.0
+                && new_pos[1] < 16_000.0;
+            if valid_pos
+                && ((new_pos[0] - app.config.quadrant_widget.pos[0]).abs() > 6.0
+                    || (new_pos[1] - app.config.quadrant_widget.pos[1]).abs() > 6.0)
             {
                 app.config.quadrant_widget.pos = new_pos;
-                app.save_config();
+                app.widget_config_dirty_since = Some(std::time::Instant::now());
             }
         }
         if let Some(inner) = wctx.input(|i| i.viewport().inner_rect) {
@@ -79,11 +86,13 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                     20.0,
                 );
             }
-            if (new_size[0] - app.config.quadrant_widget.size[0]).abs() > 6.0
-                || (new_size[1] - app.config.quadrant_widget.size[1]).abs() > 6.0
+            if new_size[0] >= 200.0
+                && new_size[1] >= 200.0
+                && ((new_size[0] - app.config.quadrant_widget.size[0]).abs() > 6.0
+                    || (new_size[1] - app.config.quadrant_widget.size[1]).abs() > 6.0)
             {
                 app.config.quadrant_widget.size = new_size;
-                app.save_config();
+                app.widget_config_dirty_since = Some(std::time::Instant::now());
             }
         }
 

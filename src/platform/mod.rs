@@ -63,9 +63,9 @@ pub use self::imp::{
     hide_main_window_to_tray, init_high_dpi, is_autostart_enabled, is_main_window_visible,
     primary_work_area_logical, restore_and_focus_main_window, send_desktop_notification,
     set_autostart_enabled, set_quadrant_pin_watchdog, set_taskbar_clock_intercept,
-    set_tray_click_opens_flyout, set_widget_pin_watchdog, spawn_platform_services,
-    trim_process_working_set, update_embedded_taskbar_pill, update_global_hotkeys,
-    update_tray_tooltip, update_widget_drag_anchor,
+    set_tray_click_opens_flyout, set_tray_language, set_widget_pin_watchdog,
+    spawn_platform_services, trim_process_working_set, update_embedded_taskbar_pill,
+    update_global_hotkeys, update_tray_tooltip, update_widget_drag_anchor,
 };
 
 pub fn save_oauth_tokens(tokens: &crate::google::auth::StoredTokens) -> Result<(), String> {

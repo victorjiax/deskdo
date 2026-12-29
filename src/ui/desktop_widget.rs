@@ -1,15 +1,17 @@
 use crate::config::{DesktopCalendarViewMode, ThemePreset};
+use crate::model::TaskRecurrence;
 use crate::platform::WIDGET_WINDOW_TITLE;
 use crate::theme::{parse_hex_color, Palette};
 use crate::ui::components::{
-    circular_checkbox, discrete_font_size, drive_widget_drag, handle_borderless_window_resize,
-    icon_button,
+    circular_checkbox, compact_chip_button, date_picker_popup_button, discrete_font_size,
+    drive_widget_drag, handle_borderless_window_resize, icon_button, soft_badge,
+    time_picker_popup_button,
 };
 use crate::ui::icon::app_icon_data;
 use crate::ui::icons::Icon;
 use crate::ui::main_window::{month_grid_days, priority_color, shift_month};
 use crate::ui::{DeskDoApp, TaskEditDraft};
-use chrono::{Datelike, Duration, Local, NaiveDate, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike, Utc};
 use eframe::egui::{
     self, Color32, CornerRadius, Margin, Pos2, RichText, Sense, Stroke, StrokeKind, Vec2,
     ViewportBuilder, ViewportId,
@@ -61,11 +63,18 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         // Save position/size ONLY for next launch (NEVER mutate widget_boot_pos/size!)
         if let Some(outer) = wctx.input(|i| i.viewport().outer_rect) {
             let new_pos = [outer.min.x, outer.min.y];
-            if (new_pos[0] - app.config.widget.pos[0]).abs() > 6.0
-                || (new_pos[1] - app.config.widget.pos[1]).abs() > 6.0
+            let valid_pos = new_pos[0].is_finite()
+                && new_pos[1].is_finite()
+                && new_pos[0] > -10_000.0
+                && new_pos[1] > -10_000.0
+                && new_pos[0] < 16_000.0
+                && new_pos[1] < 16_000.0;
+            if valid_pos
+                && ((new_pos[0] - app.config.widget.pos[0]).abs() > 6.0
+                    || (new_pos[1] - app.config.widget.pos[1]).abs() > 6.0)
             {
                 app.config.widget.pos = new_pos;
-                app.save_config();
+                app.widget_config_dirty_since = Some(std::time::Instant::now());
             }
         }
         if let Some(inner) = wctx.input(|i| i.viewport().inner_rect) {
@@ -75,11 +84,13 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                 app.widget_last_size = sz_i;
                 let _ = crate::platform::apply_window_round_region(WIDGET_WINDOW_TITLE, 20.0);
             }
-            if (new_size[0] - app.config.widget.size[0]).abs() > 6.0
-                || (new_size[1] - app.config.widget.size[1]).abs() > 6.0
+            if new_size[0] >= 200.0
+                && new_size[1] >= 200.0
+                && ((new_size[0] - app.config.widget.size[0]).abs() > 6.0
+                    || (new_size[1] - app.config.widget.size[1]).abs() > 6.0)
             {
                 app.config.widget.size = new_size;
-                app.save_config();
+                app.widget_config_dirty_since = Some(std::time::Instant::now());
             }
         }
 
@@ -273,7 +284,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                 if icon_button(
                                     ui,
                                     Icon::ChevronLeft,
-                                    20.0,
+                                    22.0,
                                     p.muted,
                                     hover_fill,
                                     i18n.pick("上一周期", "Previous"),
@@ -306,18 +317,18 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     wctx.request_repaint();
                                     ctx.request_repaint();
                                 }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(i18n.pick("今", "T"))
-                                                .size(discrete_font_size(10.5 * scale))
-                                                .color(p.accent),
-                                        )
-                                        .fill(p.accent_soft)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(6)),
-                                    )
-                                    .clicked()
+                                if compact_chip_button(
+                                    ui,
+                                    None,
+                                    i18n.pick("今", "T"),
+                                    22.0,
+                                    discrete_font_size(10.5 * scale),
+                                    p.accent_soft,
+                                    Palette::with_alpha(p.accent, 0.24),
+                                    p.accent,
+                                    Stroke::NONE,
+                                )
+                                .clicked()
                                 {
                                     app.widget_calendar_month = NaiveDate::from_ymd_opt(
                                         today.year(),
@@ -332,7 +343,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                 if icon_button(
                                     ui,
                                     Icon::ChevronRight,
-                                    20.0,
+                                    22.0,
                                     p.muted,
                                     hover_fill,
                                     i18n.pick("下一周期", "Next"),
@@ -784,13 +795,25 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
 
                         // Keep the quick-add input pinned flush at the bottom with zero blank gap!
                         let sel = app.widget_selected_date;
+                        let is_zh = i18n.is_zh();
+                        let tomorrow = today + Duration::days(1);
+                        let picker_expanded = app.widget_quick_picker_open
+                            || app.widget_quick_time.is_some()
+                            || (!app.widget_quick_is_event
+                                && app.widget_quick_recurrence != TaskRecurrence::None);
                         let sp_y = ui.spacing().item_spacing.y;
-                        let bottom_input_h = if app.config.widget.show_tasks {
-                            (38.0 * scale.max(1.0)) + sp_y * 2.0 + 4.0
+                        let extra_picker_h = if picker_expanded {
+                            if app.widget_quick_is_event {
+                                68.0
+                            } else {
+                                98.0
+                            }
                         } else {
                             0.0
                         };
-                        let scroll_h = (ui.available_height() - bottom_input_h).max(80.0);
+                        let bottom_input_h =
+                            (40.0 * scale.max(1.0)) + extra_picker_h + sp_y * 2.0 + 4.0;
+                        let scroll_h = (ui.available_height() - bottom_input_h).max(76.0);
 
                         egui::ScrollArea::vertical()
                             .id_salt("deskdo_widget_scroll")
@@ -800,16 +823,49 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.set_min_height(scroll_h);
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} · {}",
-                                        sel.format("%m/%d"),
-                                        i18n.pick("日程安排", "Schedule")
-                                    ))
-                                    .size(discrete_font_size(11.5 * scale))
-                                    .strong()
-                                    .color(p.muted),
-                                );
+                                ui.horizontal(|ui| {
+                                    let hdr_date = if sel.year() != today.year() {
+                                        sel.format("%Y/%m/%d").to_string()
+                                    } else {
+                                        sel.format("%m/%d").to_string()
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{hdr_date} · {}",
+                                            i18n.pick("日程安排", "Schedule")
+                                        ))
+                                        .size(discrete_font_size(11.5 * scale))
+                                        .strong()
+                                        .color(p.muted),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let mut jump_d = Some(sel);
+                                            if date_picker_popup_button(
+                                                ui,
+                                                "widget_header_date_jump",
+                                                &mut jump_d,
+                                                false,
+                                                is_zh,
+                                                p,
+                                            ) {
+                                                if let Some(d) = jump_d {
+                                                    app.widget_selected_date = d;
+                                                    app.widget_calendar_month =
+                                                        NaiveDate::from_ymd_opt(
+                                                            d.year(),
+                                                            d.month(),
+                                                            1,
+                                                        )
+                                                        .unwrap_or(d);
+                                                    wctx.request_repaint();
+                                                    ctx.request_repaint();
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
                                 ui.add_space(4.0);
 
                                 let day_events: Vec<_> = app
@@ -929,6 +985,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         .cache
                                         .sorted_tasks(|t| {
                                             t.is_active()
+                                                && t.parent_id.is_none()
                                                 && (t.due_date == Some(sel)
                                                     || (sel == today && t.is_overdue(today)))
                                         })
@@ -957,17 +1014,48 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                     ) {
                                                         app.toggle_task_complete(&t.id, 3);
                                                     }
-                                                    let mut rt = RichText::new(&t.title)
-                                                        .size(discrete_font_size(12.0 * scale))
-                                                        .color(p.text);
-                                                    if t.is_overdue(today) {
-                                                        rt = rt.color(p.danger);
-                                                    }
-                                                    ui.add(
-                                                        egui::Label::new(rt)
-                                                            .wrap()
-                                                            .sense(Sense::click()),
-                                                    )
+                                                    ui.vertical(|ui| {
+                                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                                        let mut rt = RichText::new(&t.title)
+                                                            .size(discrete_font_size(12.0 * scale))
+                                                            .color(p.text);
+                                                        if t.is_overdue(today) {
+                                                            rt = rt.color(p.danger);
+                                                        }
+                                                        let lbl = ui.add(
+                                                            egui::Label::new(rt)
+                                                                .wrap()
+                                                                .sense(Sense::click()),
+                                                        );
+                                                        if t.reminder_time.is_some()
+                                                            || t.recurrence != TaskRecurrence::None
+                                                        {
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                                if let Some(rt) = t.reminder_time {
+                                                                    soft_badge(
+                                                                        ui,
+                                                                        Some(Icon::Clock),
+                                                                        &rt.format("%H:%M")
+                                                                            .to_string(),
+                                                                        p.accent,
+                                                                    );
+                                                                }
+                                                                if t.recurrence
+                                                                    != TaskRecurrence::None
+                                                                {
+                                                                    soft_badge(
+                                                                        ui,
+                                                                        Some(Icon::Repeat),
+                                                                        t.recurrence.label(is_zh),
+                                                                        p.accent,
+                                                                    );
+                                                                }
+                                                            });
+                                                        }
+                                                        lbl
+                                                    })
+                                                    .inner
                                                 })
                                                 .inner;
                                             row_resp.context_menu(|ui| {
@@ -1010,67 +1098,351 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                 }
                             });
 
-                        // Pinned bottom quick-add bar (always visible without scrolling!)
-                        if app.config.widget.show_tasks {
-                            ui.add_space(6.0);
-                            egui::Frame::NONE
-                                .fill(card_fill)
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::symmetric(8, 4))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let resp = ui.add(
-                                            egui::TextEdit::singleline(
-                                                &mut app.widget_quick_task_input,
-                                            )
-                                            .frame(false)
-                                            .desired_width((ui.available_width() - 48.0).max(80.0))
-                                            .hint_text(i18n.pick(
-                                                "输入待办，回车添加...",
-                                                "Add task, press Enter...",
-                                            )),
-                                        );
-                                        let enter = (resp.lost_focus() || resp.has_focus())
-                                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                        let add = ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(i18n.pick("添加", "Add"))
-                                                        .size(11.5)
-                                                        .strong()
-                                                        .color(Color32::WHITE),
-                                                )
-                                                .fill(p.accent)
-                                                .stroke(Stroke::NONE)
-                                                .corner_radius(CornerRadius::same(7)),
-                                            )
-                                            .clicked();
-                                        if (add || enter)
-                                            && !app.widget_quick_task_input.trim().is_empty()
+                        // Pinned bottom quick-add bar: supports BOTH Tasks & Calendar Events + Date / Time / Repeat!
+                        ui.add_space(6.0);
+                        egui::Frame::NONE
+                            .fill(card_fill)
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if picker_expanded {
+                                    Palette::with_alpha(p.accent, 0.45)
+                                } else {
+                                    p.border
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                if picker_expanded {
+                                    // Row 1: Date (Today / Tomorrow / Date Picker)
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                        let is_t = app.widget_selected_date == today;
+                                        if compact_chip_button(
+                                            ui,
+                                            None,
+                                            i18n.today(),
+                                            22.0,
+                                            10.5,
+                                            if is_t { p.accent_soft } else { p.sidebar_bg },
+                                            p.card_hover,
+                                            if is_t { p.accent } else { p.text_secondary },
+                                            Stroke::new(1.0_f32, p.hairline),
+                                        )
+                                        .clicked()
                                         {
-                                            let raw = app.widget_quick_task_input.trim().to_string();
-                                            app.widget_quick_task_input.clear();
-                                            if app
+                                            app.widget_selected_date = today;
+                                            app.widget_calendar_month = NaiveDate::from_ymd_opt(
+                                                today.year(),
+                                                today.month(),
+                                                1,
+                                            )
+                                            .unwrap_or(today);
+                                        }
+                                        let is_tm = app.widget_selected_date == tomorrow;
+                                        if compact_chip_button(
+                                            ui,
+                                            None,
+                                            i18n.tomorrow(),
+                                            22.0,
+                                            10.5,
+                                            if is_tm { p.accent_soft } else { p.sidebar_bg },
+                                            p.card_hover,
+                                            if is_tm { p.accent } else { p.text_secondary },
+                                            Stroke::new(1.0_f32, p.hairline),
+                                        )
+                                        .clicked()
+                                        {
+                                            app.widget_selected_date = tomorrow;
+                                            app.widget_calendar_month = NaiveDate::from_ymd_opt(
+                                                tomorrow.year(),
+                                                tomorrow.month(),
+                                                1,
+                                            )
+                                            .unwrap_or(tomorrow);
+                                        }
+                                        let mut wd = Some(app.widget_selected_date);
+                                        if date_picker_popup_button(
+                                            ui,
+                                            "widget_quick_date",
+                                            &mut wd,
+                                            false,
+                                            is_zh,
+                                            p,
+                                        ) {
+                                            if let Some(d) = wd {
+                                                app.widget_selected_date = d;
+                                                app.widget_calendar_month =
+                                                    NaiveDate::from_ymd_opt(
+                                                        d.year(),
+                                                        d.month(),
+                                                        1,
+                                                    )
+                                                    .unwrap_or(d);
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(3.0);
+                                    // Row 2: Time (Now / Time Picker / Clear)
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                        if compact_chip_button(
+                                            ui,
+                                            None,
+                                            i18n.pick("当前时间", "Now"),
+                                            22.0,
+                                            10.5,
+                                            p.sidebar_bg,
+                                            p.card_hover,
+                                            p.text_secondary,
+                                            Stroke::new(1.0_f32, p.hairline),
+                                        )
+                                        .clicked()
+                                        {
+                                            let now = Local::now().time();
+                                            app.widget_quick_time = NaiveTime::from_hms_opt(
+                                                now.hour(),
+                                                now.minute(),
+                                                0,
+                                            );
+                                        }
+                                        let clear_lbl = if app.widget_quick_is_event {
+                                            i18n.pick("全天日程", "All day")
+                                        } else {
+                                            i18n.pick("不设时间", "No time")
+                                        };
+                                        time_picker_popup_button(
+                                            ui,
+                                            "widget_quick_time",
+                                            &mut app.widget_quick_time,
+                                            clear_lbl,
+                                            is_zh,
+                                            p,
+                                        );
+                                        if app.widget_quick_time.is_some()
+                                            && compact_chip_button(
+                                                ui,
+                                                None,
+                                                clear_lbl,
+                                                22.0,
+                                                10.5,
+                                                Color32::TRANSPARENT,
+                                                p.card_hover,
+                                                p.muted,
+                                                Stroke::new(1.0_f32, p.hairline),
+                                            )
+                                            .clicked()
+                                        {
+                                            app.widget_quick_time = None;
+                                        }
+                                    });
+                                    // Row 3 (Task mode): Repeat
+                                    if !app.widget_quick_is_event {
+                                        ui.add_space(3.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 3.0;
+                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                            for rec in TaskRecurrence::ALL.iter().copied() {
+                                                let active = app.widget_quick_recurrence == rec;
+                                                if compact_chip_button(
+                                                    ui,
+                                                    None,
+                                                    rec.label(is_zh),
+                                                    20.0,
+                                                    10.0,
+                                                    if active {
+                                                        p.accent_soft
+                                                    } else {
+                                                        p.sidebar_bg
+                                                    },
+                                                    p.card_hover,
+                                                    if active {
+                                                        p.accent
+                                                    } else {
+                                                        p.text_secondary
+                                                    },
+                                                    Stroke::new(1.0_f32, p.hairline),
+                                                )
+                                                .clicked()
+                                                {
+                                                    app.widget_quick_recurrence = rec;
+                                                }
+                                            }
+                                        });
+                                    }
+                                    ui.add_space(4.0);
+                                }
+
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    // Compact [待办 | 日程] mode switch pill
+                                    let mode_lbl = if app.widget_quick_is_event {
+                                        i18n.pick("日程", "Evt")
+                                    } else {
+                                        i18n.pick("待办", "Task")
+                                    };
+                                    let mode_col = if app.widget_quick_is_event {
+                                        p.success
+                                    } else {
+                                        p.accent
+                                    };
+                                    if compact_chip_button(
+                                        ui,
+                                        None,
+                                        mode_lbl,
+                                        22.0,
+                                        10.5,
+                                        Palette::with_alpha(mode_col, 0.16),
+                                        Palette::with_alpha(mode_col, 0.26),
+                                        mode_col,
+                                        Stroke::new(1.0_f32, Palette::with_alpha(mode_col, 0.40)),
+                                    )
+                                    .on_hover_text(i18n.pick(
+                                        "点击切换「待办」或「日历日程」",
+                                        "Switch between Task and Calendar Event",
+                                    ))
+                                    .clicked()
+                                    {
+                                        app.widget_quick_is_event = !app.widget_quick_is_event;
+                                    }
+
+                                    let hint = if app.widget_quick_is_event {
+                                        i18n.pick(
+                                            "添加日程，如 14:30+开会...",
+                                            "Add event (e.g. 14:30+Sync)...",
+                                        )
+                                    } else {
+                                        i18n.pick(
+                                            "添加待办，如 14:30+开会...",
+                                            "Add task (e.g. 14:30+Review)...",
+                                        )
+                                    };
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut app.widget_quick_task_input,
+                                        )
+                                        .frame(false)
+                                        .desired_width((ui.available_width() - 52.0).max(60.0))
+                                        .hint_text(hint),
+                                    );
+                                    let enter = (resp.lost_focus() || resp.has_focus())
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+                                    if icon_button(
+                                        ui,
+                                        Icon::Clock,
+                                        22.0,
+                                        if picker_expanded { p.accent } else { p.muted },
+                                        if picker_expanded { p.accent_soft } else { hover_fill },
+                                        i18n.pick("日期/时间/重复", "Date / Time / Repeat"),
+                                    )
+                                    .clicked()
+                                    {
+                                        app.widget_quick_picker_open =
+                                            !app.widget_quick_picker_open;
+                                    }
+
+                                    let add = icon_button(
+                                        ui,
+                                        Icon::Plus,
+                                        22.0,
+                                        Color32::WHITE,
+                                        p.accent,
+                                        i18n.pick("添加", "Add"),
+                                    )
+                                    .clicked();
+
+                                    if (add || enter)
+                                        && !app.widget_quick_task_input.trim().is_empty()
+                                    {
+                                        let raw = app.widget_quick_task_input.trim().to_string();
+                                        app.widget_quick_task_input.clear();
+                                        let target_sel = app.widget_selected_date;
+                                        if app.widget_quick_is_event {
+                                            let parsed = crate::nlp::parse_quick_add(&raw, today);
+                                            let ev_date = if parsed.date_explicit {
+                                                parsed.due_date.unwrap_or(target_sel)
+                                            } else {
+                                                target_sel
+                                            };
+                                            let start_t =
+                                                app.widget_quick_time.or(parsed.time);
+                                            let all_day = start_t.is_none();
+                                            let end_t = start_t.map(|st| st + Duration::hours(1));
+                                            let cal_id = app
                                                 .cache
-                                                .add_task_from_quick_text(
+                                                .calendars
+                                                .iter()
+                                                .find(|c| c.primary)
+                                                .or_else(|| app.cache.calendars.first())
+                                                .map(|c| c.id.clone())
+                                                .unwrap_or_else(|| "primary".to_string());
+                                            let title = if parsed.clean_title.trim().is_empty() {
+                                                raw
+                                            } else {
+                                                parsed.clean_title
+                                            };
+                                            let enqueue = crate::platform::has_saved_tokens()
+                                                && !app.config.calendar_read_only;
+                                            app.cache.add_calendar_event(
+                                                cal_id, title, None, ev_date, start_t, end_t,
+                                                all_day, enqueue,
+                                            );
+                                            app.widget_selected_date = ev_date;
+                                            app.widget_calendar_month = NaiveDate::from_ymd_opt(
+                                                ev_date.year(),
+                                                ev_date.month(),
+                                                1,
+                                            )
+                                            .unwrap_or(ev_date);
+                                            app.widget_quick_time = None;
+                                            app.save_cache();
+                                            app.trigger_sync();
+                                        } else {
+                                            let manual_rec = if app.widget_quick_recurrence
+                                                != TaskRecurrence::None
+                                            {
+                                                Some(app.widget_quick_recurrence)
+                                            } else {
+                                                None
+                                            };
+                                            if let Some(created) = app
+                                                .cache
+                                                .add_task_from_quick_text_with_overrides(
                                                     &raw,
                                                     today,
                                                     None,
-                                                    Some(sel),
+                                                    Some(target_sel),
+                                                    None,
+                                                    None,
+                                                    app.widget_quick_time,
+                                                    manual_rec,
                                                     None,
                                                     crate::platform::has_saved_tokens(),
                                                 )
-                                                .is_some()
                                             {
+                                                if let Some(d) = created.due_date {
+                                                    app.widget_selected_date = d;
+                                                    app.widget_calendar_month =
+                                                        NaiveDate::from_ymd_opt(
+                                                            d.year(),
+                                                            d.month(),
+                                                            1,
+                                                        )
+                                                        .unwrap_or(d);
+                                                }
+                                                app.widget_quick_time = None;
+                                                app.widget_quick_recurrence = TaskRecurrence::None;
                                                 app.save_cache();
                                                 app.trigger_sync();
                                             }
-                                            resp.request_focus();
                                         }
-                                    });
+                                        resp.request_focus();
+                                    }
                                 });
-                        }
+                            });
                     });
 
                 drive_widget_drag(

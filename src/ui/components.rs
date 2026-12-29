@@ -747,4 +747,642 @@ pub fn section_group_header(
     });
 }
 
+/// Exact-height pill chip button so `< [今] >`, date chips, and time chips stay pixel-aligned
+/// with adjacent `icon_button` controls regardless of egui horizontal row-height expansion.
+#[allow(clippy::too_many_arguments)]
+pub fn compact_chip_button(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    label: &str,
+    height: f32,
+    font_size: f32,
+    fill: Color32,
+    hover_fill: Color32,
+    fg: Color32,
+    stroke: Stroke,
+) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), egui::FontId::proportional(font_size), fg);
+    let icon_w = if icon.is_some() { 15.0 } else { 0.0 };
+    let pad_x = if label.chars().count() <= 2 && icon.is_none() {
+        7.0
+    } else {
+        8.0
+    };
+    let w = (pad_x * 2.0 + icon_w + galley.size().x).max(height);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
+    let bg = if resp.hovered() { hover_fill } else { fill };
+    ui.painter()
+        .rect(rect, CornerRadius::same(7), bg, stroke, StrokeKind::Inside);
+
+    let mut cur_x = rect.left() + pad_x;
+    if let Some(ic) = icon {
+        let ir = Rect::from_center_size(Pos2::new(cur_x + 5.5, rect.center().y), Vec2::splat(11.5));
+        paint_icon(ui.painter(), ir, ic, fg);
+        cur_x += icon_w;
+    }
+    let text_x = if icon.is_none() {
+        rect.center().x - galley.size().x * 0.5
+    } else {
+        cur_x
+    };
+    ui.painter().galley(
+        Pos2::new(text_x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    resp
+}
+
+/// Reusable popup mini-calendar Date Picker supporting arbitrary years/months (2020..2099),
+/// quick Today/Tomorrow buttons, direct `YYYY-MM-DD` entry, and optional Clear (`无日期`).
+/// Returns `true` when `*date` changed.
+pub fn date_picker_popup_button(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    date: &mut Option<chrono::NaiveDate>,
+    allow_clear: bool,
+    is_zh: bool,
+    p: Palette,
+) -> bool {
+    use chrono::{Datelike, Duration, Local, NaiveDate};
+
+    let today = Local::now().date_naive();
+    let popup_id = ui.make_persistent_id(("deskdo_date_picker", id_salt));
+    let month_id = ui.make_persistent_id(("deskdo_date_picker_ym", id_salt));
+    let input_id = ui.make_persistent_id(("deskdo_date_picker_txt", id_salt));
+
+    let label = match *date {
+        Some(d) if d == today => {
+            if is_zh {
+                "今天".to_string()
+            } else {
+                "Today".to_string()
+            }
+        }
+        Some(d) if d == today + Duration::days(1) => {
+            if is_zh {
+                "明天".to_string()
+            } else {
+                "Tomorrow".to_string()
+            }
+        }
+        Some(d) => d.format("%Y-%m-%d").to_string(),
+        None => {
+            if is_zh {
+                "日期选择".to_string()
+            } else {
+                "Pick Date".to_string()
+            }
+        }
+    };
+    let active = date.is_some();
+    let btn = compact_chip_button(
+        ui,
+        Some(Icon::Calendar),
+        &label,
+        24.0,
+        11.5,
+        if active { p.accent_soft } else { p.card_bg },
+        if active {
+            Palette::with_alpha(p.accent, 0.22)
+        } else {
+            p.card_hover
+        },
+        if active { p.accent } else { p.text_secondary },
+        Stroke::new(1.0_f32, if active { p.accent } else { p.hairline }),
+    );
+    if btn.clicked() {
+        let base = date.unwrap_or(today);
+        ui.memory_mut(|m| {
+            m.data.insert_temp(month_id, (base.year(), base.month()));
+            m.data.insert_temp(
+                input_id,
+                date.map(|d| d.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default(),
+            );
+            m.toggle_popup(popup_id);
+        });
+    }
+
+    let mut changed = false;
+    let mut should_close = false;
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &btn,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(236.0);
+            ui.set_max_width(248.0);
+            let (mut yr, mut mo) = ui.memory(|m| {
+                m.data
+                    .get_temp::<(i32, u32)>(month_id)
+                    .unwrap_or_else(|| {
+                        let b = date.unwrap_or(today);
+                        (b.year(), b.month())
+                    })
+            });
+
+            // Quick Today / Tomorrow / Clear row
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if compact_chip_button(
+                    ui,
+                    None,
+                    if is_zh { "今天" } else { "Today" },
+                    22.0,
+                    11.0,
+                    p.accent_soft,
+                    Palette::with_alpha(p.accent, 0.24),
+                    p.accent,
+                    Stroke::NONE,
+                )
+                .clicked()
+                {
+                    *date = Some(today);
+                    changed = true;
+                    should_close = true;
+                }
+                if compact_chip_button(
+                    ui,
+                    None,
+                    if is_zh { "明天" } else { "Tmr" },
+                    22.0,
+                    11.0,
+                    p.card_bg,
+                    p.card_hover,
+                    p.text_secondary,
+                    Stroke::new(1.0_f32, p.hairline),
+                )
+                .clicked()
+                {
+                    *date = Some(today + Duration::days(1));
+                    changed = true;
+                    should_close = true;
+                }
+                if allow_clear
+                    && compact_chip_button(
+                        ui,
+                        None,
+                        if is_zh { "无日期" } else { "No Date" },
+                        22.0,
+                        11.0,
+                        p.card_bg,
+                        p.card_hover,
+                        p.muted,
+                        Stroke::new(1.0_f32, p.hairline),
+                    )
+                    .clicked()
+                {
+                    *date = None;
+                    changed = true;
+                    should_close = true;
+                }
+            });
+
+            ui.add_space(6.0);
+            // Year & Month navigation row (supports jumping across years effortlessly!)
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                if compact_chip_button(
+                    ui,
+                    None,
+                    "«",
+                    22.0,
+                    11.5,
+                    p.card_bg,
+                    p.card_hover,
+                    p.muted,
+                    Stroke::NONE,
+                )
+                .on_hover_text(if is_zh { "上一年" } else { "Prev Year" })
+                .clicked()
+                {
+                    yr = (yr - 1).max(2020);
+                }
+                if icon_button(
+                    ui,
+                    Icon::ChevronLeft,
+                    22.0,
+                    p.text_secondary,
+                    p.card_hover,
+                    if is_zh { "上一月" } else { "Prev Month" },
+                )
+                .clicked()
+                {
+                    if mo == 1 {
+                        mo = 12;
+                        yr = (yr - 1).max(2020);
+                    } else {
+                        mo -= 1;
+                    }
+                }
+                let ym_label = if is_zh {
+                    format!("{yr}年{mo:02}月")
+                } else {
+                    format!("{yr}-{mo:02}")
+                };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if compact_chip_button(
+                        ui,
+                        None,
+                        "»",
+                        22.0,
+                        11.5,
+                        p.card_bg,
+                        p.card_hover,
+                        p.muted,
+                        Stroke::NONE,
+                    )
+                    .on_hover_text(if is_zh { "下一年" } else { "Next Year" })
+                    .clicked()
+                    {
+                        yr = (yr + 1).min(2099);
+                    }
+                    if icon_button(
+                        ui,
+                        Icon::ChevronRight,
+                        22.0,
+                        p.text_secondary,
+                        p.card_hover,
+                        if is_zh { "下一月" } else { "Next Month" },
+                    )
+                    .clicked()
+                    {
+                        if mo == 12 {
+                            mo = 1;
+                            yr = (yr + 1).min(2099);
+                        } else {
+                            mo += 1;
+                        }
+                    }
+                    ui.label(RichText::new(ym_label).size(12.0).strong().color(p.text));
+                });
+            });
+            ui.memory_mut(|m| m.data.insert_temp(month_id, (yr, mo)));
+
+            ui.add_space(4.0);
+            // Weekday headers (Monday first)
+            let wds = if is_zh {
+                ["一", "二", "三", "四", "五", "六", "日"]
+            } else {
+                ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+            };
+            let cell_w = 30.0_f32;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for wd in wds {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(cell_w, 16.0), Sense::hover());
+                    ui.painter().text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        wd,
+                        egui::FontId::proportional(10.5),
+                        p.muted,
+                    );
+                }
+            });
+
+            // 6-row mini calendar grid
+            let first = NaiveDate::from_ymd_opt(yr, mo, 1).unwrap_or(today);
+            let lead = first.weekday().num_days_from_monday() as i64;
+            let start = first - Duration::days(lead);
+            for week in 0..6 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for dow in 0..7 {
+                        let d = start + Duration::days(week * 7 + dow);
+                        let in_month = d.month() == mo;
+                        let is_sel = *date == Some(d);
+                        let is_today = d == today;
+                        let (r, resp) =
+                            ui.allocate_exact_size(Vec2::new(cell_w, 24.0), Sense::click());
+                        if is_sel {
+                            ui.painter().rect_filled(r, CornerRadius::same(7), p.accent);
+                        } else if resp.hovered() {
+                            ui.painter()
+                                .rect_filled(r, CornerRadius::same(7), p.card_hover);
+                        } else if is_today {
+                            ui.painter().rect(
+                                r,
+                                CornerRadius::same(7),
+                                p.accent_soft,
+                                Stroke::new(1.0_f32, p.accent),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        let col = if is_sel {
+                            Color32::WHITE
+                        } else if is_today {
+                            p.accent
+                        } else if in_month {
+                            p.text
+                        } else {
+                            p.muted
+                        };
+                        ui.painter().text(
+                            r.center(),
+                            egui::Align2::CENTER_CENTER,
+                            d.day().to_string(),
+                            egui::FontId::proportional(11.5),
+                            col,
+                        );
+                        if resp.clicked() {
+                            *date = Some(d);
+                            changed = true;
+                            should_close = true;
+                        }
+                    }
+                });
+            }
+
+            ui.add_space(5.0);
+            // Direct YYYY-MM-DD input for instant far-future jumping
+            let mut txt = ui
+                .memory(|m| m.data.get_temp::<String>(input_id))
+                .unwrap_or_default();
+            ui.horizontal(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut txt)
+                        .desired_width(142.0)
+                        .hint_text("YYYY-MM-DD"),
+                );
+                let apply = (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    || compact_chip_button(
+                        ui,
+                        None,
+                        if is_zh { "确定" } else { "Set" },
+                        22.0,
+                        11.0,
+                        p.accent_soft,
+                        Palette::with_alpha(p.accent, 0.24),
+                        p.accent,
+                        Stroke::NONE,
+                    )
+                    .clicked();
+                if apply {
+                    let t = txt.trim();
+                    if t.is_empty() && allow_clear {
+                        *date = None;
+                        changed = true;
+                        should_close = true;
+                    } else if let Ok(parsed) = NaiveDate::parse_from_str(t, "%Y-%m-%d")
+                        .or_else(|_| NaiveDate::parse_from_str(t, "%Y/%m/%d"))
+                    {
+                        *date = Some(parsed);
+                        changed = true;
+                        should_close = true;
+                    }
+                }
+            });
+            ui.memory_mut(|m| m.data.insert_temp(input_id, txt));
+        },
+    );
+    if should_close {
+        ui.memory_mut(|m| m.close_popup());
+    }
+    changed
+}
+
+/// Reusable popup Time Picker offering Current Time (`当前时间`), Hour/Minute grid,
+/// direct `HH:MM` input, and Clear (`不设时间` / `全天日程`).
+/// Returns `true` when `*time` changed.
+pub fn time_picker_popup_button(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    time: &mut Option<chrono::NaiveTime>,
+    clear_label: &str,
+    is_zh: bool,
+    p: Palette,
+) -> bool {
+    use chrono::{Local, NaiveTime, Timelike};
+
+    let popup_id = ui.make_persistent_id(("deskdo_time_picker", id_salt));
+    let input_id = ui.make_persistent_id(("deskdo_time_picker_txt", id_salt));
+
+    let label = match *time {
+        Some(t) => t.format("%H:%M").to_string(),
+        None => {
+            if is_zh {
+                "时间选择".to_string()
+            } else {
+                "Pick Time".to_string()
+            }
+        }
+    };
+    let active = time.is_some();
+    let btn = compact_chip_button(
+        ui,
+        Some(Icon::Clock),
+        &label,
+        24.0,
+        11.5,
+        if active {
+            Palette::with_alpha(p.warning, 0.14)
+        } else {
+            p.card_bg
+        },
+        if active {
+            Palette::with_alpha(p.warning, 0.24)
+        } else {
+            p.card_hover
+        },
+        if active { p.warning } else { p.text_secondary },
+        Stroke::new(1.0_f32, if active { p.warning } else { p.hairline }),
+    );
+    if btn.clicked() {
+        ui.memory_mut(|m| {
+            m.data.insert_temp(
+                input_id,
+                time.map(|t| t.format("%H:%M").to_string())
+                    .unwrap_or_default(),
+            );
+            m.toggle_popup(popup_id);
+        });
+    }
+
+    let mut changed = false;
+    let mut should_close = false;
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &btn,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(226.0);
+            ui.set_max_width(240.0);
+            let now_t = Local::now().time();
+            let now_hm = NaiveTime::from_hms_opt(now_t.hour(), now_t.minute(), 0).unwrap_or(now_t);
+
+            // Top row: Current Time + Clear
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let now_lbl = if is_zh {
+                    format!("当前时间 ({})", now_hm.format("%H:%M"))
+                } else {
+                    format!("Now ({})", now_hm.format("%H:%M"))
+                };
+                if compact_chip_button(
+                    ui,
+                    None,
+                    &now_lbl,
+                    22.0,
+                    11.0,
+                    p.accent_soft,
+                    Palette::with_alpha(p.accent, 0.24),
+                    p.accent,
+                    Stroke::NONE,
+                )
+                .clicked()
+                {
+                    *time = Some(now_hm);
+                    changed = true;
+                    should_close = true;
+                }
+                if compact_chip_button(
+                    ui,
+                    None,
+                    clear_label,
+                    22.0,
+                    11.0,
+                    p.card_bg,
+                    p.card_hover,
+                    p.muted,
+                    Stroke::new(1.0_f32, p.hairline),
+                )
+                .clicked()
+                {
+                    *time = None;
+                    changed = true;
+                    should_close = true;
+                }
+            });
+
+            ui.add_space(6.0);
+            let cur_h = time.map(|t| t.hour()).unwrap_or_else(|| now_hm.hour());
+            let cur_m = time.map(|t| t.minute()).unwrap_or(0);
+
+            ui.label(
+                RichText::new(if is_zh { "小时" } else { "Hour" })
+                    .size(10.5)
+                    .color(p.muted),
+            );
+            for row in 0..4 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for col in 0..6 {
+                        let h = row * 6 + col;
+                        let sel = time.is_some() && cur_h == h;
+                        if compact_chip_button(
+                            ui,
+                            None,
+                            &format!("{h:02}"),
+                            21.0,
+                            11.0,
+                            if sel { p.accent } else { p.card_bg },
+                            if sel { p.accent } else { p.card_hover },
+                            if sel { Color32::WHITE } else { p.text },
+                            Stroke::NONE,
+                        )
+                        .clicked()
+                        {
+                            if let Some(nt) = NaiveTime::from_hms_opt(h, cur_m, 0) {
+                                *time = Some(nt);
+                                ui.memory_mut(|m| {
+                                    m.data.insert_temp(input_id, nt.format("%H:%M").to_string())
+                                });
+                                changed = true;
+                            }
+                        }
+                    }
+                });
+            }
+
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(if is_zh { "分钟" } else { "Minute" })
+                    .size(10.5)
+                    .color(p.muted),
+            );
+            for row in 0..2 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for col in 0..6 {
+                        let min = (row * 6 + col) * 5;
+                        let sel = time.is_some() && cur_m == min;
+                        if compact_chip_button(
+                            ui,
+                            None,
+                            &format!("{min:02}"),
+                            21.0,
+                            11.0,
+                            if sel { p.accent } else { p.card_bg },
+                            if sel { p.accent } else { p.card_hover },
+                            if sel { Color32::WHITE } else { p.text },
+                            Stroke::NONE,
+                        )
+                        .clicked()
+                        {
+                            if let Some(nt) = NaiveTime::from_hms_opt(cur_h, min, 0) {
+                                *time = Some(nt);
+                                ui.memory_mut(|m| {
+                                    m.data.insert_temp(input_id, nt.format("%H:%M").to_string())
+                                });
+                                changed = true;
+                                should_close = true;
+                            }
+                        }
+                    }
+                });
+            }
+
+            ui.add_space(5.0);
+            let mut txt = ui
+                .memory(|m| m.data.get_temp::<String>(input_id))
+                .unwrap_or_default();
+            ui.horizontal(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut txt)
+                        .desired_width(136.0)
+                        .hint_text("HH:MM"),
+                );
+                let apply = (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    || compact_chip_button(
+                        ui,
+                        None,
+                        if is_zh { "确定" } else { "Set" },
+                        22.0,
+                        11.0,
+                        p.accent_soft,
+                        Palette::with_alpha(p.accent, 0.24),
+                        p.accent,
+                        Stroke::NONE,
+                    )
+                    .clicked();
+                if apply {
+                    let norm = txt.trim().replace('：', ":");
+                    if norm.is_empty() {
+                        *time = None;
+                        changed = true;
+                        should_close = true;
+                    } else if let Ok(parsed) = NaiveTime::parse_from_str(&norm, "%H:%M") {
+                        *time = Some(parsed);
+                        changed = true;
+                        should_close = true;
+                    }
+                }
+            });
+            ui.memory_mut(|m| m.data.insert_temp(input_id, txt));
+        },
+    );
+    if should_close {
+        ui.memory_mut(|m| m.close_popup());
+    }
+    changed
+}
+
+
 

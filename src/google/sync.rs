@@ -50,10 +50,13 @@ pub enum SyncCommand {
 #[derive(Debug)]
 pub struct SyncSnapshot {
     pub account_email: Option<String>,
+    pub tasks_ok: bool,
+    pub cal_ok: bool,
     pub task_lists: Vec<TaskList>,
     pub tasks: Vec<TaskItem>,
     pub calendars: Vec<CalendarInfo>,
     pub events: Vec<CalendarEvent>,
+    pub sent_op_ids: HashSet<String>,
     pub remaining_pending_ops: Vec<PendingOpRecord>,
     pub synced_at: chrono::DateTime<Utc>,
     /// Non-fatal partial warning (e.g. Tasks synced OK, Calendar API not enabled yet).
@@ -92,7 +95,11 @@ fn resolve_effective_proxy(manual_proxy: &str) -> Option<String> {
 
 fn build_http_client(proxy: Option<&str>) -> Client {
     let mut builder = Client::builder()
-        .user_agent("DeskDo/0.1 (Pure-Rust Windows Google Calendar & Tasks Client)")
+        .user_agent(concat!(
+            "DeskDo/",
+            env!("CARGO_PKG_VERSION"),
+            " (Pure-Rust Windows Google Calendar & Tasks Client)"
+        ))
         .timeout(std::time::Duration::from_secs(25))
         .pool_max_idle_per_host(1);
 
@@ -471,6 +478,16 @@ fn is_demo_id(id: &str) -> bool {
     crate::storage::is_demo_id(id)
 }
 
+fn is_permanent_client_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    lower.contains("api error 400")
+        || lower.contains("api error 404")
+        || lower.contains("api error 410")
+        || lower.contains("not found")
+        || lower.contains("invalid value")
+        || lower.contains("read-only scope")
+}
+
 async fn perform_full_sync(
     http: &Client,
     ctx: &SyncRequestContext,
@@ -481,12 +498,15 @@ async fn perform_full_sync(
     let cal_api = GoogleCalendarClient::new(http, &tokens.access_token);
 
     // 1. Flush offline pending operations in FIFO order, skipping any demo_* ops
-    //    and remapping unknown local-list-* IDs to Google's built-in "@default" list.
+    //    and remapping local-list-* / local-task-* / local-event-* IDs cleanly.
     let mut list_id_map: HashMap<String, String> = HashMap::new();
     let mut task_id_map: HashMap<String, String> = HashMap::new();
+    let mut event_id_map: HashMap<String, String> = HashMap::new();
+    let mut sent_op_ids: HashSet<String> = HashSet::with_capacity(ctx.pending_ops.len());
     let mut remaining_pending_ops = Vec::new();
 
     for mut rec in ctx.pending_ops.clone() {
+        sent_op_ids.insert(rec.op_id.clone());
         let res: Result<(), String> = match &rec.op {
             PendingOp::CreateList { local_id, title } => {
                 if is_demo_id(local_id) {
@@ -580,7 +600,13 @@ async fn perform_full_sync(
                     let real_list = list_id_map
                         .get(list_id)
                         .map(String::as_str)
-                        .unwrap_or(list_id);
+                        .unwrap_or_else(|| {
+                            if list_id.starts_with("local-list-") {
+                                "@default"
+                            } else {
+                                list_id.as_str()
+                            }
+                        });
                     let real_task = task_id_map
                         .get(task_id)
                         .map(String::as_str)
@@ -605,7 +631,13 @@ async fn perform_full_sync(
                     let real_list = list_id_map
                         .get(list_id)
                         .map(String::as_str)
-                        .unwrap_or(list_id);
+                        .unwrap_or_else(|| {
+                            if list_id.starts_with("local-list-") {
+                                "@default"
+                            } else {
+                                list_id.as_str()
+                            }
+                        });
                     let real_task = task_id_map
                         .get(task_id)
                         .map(String::as_str)
@@ -636,7 +668,7 @@ async fn perform_full_sync(
                     } else {
                         calendar_id.as_str()
                     };
-                    cal_api
+                    match cal_api
                         .create_event(
                             target_cal,
                             summary,
@@ -647,8 +679,13 @@ async fn perform_full_sync(
                             *all_day,
                         )
                         .await
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
+                    {
+                        Ok(real_ev_id) => {
+                            event_id_map.insert(local_id.clone(), real_ev_id);
+                            Ok(())
+                        }
+                        Err(e) => Err(e.to_string()),
+                    }
                 }
             }
             PendingOp::UpdateCalendarEvent {
@@ -671,10 +708,14 @@ async fn perform_full_sync(
                     } else {
                         calendar_id.as_str()
                     };
+                    let real_event_id = event_id_map
+                        .get(event_id)
+                        .map(String::as_str)
+                        .unwrap_or(event_id);
                     cal_api
                         .update_event(
                             target_cal,
-                            event_id,
+                            real_event_id,
                             summary,
                             description.as_deref(),
                             *start_date,
@@ -700,8 +741,12 @@ async fn perform_full_sync(
                     } else {
                         calendar_id.as_str()
                     };
+                    let real_event_id = event_id_map
+                        .get(event_id)
+                        .map(String::as_str)
+                        .unwrap_or(event_id);
                     cal_api
-                        .delete_event(target_cal, event_id)
+                        .delete_event(target_cal, real_event_id)
                         .await
                         .map_err(|e| e.to_string())
                 }
@@ -709,10 +754,20 @@ async fn perform_full_sync(
         };
 
         if let Err(err_msg) = res {
-            rec.attempts += 1;
+            let permanent = is_permanent_client_error(&err_msg);
+            if permanent {
+                rec.attempts += 1;
+            }
             rec.last_error = Some(err_msg);
-            if rec.attempts < 5 {
+            // Transient errors (network/timeout/5xx/401/429) are NEVER silently dropped!
+            if !permanent || rec.attempts < 3 {
                 remaining_pending_ops.push(rec);
+            } else {
+                tracing::warn!(
+                    "Dropping permanently failing pending op {:?} after {} attempts",
+                    rec.op_id,
+                    rec.attempts
+                );
             }
         }
     }
@@ -752,7 +807,7 @@ async fn perform_full_sync(
         }
     }
 
-    // 3. Pull Google Calendars & events in a 4-month window around anchor_date
+    // 3. Pull Google Calendars & events covering at least -90d..+365d from today AND anchor_date
     let mut cal_ok = false;
     let mut calendars = Vec::new();
     let mut all_events = Vec::new();
@@ -763,13 +818,18 @@ async fn perform_full_sync(
             cal_ok = true;
             account_email = cals.iter().find(|c| c.primary).map(|c| c.id.clone());
 
+            let today_dt = chrono::Local::now()
+                .date_naive()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc();
             let anchor_dt = ctx
                 .anchor_date
                 .and_hms_opt(0, 0, 0)
                 .unwrap()
                 .and_utc();
-            let time_min = anchor_dt - Duration::days(45);
-            let time_max = anchor_dt + Duration::days(90);
+            let time_min = (today_dt - Duration::days(90)).min(anchor_dt - Duration::days(60));
+            let time_max = (today_dt + Duration::days(365)).max(anchor_dt + Duration::days(120));
 
             for cal in &cals {
                 if ctx.hidden_calendar_ids.contains(&cal.id) {
@@ -806,10 +866,13 @@ async fn perform_full_sync(
 
     Ok(SyncSnapshot {
         account_email,
+        tasks_ok,
+        cal_ok,
         task_lists,
         tasks: all_tasks,
         calendars,
         events: all_events,
+        sent_op_ids,
         remaining_pending_ops,
         synced_at: Utc::now(),
         warning,

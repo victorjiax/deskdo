@@ -125,6 +125,8 @@ pub fn set_taskbar_clock_intercept(_enabled: bool) {}
 
 pub fn set_tray_click_opens_flyout(_enabled: bool) {}
 
+pub fn set_tray_language(_is_zh: bool) {}
+
 pub fn send_desktop_notification(title: &str, body: &str) {
     tracing::info!("[DeskDo Reminder] {title}: {body}");
 }

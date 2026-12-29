@@ -310,8 +310,8 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             ui.add_space(4.0);
             ui.label(
                 RichText::new(i18n.pick(
-                    "支持自然语言：明天14:30开会 · 明晚8点 · 3天后 · 12-30 · 每天/工作日/每周一 · #清单 · !高 / !q1",
-                    "Natural language: tomorrow 14:30 · in 3 days · 12-30 · daily/weekdays · #list · !high / !q1",
+                    "支持自然语言：14:30开会 · 明天9点 · 2027年3月15日 · 下个月10号 · 每天/工作日/每周 · #清单 · !高",
+                    "Natural language: 14:30 meeting · tomorrow 9am · 2027-03-15 · in 2 weeks · daily · #list · !high",
                 ))
                 .size(10.5)
                 .color(p.muted),
@@ -371,22 +371,131 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
 
             ui.add_space(8.0);
             ui.spacing_mut().interact_size.y = 26.0;
+            // Row 1: Date (今天 / 明天 / 日期选择 / 无日期)
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
                 ui.label(RichText::new(i18n.pick("日期：", "Date:")).size(12.0).color(p.muted));
-                if ui.small_button(i18n.today()).clicked() {
+                let is_today = app.quick_add.manual_date == Some(today);
+                let is_tmr = app.quick_add.manual_date == Some(today + Duration::days(1));
+                if crate::ui::components::compact_chip_button(
+                    ui,
+                    None,
+                    i18n.today(),
+                    24.0,
+                    11.5,
+                    if is_today { p.accent_soft } else { p.card_bg },
+                    p.card_hover,
+                    if is_today { p.accent } else { p.text_secondary },
+                    Stroke::new(1.0_f32, if is_today { p.accent } else { p.hairline }),
+                )
+                .clicked()
+                {
                     app.quick_add.manual_date = Some(today);
                 }
-                if ui.small_button(i18n.tomorrow()).clicked() {
+                if crate::ui::components::compact_chip_button(
+                    ui,
+                    None,
+                    i18n.tomorrow(),
+                    24.0,
+                    11.5,
+                    if is_tmr { p.accent_soft } else { p.card_bg },
+                    p.card_hover,
+                    if is_tmr { p.accent } else { p.text_secondary },
+                    Stroke::new(1.0_f32, if is_tmr { p.accent } else { p.hairline }),
+                )
+                .clicked()
+                {
                     app.quick_add.manual_date = Some(today + Duration::days(1));
                 }
-                if ui.small_button("+3d").clicked() {
-                    app.quick_add.manual_date = Some(today + Duration::days(3));
-                }
-                if ui.small_button(i18n.pick("清除", "Clear")).clicked() {
+                crate::ui::components::date_picker_popup_button(
+                    ui,
+                    "quick_add_date",
+                    &mut app.quick_add.manual_date,
+                    !app.quick_add.create_as_event,
+                    i18n.is_zh(),
+                    p,
+                );
+                if !app.quick_add.create_as_event && app.quick_add.manual_date.is_some()
+                    && crate::ui::components::compact_chip_button(
+                        ui,
+                        None,
+                        i18n.pick("无日期", "Clear"),
+                        24.0,
+                        11.5,
+                        p.card_bg,
+                        p.card_hover,
+                        p.muted,
+                        Stroke::new(1.0_f32, p.hairline),
+                    )
+                    .clicked()
+                {
                     app.quick_add.manual_date = None;
                 }
-                if !app.quick_add.create_as_event {
-                    ui.add_space(6.0);
+            });
+
+            // Row 2: Time (当前时间 / 时间选择 / 不设时间)
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                use chrono::Timelike;
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(RichText::new(i18n.pick("时间：", "Time:")).size(12.0).color(p.muted));
+                let now_t = Local::now().time();
+                let now_hm =
+                    chrono::NaiveTime::from_hms_opt(now_t.hour(), now_t.minute(), 0).unwrap_or(now_t);
+                let now_lbl = if i18n.is_zh() {
+                    format!("当前时间 ({})", now_hm.format("%H:%M"))
+                } else {
+                    format!("Now ({})", now_hm.format("%H:%M"))
+                };
+                if crate::ui::components::compact_chip_button(
+                    ui,
+                    None,
+                    &now_lbl,
+                    24.0,
+                    11.5,
+                    p.card_bg,
+                    p.card_hover,
+                    p.text_secondary,
+                    Stroke::new(1.0_f32, p.hairline),
+                )
+                .clicked()
+                {
+                    app.quick_add.manual_time = Some(now_hm);
+                }
+                let clear_time_lbl = if app.quick_add.create_as_event {
+                    i18n.pick("全天日程", "All-day")
+                } else {
+                    i18n.pick("不设时间", "No Time")
+                };
+                crate::ui::components::time_picker_popup_button(
+                    ui,
+                    "quick_add_time",
+                    &mut app.quick_add.manual_time,
+                    clear_time_lbl,
+                    i18n.is_zh(),
+                    p,
+                );
+                if app.quick_add.manual_time.is_some()
+                    && crate::ui::components::compact_chip_button(
+                        ui,
+                        None,
+                        clear_time_lbl,
+                        24.0,
+                        11.5,
+                        p.card_bg,
+                        p.card_hover,
+                        p.muted,
+                        Stroke::new(1.0_f32, p.hairline),
+                    )
+                    .clicked()
+                {
+                    app.quick_add.manual_time = None;
+                }
+            });
+
+            if !app.quick_add.create_as_event {
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(i18n.pick("象限：", "Quad:")).size(12.0).color(p.muted));
                     let mut cur_q = effective_quadrant;
                     if crate::ui::components::pill_selector(
@@ -402,10 +511,27 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     ) {
                         app.quick_add.manual_quadrant = Some(cur_q);
                     }
-                }
-            });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(i18n.pick("优先级：", "Priority:"))
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                    let mut cur_prio = effective_priority;
+                    if crate::ui::components::pill_selector(
+                        ui,
+                        &[
+                            (TaskPriority::High, i18n.pick("高", "High")),
+                            (TaskPriority::Medium, i18n.pick("中", "Med")),
+                            (TaskPriority::Low, i18n.pick("低", "Low")),
+                        ],
+                        &mut cur_prio,
+                        p,
+                    ) {
+                        app.quick_add.manual_priority = Some(cur_prio);
+                    }
+                });
 
-            if !app.quick_add.create_as_event {
                 ui.add_space(5.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(

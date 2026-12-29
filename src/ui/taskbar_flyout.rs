@@ -1,13 +1,16 @@
 //! DeskDo Taskbar Calendar Flyout — anchors right above the Windows taskbar clock,
 //! combining Mini Month Calendar, Selected Day Tasks & Events, Embedded Pomodoro Focus, and Weather.
 
+use crate::model::TaskRecurrence;
 use crate::platform::{self, FLYOUT_WINDOW_TITLE};
 use crate::theme::{parse_hex_color, Palette};
-use crate::ui::components::{circular_checkbox, icon_button};
+use crate::ui::components::{
+    circular_checkbox, compact_chip_button, icon_button, soft_badge, time_picker_popup_button,
+};
 use crate::ui::icons::{paint_icon, Icon};
 use crate::ui::main_window::{month_grid_days, priority_color, shift_month};
 use crate::ui::{DeskDoApp, TaskEditDraft};
-use chrono::{Datelike, Local, NaiveDate, Weekday};
+use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
 use eframe::egui::{
     self, Color32, CornerRadius, Margin, Pos2, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
@@ -173,16 +176,18 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     app.flyout_calendar_month =
                                         shift_month(app.flyout_calendar_month, 1);
                                 }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(i18n.today()).size(11.0).color(p.accent),
-                                        )
-                                        .fill(p.accent_soft)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(8)),
-                                    )
-                                    .clicked()
+                                if compact_chip_button(
+                                    ui,
+                                    None,
+                                    i18n.today(),
+                                    22.0,
+                                    11.0,
+                                    p.accent_soft,
+                                    Palette::with_alpha(p.accent, 0.24),
+                                    p.accent,
+                                    Stroke::NONE,
+                                )
+                                .clicked()
                                 {
                                     app.flyout_selected_date = today;
                                     app.flyout_calendar_month =
@@ -350,7 +355,8 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                     ui.label(RichText::new(hdr).size(12.0).strong().color(p.text_secondary));
                 });
 
-                // Quick add input right inside flyout
+                // Quick add input right inside flyout (supports both Task & Event + Time Picker!)
+                let is_zh = i18n.is_zh();
                 egui::Frame::NONE
                     .fill(p.input_bg)
                     .stroke(Stroke::new(1.0_f32, p.hairline))
@@ -358,14 +364,58 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                     .inner_margin(Margin::symmetric(8, 5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let mode_lbl = if app.flyout_quick_is_event {
+                                i18n.pick("日程", "Evt")
+                            } else {
+                                i18n.pick("待办", "Task")
+                            };
+                            let mode_col = if app.flyout_quick_is_event {
+                                p.success
+                            } else {
+                                p.accent
+                            };
+                            if compact_chip_button(
+                                ui,
+                                None,
+                                mode_lbl,
+                                22.0,
+                                10.5,
+                                Palette::with_alpha(mode_col, 0.16),
+                                Palette::with_alpha(mode_col, 0.26),
+                                mode_col,
+                                Stroke::new(1.0_f32, Palette::with_alpha(mode_col, 0.40)),
+                            )
+                            .on_hover_text(i18n.pick(
+                                "点击切换「待办」或「日程」",
+                                "Switch between Task and Event",
+                            ))
+                            .clicked()
+                            {
+                                app.flyout_quick_is_event = !app.flyout_quick_is_event;
+                            }
+                            let clear_lbl = if app.flyout_quick_is_event {
+                                i18n.pick("全天日程", "All day")
+                            } else {
+                                i18n.pick("不设时间", "No time")
+                            };
+                            time_picker_popup_button(
+                                ui,
+                                "flyout_quick_time",
+                                &mut app.flyout_quick_time,
+                                clear_lbl,
+                                is_zh,
+                                p,
+                            );
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut app.flyout_quick_input)
                                     .frame(false)
-                                    .desired_width((ui.available_width() - 26.0).max(80.0))
-                                    .hint_text(i18n.pick(
-                                        "回车快速添加待办到该日...",
-                                        "Press Enter to add task...",
-                                    )),
+                                    .desired_width((ui.available_width() - 26.0).max(60.0))
+                                    .hint_text(if app.flyout_quick_is_event {
+                                        i18n.pick("回车添加日程...", "Add event...")
+                                    } else {
+                                        i18n.pick("回车添加待办...", "Add task...")
+                                    }),
                             );
                             let enter = (r.lost_focus() || r.has_focus())
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -381,18 +431,56 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             if (enter || click) && !app.flyout_quick_input.trim().is_empty() {
                                 let raw = app.flyout_quick_input.trim().to_string();
                                 app.flyout_quick_input.clear();
-                                if app
+                                if app.flyout_quick_is_event {
+                                    let parsed = crate::nlp::parse_quick_add(&raw, today);
+                                    let ev_date = if parsed.date_explicit {
+                                        parsed.due_date.unwrap_or(sel)
+                                    } else {
+                                        sel
+                                    };
+                                    let start_t =
+                                        app.flyout_quick_time.or(parsed.time);
+                                    let all_day = start_t.is_none();
+                                    let end_t = start_t.map(|st| st + Duration::hours(1));
+                                    let cal_id = app
+                                        .cache
+                                        .calendars
+                                        .iter()
+                                        .find(|c| c.primary)
+                                        .or_else(|| app.cache.calendars.first())
+                                        .map(|c| c.id.clone())
+                                        .unwrap_or_else(|| "primary".to_string());
+                                    let title = if parsed.clean_title.trim().is_empty() {
+                                        raw
+                                    } else {
+                                        parsed.clean_title
+                                    };
+                                    let enqueue = platform::has_saved_tokens()
+                                        && !app.config.calendar_read_only;
+                                    app.cache.add_calendar_event(
+                                        cal_id, title, None, ev_date, start_t, end_t, all_day,
+                                        enqueue,
+                                    );
+                                    app.flyout_quick_time = None;
+                                    app.save_cache();
+                                    app.trigger_all_syncs();
+                                } else if app
                                     .cache
-                                    .add_task_from_quick_text(
+                                    .add_task_from_quick_text_with_overrides(
                                         &raw,
                                         today,
                                         None,
                                         Some(sel),
                                         None,
+                                        None,
+                                        app.flyout_quick_time,
+                                        None,
+                                        None,
                                         platform::has_saved_tokens(),
                                     )
                                     .is_some()
                                 {
+                                    app.flyout_quick_time = None;
                                     app.save_cache();
                                     app.trigger_all_syncs();
                                 }
@@ -473,17 +561,24 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                 });
                         }
 
-                        let day_tasks: Vec<_> = app
+                        let mut day_tasks: Vec<_> = app
                             .cache
                             .tasks
                             .iter()
                             .filter(|t| {
                                 !t.deleted
+                                    && t.parent_id.is_none()
+                                    && (app.config.show_completed_tasks || !t.is_completed())
                                     && (t.due_date == Some(sel)
                                         || (sel == today && t.is_overdue(today)))
                             })
                             .cloned()
                             .collect();
+                        day_tasks.sort_by(|a, b| {
+                            a.is_completed()
+                                .cmp(&b.is_completed())
+                                .then_with(|| a.reminder_time.cmp(&b.reminder_time))
+                        });
 
                         for t in &day_tasks {
                             egui::Frame::NONE
@@ -525,6 +620,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
                                                 if icon_button(
                                                     ui,
                                                     Icon::Play,
@@ -540,6 +636,22 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                         t.title.clone(),
                                                     );
                                                     app.sync_tray_tooltip();
+                                                }
+                                                if let Some(rt) = t.reminder_time {
+                                                    soft_badge(
+                                                        ui,
+                                                        None,
+                                                        &rt.format("%H:%M").to_string(),
+                                                        p.accent,
+                                                    );
+                                                }
+                                                if t.recurrence != TaskRecurrence::None {
+                                                    soft_badge(
+                                                        ui,
+                                                        Some(Icon::Repeat),
+                                                        t.recurrence.label(is_zh),
+                                                        p.accent,
+                                                    );
                                                 }
                                             },
                                         );

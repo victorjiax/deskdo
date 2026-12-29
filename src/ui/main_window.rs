@@ -6,14 +6,15 @@ use crate::platform;
 use crate::storage::strip_metadata_from_notes;
 use crate::theme::{parse_hex_color, Palette};
 use crate::ui::components::{
-    accent_button, circular_checkbox, compact_accent_button, empty_state_card, icon_button,
-    list_dot_color, section_group_header, segmented_tabs, sidebar_list_row_resp, sidebar_rail_item,
-    sidebar_row, soft_badge, surface_button,
+    accent_button, circular_checkbox, compact_accent_button, compact_chip_button,
+    date_picker_popup_button, empty_state_card, icon_button, list_dot_color, section_group_header,
+    segmented_tabs, sidebar_list_row_resp, sidebar_rail_item, sidebar_row, soft_badge,
+    surface_button, time_picker_popup_button,
 };
 use crate::ui::icons::{paint_icon, Icon};
 use crate::ui::quadrant_widget::quadrant_color;
 use crate::ui::{DeskDoApp, EventEditDraft, PomodoroModalMode, TaskEditDraft};
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike, Utc};
 use eframe::egui::{
     self, Color32, CornerRadius, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
     Vec2,
@@ -240,6 +241,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             .clicked()
                                             {
                                                 app.sidebar_filter = SidebarFilter::Today;
+                                                app.active_tab = MainTab::List;
                                             }
                                             if sidebar_rail_item(
                                                 ui,
@@ -259,6 +261,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             .clicked()
                                             {
                                                 app.sidebar_filter = SidebarFilter::Tomorrow;
+                                                app.active_tab = MainTab::List;
                                             }
                                             if sidebar_rail_item(
                                                 ui,
@@ -274,6 +277,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             .clicked()
                                             {
                                                 app.sidebar_filter = SidebarFilter::Overdue;
+                                                app.active_tab = MainTab::List;
                                             }
                                             if sidebar_rail_item(
                                                 ui,
@@ -289,6 +293,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             .clicked()
                                             {
                                                 app.sidebar_filter = SidebarFilter::AllTasks;
+                                                app.active_tab = MainTab::List;
                                             }
 
                                             ui.add_space(6.0);
@@ -323,6 +328,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                                 {
                                                     app.sidebar_filter =
                                                         SidebarFilter::List(list.id);
+                                                    app.active_tab = MainTab::List;
                                                 }
                                             }
                                         });
@@ -533,6 +539,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             p,
                                         ) {
                                             app.sidebar_filter = SidebarFilter::Today;
+                                            app.active_tab = MainTab::List;
                                         }
                                         if sidebar_row(
                                             ui,
@@ -545,6 +552,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             p,
                                         ) {
                                             app.sidebar_filter = SidebarFilter::Tomorrow;
+                                            app.active_tab = MainTab::List;
                                         }
                                         if sidebar_row(
                                             ui,
@@ -557,6 +565,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             p,
                                         ) {
                                             app.sidebar_filter = SidebarFilter::Overdue;
+                                            app.active_tab = MainTab::List;
                                         }
                                         if sidebar_row(
                                             ui,
@@ -569,6 +578,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             p,
                                         ) {
                                             app.sidebar_filter = SidebarFilter::AllTasks;
+                                            app.active_tab = MainTab::List;
                                         }
                                         if sidebar_row(
                                             ui,
@@ -581,6 +591,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             p,
                                         ) {
                                             app.sidebar_filter = SidebarFilter::Archive;
+                                            app.active_tab = MainTab::List;
                                         }
 
                                 ui.add_space(8.0);
@@ -700,6 +711,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                     );
                                     if row_resp.clicked() {
                                         app.sidebar_filter = SidebarFilter::List(list.id.clone());
+                                        app.active_tab = MainTab::List;
                                     }
                                     row_resp.context_menu(|ui| {
                                         if ui
@@ -3529,69 +3541,355 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
 
     ui.add_space(10.0);
 
-    // Inline Quick-Add Bar inside List View (Linear / Things 3 frictionless capture)
+    // Inline Quick-Add Bar inside List View (NLP + manual Date / Time / Repeat / Priority pickers)
     if app.sidebar_filter != SidebarFilter::Archive {
+        let has_manual_overrides = app.inline_list_date.is_some()
+            || app.inline_list_time.is_some()
+            || app.inline_list_recurrence != TaskRecurrence::None
+            || app.inline_list_priority.is_some();
+        let is_zh = i18n.is_zh();
+        let tomorrow = today + Duration::days(1);
+
         egui::Frame::NONE
             .fill(p.card_bg)
-            .stroke(Stroke::new(1.0_f32, p.hairline))
+            .stroke(Stroke::new(
+                1.0_f32,
+                if app.inline_list_manual_open || has_manual_overrides {
+                    Palette::with_alpha(p.accent, 0.45)
+                } else {
+                    p.hairline
+                },
+            ))
             .corner_radius(CornerRadius::same(11))
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
+                let mut submit_inline = false;
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     let (pr, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                     paint_icon(ui.painter(), pr, Icon::Plus, p.accent);
+                    let toggle_lbl = if has_manual_overrides {
+                        i18n.pick("已设选项", "Options ●")
+                    } else if app.inline_list_manual_open {
+                        i18n.pick("收起选项", "Hide")
+                    } else {
+                        i18n.pick("日期/时间/重复", "Date / Time")
+                    };
+                    let right_reserved = if is_zh { 166.0 } else { 154.0 };
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut app.inline_list_quick_add)
                             .frame(false)
-                            .desired_width(ui.available_width() - 62.0)
+                            .desired_width((ui.available_width() - right_reserved).max(120.0))
                             .hint_text(i18n.pick(
-                                "添加任务（支持自然语言，如：明天下午3点开会 #工作 !高）...",
-                                "Add a task (e.g. Review docs tomorrow at 3pm #Work !high)...",
+                                "添加任务（支持 14:30+开会、2027年3月15日、每周一，或右侧手动选）...",
+                                "Add a task (e.g. 14:30+Standup, 2027-03-15, every Mon)...",
                             )),
                     );
-                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let clicked = ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(i18n.pick("添加", "Add"))
-                                    .size(12.0)
-                                    .color(p.accent)
-                                    .strong(),
-                            )
-                            .fill(p.accent_soft)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(7)),
-                        )
-                        .clicked();
-                    if (enter || clicked) && !app.inline_list_quick_add.trim().is_empty() {
-                        let raw = app.inline_list_quick_add.trim().to_string();
-                        app.inline_list_quick_add.clear();
-                        let default_date = match &app.sidebar_filter {
-                            SidebarFilter::Today => Some(today),
-                            SidebarFilter::Tomorrow => Some(today + Duration::days(1)),
-                            _ => None,
-                        };
-                        let fallback_list = match &app.sidebar_filter {
-                            SidebarFilter::List(id) => Some(id.clone()),
-                            _ => None,
-                        };
-                        if app
-                            .cache
-                            .add_task_from_quick_text(
-                                &raw,
-                                today,
-                                fallback_list,
-                                default_date,
-                                None,
-                                platform::has_saved_tokens(),
-                            )
-                            .is_some()
-                        {
-                            app.save_cache();
-                            app.trigger_sync();
-                        }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit_inline = true;
+                    }
+                    if compact_chip_button(
+                        ui,
+                        Some(Icon::Calendar),
+                        toggle_lbl,
+                        24.0,
+                        11.0,
+                        if app.inline_list_manual_open || has_manual_overrides {
+                            p.accent_soft
+                        } else {
+                            p.sidebar_bg
+                        },
+                        p.card_hover,
+                        if app.inline_list_manual_open || has_manual_overrides {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        },
+                        Stroke::new(
+                            1.0_f32,
+                            if app.inline_list_manual_open || has_manual_overrides {
+                                Palette::with_alpha(p.accent, 0.38)
+                            } else {
+                                p.hairline
+                            },
+                        ),
+                    )
+                    .clicked()
+                    {
+                        app.inline_list_manual_open = !app.inline_list_manual_open;
+                    }
+                    if compact_chip_button(
+                        ui,
+                        None,
+                        i18n.pick("添加", "Add"),
+                        24.0,
+                        12.0,
+                        p.accent_soft,
+                        Palette::with_alpha(p.accent, 0.24),
+                        p.accent,
+                        Stroke::NONE,
+                    )
+                    .clicked()
+                    {
+                        submit_inline = true;
                     }
                 });
+
+                if app.inline_list_manual_open || has_manual_overrides {
+                    ui.add_space(7.0);
+                    paint_hairline(ui, p.hairline);
+                    ui.add_space(7.0);
+
+                    // Row 1: Date (Today / Tomorrow / Date Picker / No Date) + Time (Now / Time Picker / No Time)
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.label(
+                            RichText::new(i18n.pick("日期", "Date"))
+                                .size(11.0)
+                                .color(p.muted),
+                        );
+                        let is_today = app.inline_list_date == Some(today);
+                        if compact_chip_button(
+                            ui,
+                            None,
+                            i18n.today(),
+                            24.0,
+                            11.5,
+                            if is_today { p.accent_soft } else { p.sidebar_bg },
+                            p.card_hover,
+                            if is_today { p.accent } else { p.text_secondary },
+                            Stroke::new(
+                                1.0_f32,
+                                if is_today {
+                                    Palette::with_alpha(p.accent, 0.42)
+                                } else {
+                                    p.hairline
+                                },
+                            ),
+                        )
+                        .clicked()
+                        {
+                            app.inline_list_date = if is_today { None } else { Some(today) };
+                        }
+                        let is_tmrw = app.inline_list_date == Some(tomorrow);
+                        if compact_chip_button(
+                            ui,
+                            None,
+                            i18n.tomorrow(),
+                            24.0,
+                            11.5,
+                            if is_tmrw { p.accent_soft } else { p.sidebar_bg },
+                            p.card_hover,
+                            if is_tmrw { p.accent } else { p.text_secondary },
+                            Stroke::new(
+                                1.0_f32,
+                                if is_tmrw {
+                                    Palette::with_alpha(p.accent, 0.42)
+                                } else {
+                                    p.hairline
+                                },
+                            ),
+                        )
+                        .clicked()
+                        {
+                            app.inline_list_date = if is_tmrw { None } else { Some(tomorrow) };
+                        }
+                        date_picker_popup_button(
+                            ui,
+                            "list_inline_date",
+                            &mut app.inline_list_date,
+                            true,
+                            is_zh,
+                            p,
+                        );
+                        if app.inline_list_date.is_some()
+                            && compact_chip_button(
+                                ui,
+                                None,
+                                i18n.pick("无日期", "Clear"),
+                                24.0,
+                                11.0,
+                                Color32::TRANSPARENT,
+                                p.card_hover,
+                                p.muted,
+                                Stroke::new(1.0_f32, p.hairline),
+                            )
+                            .clicked()
+                        {
+                            app.inline_list_date = None;
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(i18n.pick("时间", "Time"))
+                                .size(11.0)
+                                .color(p.muted),
+                        );
+                        if compact_chip_button(
+                            ui,
+                            None,
+                            i18n.pick("当前时间", "Now"),
+                            24.0,
+                            11.5,
+                            p.sidebar_bg,
+                            p.card_hover,
+                            p.text_secondary,
+                            Stroke::new(1.0_f32, p.hairline),
+                        )
+                        .clicked()
+                        {
+                            let now = Local::now().time();
+                            app.inline_list_time =
+                                NaiveTime::from_hms_opt(now.hour(), now.minute(), 0);
+                        }
+                        time_picker_popup_button(
+                            ui,
+                            "list_inline_time",
+                            &mut app.inline_list_time,
+                            i18n.pick("不设时间", "No time"),
+                            is_zh,
+                            p,
+                        );
+                        if app.inline_list_time.is_some()
+                            && compact_chip_button(
+                                ui,
+                                None,
+                                i18n.pick("不设时间", "Clear"),
+                                24.0,
+                                11.0,
+                                Color32::TRANSPARENT,
+                                p.card_hover,
+                                p.muted,
+                                Stroke::new(1.0_f32, p.hairline),
+                            )
+                            .clicked()
+                        {
+                            app.inline_list_time = None;
+                        }
+                    });
+
+                    ui.add_space(5.0);
+                    // Row 2: Repeat + Priority
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.label(
+                            RichText::new(i18n.pick("重复", "Repeat"))
+                                .size(11.0)
+                                .color(p.muted),
+                        );
+                        for rec in TaskRecurrence::ALL.iter().copied() {
+                            let active = app.inline_list_recurrence == rec;
+                            if compact_chip_button(
+                                ui,
+                                if rec != TaskRecurrence::None {
+                                    Some(Icon::Repeat)
+                                } else {
+                                    None
+                                },
+                                rec.label(is_zh),
+                                22.0,
+                                11.0,
+                                if active { p.accent_soft } else { p.sidebar_bg },
+                                p.card_hover,
+                                if active { p.accent } else { p.text_secondary },
+                                Stroke::new(
+                                    1.0_f32,
+                                    if active {
+                                        Palette::with_alpha(p.accent, 0.42)
+                                    } else {
+                                        p.hairline
+                                    },
+                                ),
+                            )
+                            .clicked()
+                            {
+                                app.inline_list_recurrence = rec;
+                            }
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(i18n.pick("优先级", "Priority"))
+                                .size(11.0)
+                                .color(p.muted),
+                        );
+                        for prio in TaskPriority::ALL.iter().copied() {
+                            let active = app.inline_list_priority == Some(prio);
+                            let pc = priority_color(prio, p);
+                            if compact_chip_button(
+                                ui,
+                                None,
+                                i18n.priority_label(prio),
+                                22.0,
+                                11.0,
+                                if active {
+                                    Palette::with_alpha(pc, 0.16)
+                                } else {
+                                    p.sidebar_bg
+                                },
+                                p.card_hover,
+                                if active { pc } else { p.text_secondary },
+                                Stroke::new(
+                                    1.0_f32,
+                                    if active {
+                                        Palette::with_alpha(pc, 0.45)
+                                    } else {
+                                        p.hairline
+                                    },
+                                ),
+                            )
+                            .clicked()
+                            {
+                                app.inline_list_priority =
+                                    if active { None } else { Some(prio) };
+                            }
+                        }
+                    });
+                }
+
+                if submit_inline && !app.inline_list_quick_add.trim().is_empty() {
+                    let raw = app.inline_list_quick_add.trim().to_string();
+                    app.inline_list_quick_add.clear();
+                    let default_date = match &app.sidebar_filter {
+                        SidebarFilter::Today => Some(today),
+                        SidebarFilter::Tomorrow => Some(today + Duration::days(1)),
+                        _ => None,
+                    };
+                    let fallback_list = match &app.sidebar_filter {
+                        SidebarFilter::List(id) => Some(id.clone()),
+                        _ => None,
+                    };
+                    let manual_rec = if app.inline_list_recurrence != TaskRecurrence::None {
+                        Some(app.inline_list_recurrence)
+                    } else {
+                        None
+                    };
+                    if app
+                        .cache
+                        .add_task_from_quick_text_with_overrides(
+                            &raw,
+                            today,
+                            fallback_list,
+                            default_date,
+                            None,
+                            app.inline_list_date,
+                            app.inline_list_time,
+                            manual_rec,
+                            app.inline_list_priority,
+                            platform::has_saved_tokens(),
+                        )
+                        .is_some()
+                    {
+                        app.inline_list_date = None;
+                        app.inline_list_time = None;
+                        app.inline_list_recurrence = TaskRecurrence::None;
+                        app.inline_list_priority = None;
+                        app.save_cache();
+                        app.trigger_sync();
+                    }
+                }
             });
         ui.add_space(6.0);
     }
@@ -3919,7 +4217,11 @@ fn render_task_card(
                                         i18n.pick("明天", "Tmrw").to_string()
                                     }
                                 } else {
-                                    let mut s = d.format("%m-%d").to_string();
+                                    let mut s = if d.year() != today.year() {
+                                        d.format("%Y-%m-%d").to_string()
+                                    } else {
+                                        d.format("%m-%d").to_string()
+                                    };
                                     if let Some(rt) = task.reminder_time {
                                         s.push_str(&format!(" {}", rt.format("%H:%M")));
                                     }
@@ -3930,6 +4232,23 @@ fn render_task_card(
                                     None,
                                     &date_lbl,
                                     if overdue { p.danger } else { p.accent },
+                                );
+                            } else if let Some(rt) = task.reminder_time {
+                                soft_badge(
+                                    ui,
+                                    Some(Icon::Clock),
+                                    &rt.format("%H:%M").to_string(),
+                                    p.accent,
+                                );
+                            }
+
+                            // 1b. Prominent Recurrence pill right on the main row (never hidden behind notes!)
+                            if task.recurrence != TaskRecurrence::None {
+                                soft_badge(
+                                    ui,
+                                    Some(Icon::Repeat),
+                                    task.recurrence.label(i18n.is_zh()),
+                                    p.accent,
                                 );
                             }
 
@@ -4036,11 +4355,10 @@ fn render_task_card(
                         });
                     });
 
-                    // Compact optional second line ONLY when note / recurrence / source / subtasks exist
+                    // Compact optional second line ONLY when note / source / subtasks exist
                     let note_excerpt = strip_metadata_from_notes(task.notes.as_deref())
                         .and_then(|s| s.lines().find(|l| !l.trim().is_empty()).map(str::to_string));
                     let has_secondary = note_excerpt.is_some()
-                        || task.recurrence != TaskRecurrence::None
                         || !subtasks.is_empty()
                         || task.assignment_source.is_some();
                     if has_secondary {
@@ -4052,13 +4370,6 @@ fn render_task_card(
                                         RichText::new(excerpt).size(11.0).color(p.muted),
                                     )
                                     .truncate(),
-                                );
-                            }
-                            if task.recurrence != TaskRecurrence::None {
-                                ui.label(
-                                    RichText::new(task.recurrence.label(i18n.is_zh()))
-                                        .size(10.5)
-                                        .color(p.accent),
                                 );
                             }
                             if !subtasks.is_empty() {
@@ -4137,28 +4448,101 @@ fn render_task_card(
 
 fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: NaiveDate) {
     let i18n = app.i18n();
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(RichText::new(i18n.tab_board()).size(22.0).strong().color(p.text));
-        ui.label(
-            RichText::new(i18n.pick(
-                "按高 / 中 / 低优先级分组管理，支持直接拖拽卡片或点击箭头切换优先级",
-                "Organize tasks across High / Medium / Low priorities — drag cards across columns or use arrows",
-            ))
-            .size(12.0)
-            .color(p.muted),
-        );
+    let is_zh = i18n.is_zh();
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(i18n.tab_board()).size(22.0).strong().color(p.text));
+            ui.label(
+                RichText::new(i18n.pick(
+                    "新任务默认「中」，支持 !高/!低、详情或拖拽修改（无标记时按四象限 Q1→高 / Q4→低推导）",
+                    "New tasks default to Medium — drag cards, use arrows, or !high/!low (syncs across devices)",
+                ))
+                .size(11.5)
+                .color(p.muted),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let scope_filtered = !app.board_show_all_active;
+            if compact_chip_button(
+                ui,
+                None,
+                i18n.pick("当前筛选", "Current Filter"),
+                24.0,
+                11.5,
+                if scope_filtered { p.accent_soft } else { p.card_bg },
+                p.card_hover,
+                if scope_filtered { p.accent } else { p.text_secondary },
+                Stroke::new(
+                    1.0_f32,
+                    if scope_filtered {
+                        Palette::with_alpha(p.accent, 0.42)
+                    } else {
+                        p.hairline
+                    },
+                ),
+            )
+            .clicked()
+            {
+                app.board_show_all_active = false;
+            }
+            let scope_all = app.board_show_all_active;
+            if compact_chip_button(
+                ui,
+                None,
+                i18n.pick("全部活跃任务", "All Active"),
+                24.0,
+                11.5,
+                if scope_all { p.accent_soft } else { p.card_bg },
+                p.card_hover,
+                if scope_all { p.accent } else { p.text_secondary },
+                Stroke::new(
+                    1.0_f32,
+                    if scope_all {
+                        Palette::with_alpha(p.accent, 0.42)
+                    } else {
+                        p.hairline
+                    },
+                ),
+            )
+            .clicked()
+            {
+                app.board_show_all_active = true;
+            }
+        });
     });
     ui.add_space(10.0);
 
-    let all_items: Vec<TaskItem> = filtered_tasks(app, today)
-        .into_iter()
-        .filter(|t| t.is_active())
-        .cloned()
-        .collect();
+    let all_items: Vec<TaskItem> = if app.board_show_all_active {
+        let q = app.search_query.trim().to_lowercase();
+        app.cache
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.is_active()
+                    && t.parent_id.is_none()
+                    && (q.is_empty()
+                        || t.title.to_lowercase().contains(&q)
+                        || t.notes
+                            .as_deref()
+                            .is_some_and(|n| n.to_lowercase().contains(&q)))
+            })
+            .cloned()
+            .collect()
+    } else {
+        filtered_tasks(app, today)
+            .into_iter()
+            .filter(|t| t.is_active() && t.parent_id.is_none())
+            .cloned()
+            .collect()
+    };
 
     let col_h = (ui.available_height() - 6.0).max(240.0);
-    let pointer_pos = ui.ctx().pointer_interact_pos();
+    let pointer_pos = ui
+        .ctx()
+        .pointer_latest_pos()
+        .or_else(|| ui.ctx().pointer_interact_pos());
     let pointer_down = ui.input(|i| i.pointer.primary_down());
     let dragging_id = app.board_drag_task_id.clone();
 
@@ -4216,6 +4600,7 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
 
                     egui::ScrollArea::vertical()
                         .id_salt(("board_col", idx))
+                        .drag_to_scroll(false)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 7.0;
                             if col_items.is_empty() && !is_drop_target {
@@ -4235,8 +4620,9 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                                     .enumerate()
                                     .find(|(_, l)| l.id == task.list_id)
                                     .map(|(li, l)| (l.title.clone(), list_dot_color(li, p)));
+                                let mut child_acted = false;
 
-                                egui::Frame::NONE
+                                let card_resp = egui::Frame::NONE
                                     .fill(if is_being_dragged {
                                         Palette::with_alpha(p.card_bg, 0.45)
                                     } else {
@@ -4273,6 +4659,7 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                                             );
                                             if grip_resp.drag_started() {
                                                 started_drag_id = Some(task.id.clone());
+                                                child_acted = true;
                                             }
                                             if grip_resp.hovered() {
                                                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -4285,6 +4672,7 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                                                 p.accent,
                                                 18.0,
                                             ) {
+                                                child_acted = true;
                                                 app.toggle_task_complete(&task.id, 5);
                                             }
                                             let title_resp = ui.add(
@@ -4302,10 +4690,13 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                                             );
                                             if title_resp.drag_started() {
                                                 started_drag_id = Some(task.id.clone());
+                                                child_acted = true;
                                             } else if title_resp.clicked() {
+                                                child_acted = true;
                                                 app.edit_draft =
                                                     Some(TaskEditDraft::from_task(task));
                                                 app.event_edit_draft = None;
+                                                app.readonly_event_detail = None;
                                                 app.subtask_input.clear();
                                             }
                                         });
@@ -4317,10 +4708,15 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                                                 soft_badge(ui, None, lname, lcol);
                                             }
                                             if let Some(d) = task.due_date {
+                                                let dlbl = if d.year() != today.year() {
+                                                    d.format("%Y-%m-%d").to_string()
+                                                } else {
+                                                    d.format("%m-%d").to_string()
+                                                };
                                                 soft_badge(
                                                     ui,
                                                     Some(Icon::Calendar),
-                                                    &d.format("%m-%d").to_string(),
+                                                    &dlbl,
                                                     if task.is_overdue(today) {
                                                         p.danger
                                                     } else {
@@ -4332,7 +4728,7 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                                                 soft_badge(
                                                     ui,
                                                     Some(Icon::Repeat),
-                                                    task.recurrence.label(i18n.is_zh()),
+                                                    task.recurrence.label(is_zh),
                                                     p.accent,
                                                 );
                                             }
@@ -4350,11 +4746,14 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                                                         )
                                                         .clicked()
                                                     {
-                                                        app.cache.set_task_priority(
+                                                        child_acted = true;
+                                                        app.cache.set_task_priority_synced(
                                                             &task.id,
                                                             TaskPriority::ALL[idx + 1],
+                                                            platform::has_saved_tokens(),
                                                         );
                                                         app.save_cache();
+                                                        app.trigger_sync();
                                                     }
                                                     if idx > 0
                                                         && icon_button(
@@ -4367,16 +4766,32 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                                                         )
                                                         .clicked()
                                                     {
-                                                        app.cache.set_task_priority(
+                                                        child_acted = true;
+                                                        app.cache.set_task_priority_synced(
                                                             &task.id,
                                                             TaskPriority::ALL[idx - 1],
+                                                            platform::has_saved_tokens(),
                                                         );
                                                         app.save_cache();
+                                                        app.trigger_sync();
                                                     }
                                                 },
                                             );
                                         });
                                     });
+
+                                if !child_acted {
+                                    let surface =
+                                        card_resp.response.interact(Sense::click_and_drag());
+                                    if surface.drag_started() {
+                                        started_drag_id = Some(task.id.clone());
+                                    } else if surface.clicked() {
+                                        app.edit_draft = Some(TaskEditDraft::from_task(task));
+                                        app.event_edit_draft = None;
+                                        app.readonly_event_detail = None;
+                                        app.subtask_input.clear();
+                                    }
+                                }
                             }
                             if is_drop_target {
                                 egui::Frame::NONE
@@ -4452,7 +4867,11 @@ fn render_board_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                             .find(|t| t.id == drag_id)
                             .map(|t| t.priority);
                         if current_prio != Some(target_prio) {
-                            app.cache.set_task_priority(&drag_id, target_prio);
+                            app.cache.set_task_priority_synced(
+                                &drag_id,
+                                target_prio,
+                                platform::has_saved_tokens(),
+                            );
                             app.save_cache();
                             app.trigger_sync();
                         }
@@ -4795,13 +5214,18 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                         }
                         app.trigger_sync();
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new(i18n.today()).size(12.0).color(p.text))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE),
-                        )
-                        .clicked()
+                    if compact_chip_button(
+                        ui,
+                        None,
+                        i18n.today(),
+                        24.0,
+                        12.0,
+                        Color32::TRANSPARENT,
+                        p.card_hover,
+                        p.text,
+                        Stroke::NONE,
+                    )
+                    .clicked()
                     {
                         app.main_calendar_month =
                             NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
@@ -4832,6 +5256,23 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                     }
                 });
             });
+
+        let mut jump_date = Some(app.main_selected_date);
+        if date_picker_popup_button(
+            ui,
+            "main_calendar_jump",
+            &mut jump_date,
+            false,
+            i18n.is_zh(),
+            p,
+        ) {
+            if let Some(d) = jump_date {
+                app.main_selected_date = d;
+                app.main_calendar_month =
+                    NaiveDate::from_ymd_opt(d.year(), d.month(), 1).unwrap_or(d);
+                app.trigger_sync();
+            }
+        }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.allocate_ui_with_layout(
@@ -5924,28 +6365,65 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
             );
             ui.add(egui::TextEdit::singleline(&mut draft.due_text).desired_width(f32::INFINITY));
             let today = Local::now().date_naive();
+            let is_zh = i18n.is_zh();
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 if ui.small_button(i18n.today()).clicked() {
                     draft.due_text = today.format("%Y-%m-%d").to_string();
                 }
                 if ui.small_button(i18n.tomorrow()).clicked() {
                     draft.due_text = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
                 }
-                if ui.small_button("+7d").clicked() {
-                    draft.due_text = (today + Duration::days(7)).format("%Y-%m-%d").to_string();
+                let mut cur_d = NaiveDate::parse_from_str(draft.due_text.trim(), "%Y-%m-%d").ok();
+                if date_picker_popup_button(
+                    ui,
+                    "task_detail_date",
+                    &mut cur_d,
+                    true,
+                    is_zh,
+                    p,
+                ) {
+                    draft.due_text = cur_d
+                        .map(|d| d.format("%Y-%m-%d").to_string())
+                        .unwrap_or_default();
                 }
-                if ui.small_button(i18n.pick("清除", "Clear")).clicked() {
+                if ui.small_button(i18n.pick("无日期", "Clear")).clicked() {
                     draft.due_text.clear();
                 }
             });
 
             ui.add_space(8.0);
             ui.label(
-                RichText::new(i18n.pick("提醒时间 (HH:MM，存入备注)", "Reminder Time (HH:MM)"))
+                RichText::new(i18n.pick("提醒时间 (HH:MM，可选，随备注同步)", "Reminder Time (HH:MM, optional)"))
                     .size(11.5)
                     .color(p.muted),
             );
             ui.add(egui::TextEdit::singleline(&mut draft.time_text).desired_width(f32::INFINITY));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ui.small_button(i18n.pick("当前时间", "Now")).clicked() {
+                    let now = Local::now().time();
+                    draft.time_text = format!("{:02}:{:02}", now.hour(), now.minute());
+                }
+                let mut cur_t = NaiveTime::parse_from_str(draft.time_text.trim(), "%H:%M").ok();
+                if time_picker_popup_button(
+                    ui,
+                    "task_detail_time",
+                    &mut cur_t,
+                    i18n.pick("不设时间", "No time"),
+                    is_zh,
+                    p,
+                ) {
+                    draft.time_text = cur_t
+                        .map(|t| t.format("%H:%M").to_string())
+                        .unwrap_or_default();
+                }
+                if !draft.time_text.trim().is_empty()
+                    && ui.small_button(i18n.pick("不设时间", "Clear")).clicked()
+                {
+                    draft.time_text.clear();
+                }
+            });
 
             ui.add_space(8.0);
             ui.label(
@@ -6408,15 +6886,27 @@ fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette
             );
             ui.add(egui::TextEdit::singleline(&mut draft.date_text).desired_width(f32::INFINITY));
             let today = Local::now().date_naive();
+            let is_zh = i18n.is_zh();
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 if ui.small_button(i18n.today()).clicked() {
                     draft.date_text = today.format("%Y-%m-%d").to_string();
                 }
                 if ui.small_button(i18n.tomorrow()).clicked() {
                     draft.date_text = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
                 }
-                if ui.small_button("+7d").clicked() {
-                    draft.date_text = (today + Duration::days(7)).format("%Y-%m-%d").to_string();
+                let mut cur_d = NaiveDate::parse_from_str(draft.date_text.trim(), "%Y-%m-%d").ok();
+                if date_picker_popup_button(
+                    ui,
+                    "event_detail_date",
+                    &mut cur_d,
+                    false,
+                    is_zh,
+                    p,
+                ) {
+                    if let Some(d) = cur_d {
+                        draft.date_text = d.format("%Y-%m-%d").to_string();
+                    }
                 }
             });
 
@@ -6438,6 +6928,19 @@ fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette
                         egui::TextEdit::singleline(&mut draft.start_time_text)
                             .desired_width(f32::INFINITY),
                     );
+                    let mut st =
+                        NaiveTime::parse_from_str(draft.start_time_text.trim(), "%H:%M").ok();
+                    if time_picker_popup_button(
+                        &mut cols[0],
+                        "event_detail_start",
+                        &mut st,
+                        i18n.pick("清除", "Clear"),
+                        is_zh,
+                        p,
+                    ) {
+                        draft.start_time_text =
+                            st.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+                    }
                     cols[1].label(
                         RichText::new(i18n.pick("结束时间 (HH:MM)", "End (HH:MM)"))
                             .size(11.5)
@@ -6447,6 +6950,19 @@ fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette
                         egui::TextEdit::singleline(&mut draft.end_time_text)
                             .desired_width(f32::INFINITY),
                     );
+                    let mut et =
+                        NaiveTime::parse_from_str(draft.end_time_text.trim(), "%H:%M").ok();
+                    if time_picker_popup_button(
+                        &mut cols[1],
+                        "event_detail_end",
+                        &mut et,
+                        i18n.pick("清除", "Clear"),
+                        is_zh,
+                        p,
+                    ) {
+                        draft.end_time_text =
+                            et.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+                    }
                 });
             }
 

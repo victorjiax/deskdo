@@ -5,6 +5,8 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike, Weekday};
 pub struct ParsedQuickAdd {
     pub clean_title: String,
     pub due_date: Option<NaiveDate>,
+    /// True only when the user text itself contained an explicit date expression.
+    pub date_explicit: bool,
     pub time: Option<NaiveTime>,
     pub list_hint: Option<String>,
     pub priority: Option<TaskPriority>,
@@ -13,12 +15,14 @@ pub struct ParsedQuickAdd {
 }
 
 /// 100% local, zero-latency natural language parser supporting Chinese, English,
-/// no-space dates/times (`明天14:30开会`, `明早`, `明晚8点`, `3天后`, `12-30`),
+/// far-future dates (`2027年3月15日`, `2027-06-01`, `2027.5.1`, `明年5月1日`, `下个月10号`, `2周后`, `3个月后`),
+/// no-space dates/times (`明天14:30开会`, `14:30+开会`, `明早`, `明晚8点`, `3天后`, `12-30`),
 /// recurrence (`每天`, `每周五`, `工作日`, `每月`), `#list` selection, `!priority`,
 /// and `!q1..q4` quadrant tags (with or without leading spaces).
 pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
     let mut text = input.trim().to_string();
     let mut due_date: Option<NaiveDate> = None;
+    let mut date_explicit = false;
     let mut time: Option<NaiveTime> = None;
     let mut list_hint: Option<String> = None;
     let mut priority: Option<TaskPriority> = None;
@@ -48,12 +52,14 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         text = cleaned;
         recurrence = Some(rec);
         if due_date.is_none() {
-            due_date = rec_date;
+            if let Some(d) = rec_date {
+                due_date = Some(d);
+                date_explicit = true;
+            }
         }
     }
 
     // 5. Extract colloquial Chinese combined date+period (`明早`/`明晚`/`今早`/`今晚`)
-    //    Runs BEFORE separate date/time extractors so `明晚8点聚餐` sets BOTH tomorrow AND 20:00!
     let mut fallback_colloquial_time: Option<NaiveTime> = None;
     let mut force_pm_from_colloquial = false;
     if due_date.is_none() {
@@ -61,60 +67,83 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         {
             text = cleaned;
             due_date = Some(d);
+            date_explicit = true;
             fallback_colloquial_time = Some(default_t);
             force_pm_from_colloquial = is_pm;
         }
     }
 
-    // 6. Extract explicit ISO / slash dates (`YYYY-MM-DD`, `YYYY/MM/DD`)
+    // 6. Extract explicit full dates (`YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`, `YYYY年M月D日`, `明年M月D日`, `后年M月D日`)
+    if due_date.is_none() {
+        if let Some((cleaned, d)) = extract_cn_year_month_day(&text, today) {
+            text = cleaned;
+            due_date = Some(d);
+            date_explicit = true;
+        }
+    }
     if due_date.is_none() {
         if let Some((cleaned, d)) = extract_ymd_date(&text) {
             text = cleaned;
             due_date = Some(d);
+            date_explicit = true;
         }
     }
 
-    // 7. Extract Chinese month-day (`12月28日` / `12月28号` / `12月28`)
+    // 7. Extract relative months/weeks (`下个月10号`, `下月5日`, `3个月后`, `2周后`, `in 2 weeks`, `in 3 months`)
+    if due_date.is_none() {
+        if let Some((cleaned, d)) = extract_far_relative_date(&text, today) {
+            text = cleaned;
+            due_date = Some(d);
+            date_explicit = true;
+        }
+    }
+
+    // 8. Extract Chinese month-day (`12月28日` / `12月28号` / `12月28`)
     if due_date.is_none() {
         if let Some((cleaned, d)) = extract_cn_month_day(&text, today) {
             text = cleaned;
             due_date = Some(d);
+            date_explicit = true;
         }
     }
 
-    // 8. Extract `N天后` / `三天后` / `in N days`
+    // 9. Extract `N天后` / `三天后` / `in N days`
     if due_date.is_none() {
         if let Some((cleaned, d)) = extract_relative_days_offset(&text, today) {
             text = cleaned;
             due_date = Some(d);
+            date_explicit = true;
         }
     }
 
-    // 9. Extract short month-day (`12-30`, `12.30`, `12/30`) without colliding with versions (`0.4.1`)
+    // 10. Extract short month-day (`12-30`, `12.30`, `12/30`) without colliding with versions (`0.4.1`)
     if due_date.is_none() {
         if let Some((cleaned, d)) = extract_short_month_day(&text, today) {
             text = cleaned;
             due_date = Some(d);
+            date_explicit = true;
         }
     }
 
-    // 10. Extract Chinese relative & weekday dates (`今天`, `明天`, `后天`, `大后天`, `下周五`, `周三`)
+    // 11. Extract Chinese relative & weekday dates (`今天`, `明天`, `后天`, `大后天`, `下下周三`, `下周五`, `周三`)
     if due_date.is_none() {
         if let Some((cleaned, d)) = extract_cn_relative_date(&text, today) {
             text = cleaned;
             due_date = Some(d);
+            date_explicit = true;
         }
     }
 
-    // 11. Extract English relative & weekday dates (`today`, `tomorrow`, `next fri`)
+    // 12. Extract English relative & weekday dates (`today`, `tomorrow`, `next fri`)
     if due_date.is_none() {
         if let Some((cleaned, d)) = extract_en_relative_date(&text, today) {
             text = cleaned;
             due_date = Some(d);
+            date_explicit = true;
         }
     }
 
-    // 12. Extract Chinese time expressions (`下午3点半`, `8点`, `上午9点15分`)
+    // 13. Extract Chinese time expressions (`下午3点半`, `8点`, `上午9点15分`)
     if time.is_none() {
         if let Some((cleaned, mut t)) = extract_cn_time(&text) {
             if force_pm_from_colloquial && t.hour() < 12 {
@@ -127,7 +156,7 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         }
     }
 
-    // 13. Extract inline 24h time (`14:30`, `14：30`, even with NO spaces like `明天14:30开会`)
+    // 14. Extract inline 24h time (`14:30`, `14：30`, even with NO spaces like `明天14:30开会` or `14:30+开会`)
     if time.is_none() {
         if let Some((cleaned, mut t)) = extract_inline_24h_time(&text) {
             if force_pm_from_colloquial && t.hour() < 12 {
@@ -140,7 +169,7 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         }
     }
 
-    // 14. Extract English am/pm time expressions (`9am`, `3:30pm`, `at 3 pm`)
+    // 15. Extract English am/pm time expressions (`9am`, `3:30pm`, `at 3 pm`)
     if time.is_none() {
         if let Some((cleaned, t)) = extract_en_ampm_time(&text) {
             text = cleaned;
@@ -159,7 +188,16 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         due_date = Some(today);
     }
 
-    let clean_title = collapse_whitespace(&text);
+    // Strip any leading connector (`+` / `＋`) left over from `时间+事项` inputs like `14:30+开会`
+    let mut clean_title = collapse_whitespace(&text);
+    if (due_date.is_some() || time.is_some())
+        && (clean_title.starts_with('+') || clean_title.starts_with('＋'))
+    {
+        clean_title = clean_title
+            .trim_start_matches(['+', '＋'])
+            .trim()
+            .to_string();
+    }
     let clean_title = if clean_title.is_empty() {
         input.trim().to_string()
     } else {
@@ -169,6 +207,7 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
     ParsedQuickAdd {
         clean_title,
         due_date,
+        date_explicit,
         time,
         list_hint,
         priority,
@@ -390,6 +429,171 @@ fn extract_cn_colloquial_date_period(
     None
 }
 
+fn add_months_clamped(base: NaiveDate, months: i32) -> Option<NaiveDate> {
+    let total = base.year() * 12 + (base.month() as i32 - 1) + months;
+    let y = total.div_euclid(12);
+    let m = (total.rem_euclid(12) + 1) as u32;
+    for d in (1..=base.day()).rev() {
+        if let Some(dt) = NaiveDate::from_ymd_opt(y, m, d) {
+            return Some(dt);
+        }
+    }
+    NaiveDate::from_ymd_opt(y, m, 1)
+}
+
+/// Extracts `2027年3月15日`, `2027年3月15号`, `2027年3月15`, `明年5月1日`, `后年1月1号`.
+fn extract_cn_year_month_day(input: &str, today: NaiveDate) -> Option<(String, NaiveDate)> {
+    // 1. Relative year prefix: `明年M月D日` / `后年M月D日`
+    for (kw, y_off) in [("明年", 1i32), ("后年", 2i32)] {
+        if let Some(pos) = input.find(kw) {
+            let after = &input[pos + kw.len()..];
+            if let Some((m, d, consumed)) = parse_leading_cn_month_day(after) {
+                if let Some(date) = NaiveDate::from_ymd_opt(today.year() + y_off, m, d) {
+                    return Some((remove_span(input, pos, kw.len() + consumed), date));
+                }
+            }
+        }
+    }
+    // 2. Explicit 4-digit year: `YYYY年M月D[日|号]`
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        if bytes[i].is_ascii_digit()
+            && (i == 0 || !bytes[i - 1].is_ascii_digit())
+            && bytes[i + 1].is_ascii_digit()
+            && bytes[i + 2].is_ascii_digit()
+            && bytes[i + 3].is_ascii_digit()
+            && input[i + 4..].starts_with('年')
+        {
+            if let Ok(year) = input[i..i + 4].parse::<i32>() {
+                let after_year = &input[i + 4 + '年'.len_utf8()..];
+                if let Some((m, d, consumed)) = parse_leading_cn_month_day(after_year) {
+                    if let Some(date) = NaiveDate::from_ymd_opt(year, m, d) {
+                        let span_len = 4 + '年'.len_utf8() + consumed;
+                        return Some((remove_span(input, i, span_len), date));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_leading_cn_month_day(s: &str) -> Option<(u32, u32, usize)> {
+    let bytes = s.as_bytes();
+    let mut m_end = 0;
+    while m_end < bytes.len() && bytes[m_end].is_ascii_digit() && m_end < 2 {
+        m_end += 1;
+    }
+    if m_end == 0 || !s[m_end..].starts_with('月') {
+        return None;
+    }
+    let m: u32 = s[..m_end].parse().ok()?;
+    let d_start = m_end + '月'.len_utf8();
+    let mut d_end = d_start;
+    while d_end < bytes.len() && bytes[d_end].is_ascii_digit() && d_end - d_start < 2 {
+        d_end += 1;
+    }
+    if d_end == d_start {
+        return None;
+    }
+    let d: u32 = s[d_start..d_end].parse().ok()?;
+    let mut end = d_end;
+    if s[end..].starts_with('日') {
+        end += '日'.len_utf8();
+    } else if s[end..].starts_with('号') {
+        end += '号'.len_utf8();
+    }
+    Some((m, d, end))
+}
+
+/// Extracts `下个月10号`, `下月5日`, `2周后`, `两周后`, `3个月后`, `三个月后`, `in 2 weeks`, `in 3 months`.
+fn extract_far_relative_date(input: &str, today: NaiveDate) -> Option<(String, NaiveDate)> {
+    // `下个月D号` / `下月D日`
+    for kw in ["下个月", "下月"] {
+        if let Some(pos) = input.find(kw) {
+            let after = &input[pos + kw.len()..];
+            let bytes = after.as_bytes();
+            let mut d_end = 0;
+            while d_end < bytes.len() && bytes[d_end].is_ascii_digit() && d_end < 2 {
+                d_end += 1;
+            }
+            if d_end > 0 {
+                if let Ok(day) = after[..d_end].parse::<u32>() {
+                    let mut consumed = d_end;
+                    if after[consumed..].starts_with('日') {
+                        consumed += '日'.len_utf8();
+                    } else if after[consumed..].starts_with('号') {
+                        consumed += '号'.len_utf8();
+                    }
+                    if let Some(next_m) = add_months_clamped(today, 1) {
+                        if let Some(dt) = NaiveDate::from_ymd_opt(next_m.year(), next_m.month(), day)
+                        {
+                            return Some((remove_span(input, pos, kw.len() + consumed), dt));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // `N个月后` / `三个月后`
+    for suffix in ["个月后", "月后"] {
+        if let Some(pos) = input.find(suffix) {
+            let before = input[..pos].trim_end();
+            if let Some((months, num_len)) = parse_trailing_day_count(before) {
+                if (1..=60).contains(&months) {
+                    if let Some(dt) = add_months_clamped(today, months as i32) {
+                        let num_start = before.len() - num_len;
+                        let span_end = pos + suffix.len();
+                        return Some((remove_span(input, num_start, span_end - num_start), dt));
+                    }
+                }
+            }
+        }
+    }
+
+    // `N周后` / `两周后` / `N星期后`
+    for suffix in ["周后", "星期后"] {
+        if let Some(pos) = input.find(suffix) {
+            let before = input[..pos].trim_end();
+            if let Some((weeks, num_len)) = parse_trailing_day_count(before) {
+                if (1..=104).contains(&weeks) {
+                    let num_start = before.len() - num_len;
+                    let span_end = pos + suffix.len();
+                    return Some((
+                        remove_span(input, num_start, span_end - num_start),
+                        today + Duration::days(weeks as i64 * 7),
+                    ));
+                }
+            }
+        }
+    }
+
+    // English: `in 2 weeks`, `in 3 months`
+    let tokens: Vec<&str> = input.split_whitespace().collect();
+    let lower: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
+    for i in 0..tokens.len().saturating_sub(2) {
+        if lower[i] == "in" {
+            if let Ok(n) = lower[i + 1].parse::<i32>() {
+                if matches!(lower[i + 2].as_str(), "week" | "weeks") && (1..=104).contains(&n) {
+                    return Some((
+                        remove_token_range(input, i, i + 3),
+                        today + Duration::days(n as i64 * 7),
+                    ));
+                }
+                if matches!(lower[i + 2].as_str(), "month" | "months") && (1..=60).contains(&n) {
+                    if let Some(dt) = add_months_clamped(today, n) {
+                        return Some((remove_token_range(input, i, i + 3), dt));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn extract_ymd_date(input: &str) -> Option<(String, NaiveDate)> {
     let bytes = input.as_bytes();
     let mut i = 0;
@@ -399,7 +603,7 @@ fn extract_ymd_date(input: &str) -> Option<(String, NaiveDate)> {
             && bytes[i + 1].is_ascii_digit()
             && bytes[i + 2].is_ascii_digit()
             && bytes[i + 3].is_ascii_digit()
-            && (bytes[i + 4] == b'-' || bytes[i + 4] == b'/')
+            && matches!(bytes[i + 4], b'-' | b'/' | b'.')
         {
             let sep = bytes[i + 4];
             let m_start = i + 5;
@@ -569,8 +773,6 @@ fn extract_short_month_day(input: &str, today: NaiveDate) -> Option<(String, Nai
                         input[i..m_end].parse::<u32>(),
                         input[d_start..d_end].parse::<u32>(),
                     ) {
-                        // For `.` separator require realistic month (1..=12) and day (1..=31)
-                        // and avoid `1.5` style decimals where day is 1 digit unless sep is `-` or `/`
                         let ok_dot = sep != b'.' || (d_end - d_start == 2) || d >= 10;
                         if ok_dot && (1..=12).contains(&m) && (1..=31).contains(&d) {
                             if let Some(date) = resolve_month_day(today, m, d) {
@@ -616,12 +818,14 @@ fn extract_cn_relative_date(input: &str, today: NaiveDate) -> Option<(String, Na
     }
 
     let prefixes = [
-        ("下星期", true),
-        ("下周", true),
-        ("本星期", false),
-        ("本周", false),
-        ("星期", false),
-        ("周", false),
+        ("下下星期", 2i64),
+        ("下下周", 2),
+        ("下星期", 1),
+        ("下周", 1),
+        ("本星期", 0),
+        ("本周", 0),
+        ("星期", 0),
+        ("周", 0),
     ];
     let days = [
         ("一", Weekday::Mon),
@@ -633,11 +837,15 @@ fn extract_cn_relative_date(input: &str, today: NaiveDate) -> Option<(String, Na
         ("日", Weekday::Sun),
         ("天", Weekday::Sun),
     ];
-    for (prefix, force_next_week) in prefixes {
+    for (prefix, week_shift) in prefixes {
         for (d_str, wd) in days {
             let pat = format!("{prefix}{d_str}");
             if let Some(pos) = input.find(&pat) {
-                let date = next_weekday(today, wd, force_next_week);
+                let date = if week_shift >= 2 {
+                    next_weekday(today, wd, true) + Duration::days(7 * (week_shift - 1))
+                } else {
+                    next_weekday(today, wd, week_shift == 1)
+                };
                 return Some((remove_span(input, pos, pat.len()), date));
             }
         }
@@ -1088,5 +1296,53 @@ mod tests {
         let res2 = parse_quick_add("12月28日 提交报销", today);
         assert_eq!(res2.clean_title, "提交报销");
         assert_eq!(res2.due_date, NaiveDate::from_ymd_opt(2026, 12, 28));
+    }
+
+    #[test]
+    fn parses_far_future_dates_and_plus_separator() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+
+        let r1 = parse_quick_add("2027年3月15日 14:30+项目评审", today);
+        assert_eq!(r1.clean_title, "项目评审");
+        assert_eq!(r1.due_date, NaiveDate::from_ymd_opt(2027, 3, 15));
+        assert_eq!(r1.time, NaiveTime::from_hms_opt(14, 30, 0));
+        assert!(r1.date_explicit);
+
+        let r2 = parse_quick_add("明年5月1日 旅游", today);
+        assert_eq!(r2.clean_title, "旅游");
+        assert_eq!(r2.due_date, NaiveDate::from_ymd_opt(2027, 5, 1));
+        assert!(r2.date_explicit);
+
+        let r3 = parse_quick_add("后年1月1日 年度规划", today);
+        assert_eq!(r3.clean_title, "年度规划");
+        assert_eq!(r3.due_date, NaiveDate::from_ymd_opt(2028, 1, 1));
+        assert!(r3.date_explicit);
+
+        let r4 = parse_quick_add("下个月10号 交房租", today);
+        assert_eq!(r4.clean_title, "交房租");
+        assert_eq!(r4.due_date, NaiveDate::from_ymd_opt(2027, 1, 10));
+        assert!(r4.date_explicit);
+
+        let r5 = parse_quick_add("2周后 复查", today);
+        assert_eq!(r5.clean_title, "复查");
+        assert_eq!(r5.due_date, NaiveDate::from_ymd_opt(2027, 1, 12));
+        assert!(r5.date_explicit);
+
+        let r6 = parse_quick_add("3个月后 季度复盘", today);
+        assert_eq!(r6.clean_title, "季度复盘");
+        assert_eq!(r6.due_date, NaiveDate::from_ymd_opt(2027, 3, 29));
+        assert!(r6.date_explicit);
+
+        let r7 = parse_quick_add("2027.5.1 劳动节", today);
+        assert_eq!(r7.clean_title, "劳动节");
+        assert_eq!(r7.due_date, NaiveDate::from_ymd_opt(2027, 5, 1));
+        assert!(r7.date_explicit);
+
+        // Time-only input must NOT set date_explicit so selected calendar widget dates stay preserved!
+        let r8 = parse_quick_add("14:30+开会", today);
+        assert_eq!(r8.clean_title, "开会");
+        assert_eq!(r8.time, NaiveTime::from_hms_opt(14, 30, 0));
+        assert_eq!(r8.due_date, Some(today));
+        assert!(!r8.date_explicit);
     }
 }

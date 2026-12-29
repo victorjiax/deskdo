@@ -122,6 +122,12 @@ pub struct DeskDoApp {
     pub new_list_name: String,
     pub rename_list_target: Option<(String, String)>,
     pub inline_list_quick_add: String,
+    pub inline_list_manual_open: bool,
+    pub inline_list_date: Option<NaiveDate>,
+    pub inline_list_time: Option<NaiveTime>,
+    pub inline_list_recurrence: TaskRecurrence,
+    pub inline_list_priority: Option<TaskPriority>,
+    pub board_show_all_active: bool,
     pub matrix_quick_inputs: [String; 4],
     pub matrix_show_all_active: bool,
 
@@ -140,6 +146,8 @@ pub struct DeskDoApp {
     pub flyout_calendar_month: NaiveDate,
     pub flyout_selected_date: NaiveDate,
     pub flyout_quick_input: String,
+    pub flyout_quick_is_event: bool,
+    pub flyout_quick_time: Option<NaiveTime>,
     pub applied_flyout_theme:
         Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
 
@@ -154,6 +162,11 @@ pub struct DeskDoApp {
     pub widget_calendar_month: NaiveDate,
     pub widget_selected_date: NaiveDate,
     pub widget_quick_task_input: String,
+    pub widget_quick_is_event: bool,
+    pub widget_quick_picker_open: bool,
+    pub widget_quick_time: Option<NaiveTime>,
+    pub widget_quick_recurrence: TaskRecurrence,
+    pub widget_config_dirty_since: Option<Instant>,
     pub quadrant_widget_input: String,
     pub quadrant_widget_target: TaskQuadrant,
     pub quadrant_widget_focus_input: bool,
@@ -258,10 +271,37 @@ impl DeskDoApp {
         };
         let start_flyout = std::env::var("DESKDO_OPEN_FLYOUT").is_ok_and(|v| v == "1");
 
-        let widget_boot_pos = config.widget.pos;
+        let sanitize_boot_pos = |pos: [f32; 2], size: [f32; 2], fallback_offset_x: f32| -> [f32; 2] {
+            let (wx, wy, ww, wh) =
+                platform::primary_work_area_logical().unwrap_or((0.0, 0.0, 1280.0, 760.0));
+            let invalid = !pos[0].is_finite()
+                || !pos[1].is_finite()
+                || pos[0] <= -10_000.0
+                || pos[1] <= -10_000.0
+                || pos[0] >= 16_000.0
+                || pos[1] >= 16_000.0;
+            if invalid {
+                let x = (wx + ww - size[0] - fallback_offset_x).max(wx + 16.0);
+                let y = (wy + 32.0).min((wy + wh - size[1]).max(wy + 16.0));
+                [x, y]
+            } else {
+                // Keep within vertical visible bounds if on the primary monitor
+                let mut x = pos[0];
+                let mut y = pos[1];
+                if x >= wx - 40.0 && x <= wx + ww + 40.0 {
+                    x = x.clamp(wx + 8.0, (wx + ww - 96.0).max(wx + 8.0));
+                    y = y.clamp(wy + 8.0, (wy + wh - 64.0).max(wy + 8.0));
+                }
+                [x, y]
+            }
+        };
         let widget_boot_size = config.widget.size;
-        let quadrant_boot_pos = config.quadrant_widget.pos;
+        let widget_boot_pos = sanitize_boot_pos(config.widget.pos, widget_boot_size, 24.0);
+        config.widget.pos = widget_boot_pos;
         let quadrant_boot_size = config.quadrant_widget.size;
+        let quadrant_boot_pos =
+            sanitize_boot_pos(config.quadrant_widget.pos, quadrant_boot_size, 370.0);
+        config.quadrant_widget.pos = quadrant_boot_pos;
         let initial_weather_query = if !config.weather.auto_location {
             config.weather.city_name.clone()
         } else {
@@ -301,6 +341,12 @@ impl DeskDoApp {
             new_list_name: String::new(),
             rename_list_target: None,
             inline_list_quick_add: String::new(),
+            inline_list_manual_open: false,
+            inline_list_date: None,
+            inline_list_time: None,
+            inline_list_recurrence: TaskRecurrence::None,
+            inline_list_priority: None,
+            board_show_all_active: true,
             matrix_quick_inputs: Default::default(),
             matrix_show_all_active: true,
             weather_city_query: initial_weather_query,
@@ -315,6 +361,8 @@ impl DeskDoApp {
             flyout_calendar_month: first_of_month,
             flyout_selected_date: today,
             flyout_quick_input: String::new(),
+            flyout_quick_is_event: false,
+            flyout_quick_time: None,
             applied_flyout_theme: None,
             capsule_ticker_index: 0,
             capsule_last_rotate: Instant::now(),
@@ -324,6 +372,11 @@ impl DeskDoApp {
             widget_calendar_month: first_of_month,
             widget_selected_date: today,
             widget_quick_task_input: String::new(),
+            widget_quick_is_event: false,
+            widget_quick_picker_open: false,
+            widget_quick_time: None,
+            widget_quick_recurrence: TaskRecurrence::None,
+            widget_config_dirty_since: None,
             quadrant_widget_input: String::new(),
             quadrant_widget_target: TaskQuadrant::Q1UrgentImportant,
             quadrant_widget_focus_input: false,
@@ -376,6 +429,7 @@ impl DeskDoApp {
             should_quit: false,
         };
 
+        platform::set_tray_language(app.i18n().is_zh());
         platform::update_global_hotkeys(
             &app.config.shortcuts.quick_add_global,
             &app.config.shortcuts.toggle_main_global,
@@ -420,6 +474,7 @@ impl DeskDoApp {
     }
 
     pub fn save_config(&self) {
+        platform::set_tray_language(self.i18n().is_zh());
         platform::set_widget_pin_watchdog(
             self.config.widget.enabled && self.config.widget.pin_to_desktop,
         );
@@ -882,12 +937,70 @@ impl DeskDoApp {
                     let n_tasks = snap.tasks.len();
                     let n_events = snap.events.len();
 
-                    self.cache.account_email = snap.account_email;
-                    self.cache.task_lists = snap.task_lists;
-                    self.cache.tasks = snap.tasks;
-                    self.cache.calendars = snap.calendars;
-                    self.cache.events = snap.events;
-                    self.cache.pending_ops = snap.remaining_pending_ops;
+                    // Preserve any new offline ops & local items created while this sync was in flight!
+                    let in_flight_ops: Vec<_> = self
+                        .cache
+                        .pending_ops
+                        .iter()
+                        .filter(|op| !snap.sent_op_ids.contains(&op.op_id))
+                        .cloned()
+                        .collect();
+                    let has_in_flight = !in_flight_ops.is_empty();
+
+                    let mut in_flight_local_tasks = Vec::new();
+                    let mut in_flight_local_events = Vec::new();
+                    let mut in_flight_local_lists = Vec::new();
+                    for rec in &in_flight_ops {
+                        match &rec.op {
+                            crate::model::PendingOp::CreateTask { local_id, .. } => {
+                                if let Some(t) = self.cache.tasks.iter().find(|t| &t.id == local_id) {
+                                    in_flight_local_tasks.push(t.clone());
+                                }
+                            }
+                            crate::model::PendingOp::CreateCalendarEvent { local_id, .. } => {
+                                if let Some(e) = self.cache.events.iter().find(|e| &e.id == local_id) {
+                                    in_flight_local_events.push(e.clone());
+                                }
+                            }
+                            crate::model::PendingOp::CreateList { local_id, .. } => {
+                                if let Some(l) = self.cache.task_lists.iter().find(|l| &l.id == local_id) {
+                                    in_flight_local_lists.push(l.clone());
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    if snap.account_email.is_some() {
+                        self.cache.account_email = snap.account_email;
+                    }
+                    if snap.tasks_ok {
+                        self.cache.task_lists = snap.task_lists;
+                        for l in in_flight_local_lists {
+                            if !self.cache.task_lists.iter().any(|x| x.id == l.id) {
+                                self.cache.task_lists.push(l);
+                            }
+                        }
+                        self.cache.tasks = snap.tasks;
+                        for t in in_flight_local_tasks {
+                            if !self.cache.tasks.iter().any(|x| x.id == t.id) {
+                                self.cache.tasks.push(t);
+                            }
+                        }
+                    }
+                    if snap.cal_ok {
+                        self.cache.calendars = snap.calendars;
+                        self.cache.events = snap.events;
+                        for e in in_flight_local_events {
+                            if !self.cache.events.iter().any(|x| x.id == e.id) {
+                                self.cache.events.push(e);
+                            }
+                        }
+                    }
+
+                    let mut merged_ops = snap.remaining_pending_ops;
+                    merged_ops.extend(in_flight_ops);
+                    self.cache.pending_ops = merged_ops;
                     self.cache.last_sync_utc = Some(snap.synced_at);
                     self.cache.is_demo_data = false;
                     self.cache.purge_demo_metadata();
@@ -921,6 +1034,9 @@ impl DeskDoApp {
                                 "Google 同步成功：已同步 {n_lists} 个清单、{n_tasks} 项待办、{n_events} 条日程，示例数据已自动清除。"
                             ));
                         }
+                    }
+                    if has_in_flight {
+                        self.trigger_sync();
                     }
                 }
                 SyncEvent::IcsSynced { events, warning } => {
@@ -1091,8 +1207,9 @@ impl DeskDoApp {
         }
     }
 
-    fn sync_tray_tooltip(&mut self) {
+    pub fn sync_tray_tooltip(&mut self) {
         let today = Local::now().date_naive();
+        let is_zh = self.i18n().is_zh();
         let today_cnt = self
             .cache
             .tasks
@@ -1100,15 +1217,29 @@ impl DeskDoApp {
             .filter(|t| t.is_active() && (t.due_date == Some(today) || t.is_overdue(today)))
             .count();
         let tip = if self.pomodoro.running {
-            let phase = if self.pomodoro.is_break { "休息" } else { "专注" };
-            format!(
-                "DeskDo — {phase} {} · 今日 {today_cnt} 项待办",
-                self.pomodoro.formatted()
-            )
+            if is_zh {
+                let phase = if self.pomodoro.is_break { "休息" } else { "专注" };
+                format!(
+                    "DeskDo — {phase} {} · 今日 {today_cnt} 项待办",
+                    self.pomodoro.formatted()
+                )
+            } else {
+                let phase = if self.pomodoro.is_break { "Break" } else { "Focus" };
+                format!(
+                    "DeskDo — {phase} {} · {today_cnt} due today",
+                    self.pomodoro.formatted()
+                )
+            }
         } else if today_cnt > 0 {
-            format!("DeskDo — 今日 {today_cnt} 项待办")
-        } else {
+            if is_zh {
+                format!("DeskDo — 今日 {today_cnt} 项待办")
+            } else {
+                format!("DeskDo — {today_cnt} tasks due today")
+            }
+        } else if is_zh {
             "DeskDo — 今日待办已清空".to_string()
+        } else {
+            "DeskDo — All caught up today".to_string()
         };
         if tip != self.last_tray_tooltip {
             self.last_tray_tooltip = tip.clone();
@@ -1384,6 +1515,15 @@ impl eframe::App for DeskDoApp {
             self.last_reminder_check = Instant::now();
             self.check_upcoming_reminders();
             self.sync_tray_tooltip();
+        }
+
+        if let Some(dirty_since) = self.widget_config_dirty_since {
+            if dirty_since.elapsed() >= StdDuration::from_millis(400) {
+                self.widget_config_dirty_since = None;
+                self.save_config();
+            } else {
+                ctx.request_repaint_after(StdDuration::from_millis(200));
+            }
         }
 
         if let Some((_, ts)) = &self.status_banner {

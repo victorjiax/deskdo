@@ -484,11 +484,12 @@ impl CachedData {
         enqueue_sync: bool,
     ) -> TaskItem {
         let local_id = format!("local-task-{}", Uuid::new_v4());
-        let notes_with_meta = merge_metadata_into_notes_with_recurrence(
+        let notes_with_meta = merge_metadata_into_notes_full(
             notes,
             reminder_time,
             Some(quadrant),
             recurrence,
+            priority,
         );
         let task = TaskItem {
             id: local_id.clone(),
@@ -543,6 +544,34 @@ impl CachedData {
         default_quadrant: Option<TaskQuadrant>,
         enqueue_sync: bool,
     ) -> Option<TaskItem> {
+        self.add_task_from_quick_text_with_overrides(
+            raw,
+            today,
+            fallback_list_id,
+            fallback_due,
+            default_quadrant,
+            None,
+            None,
+            None,
+            None,
+            enqueue_sync,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_task_from_quick_text_with_overrides(
+        &mut self,
+        raw: &str,
+        today: NaiveDate,
+        fallback_list_id: Option<String>,
+        fallback_due: Option<NaiveDate>,
+        default_quadrant: Option<TaskQuadrant>,
+        manual_date: Option<NaiveDate>,
+        manual_time: Option<NaiveTime>,
+        manual_recurrence: Option<TaskRecurrence>,
+        manual_priority: Option<TaskPriority>,
+        enqueue_sync: bool,
+    ) -> Option<TaskItem> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return None;
@@ -564,18 +593,20 @@ impl CachedData {
         } else {
             fallback_list_id.unwrap_or_else(|| self.ensure_default_list())
         };
-        let due_date = parsed.due_date.or(fallback_due);
-        let target_q = parsed
-            .quadrant
-            .or(default_quadrant)
-            .unwrap_or_else(|| {
-                TaskQuadrant::infer(
-                    parsed.priority.unwrap_or(TaskPriority::Medium),
-                    due_date,
-                    today,
-                )
-            });
-        let priority = parsed.priority.unwrap_or_else(|| {
+        let reminder_time = manual_time.or(parsed.time);
+        // Preserve selected/manual date when the text only specified a time (e.g. `14:30 开会` on a chosen future date!)
+        let due_date = manual_date.or_else(|| {
+            if parsed.date_explicit {
+                parsed.due_date
+            } else {
+                fallback_due.or(parsed.due_date)
+            }
+        });
+        let explicit_prio = manual_priority.or(parsed.priority);
+        let target_q = parsed.quadrant.or(default_quadrant).unwrap_or_else(|| {
+            TaskQuadrant::infer(explicit_prio.unwrap_or(TaskPriority::Medium), due_date, today)
+        });
+        let priority = explicit_prio.unwrap_or_else(|| {
             if parsed.quadrant.is_some() || default_quadrant.is_some() {
                 match target_q {
                     TaskQuadrant::Q1UrgentImportant => TaskPriority::High,
@@ -588,13 +619,16 @@ impl CachedData {
                 TaskPriority::Medium
             }
         });
-        let recurrence = parsed.recurrence.unwrap_or(TaskRecurrence::None);
+        let recurrence = manual_recurrence
+            .filter(|r| *r != TaskRecurrence::None)
+            .or(parsed.recurrence)
+            .unwrap_or(TaskRecurrence::None);
         Some(self.add_task_with_options(
             list_id,
             title,
             None,
             due_date,
-            parsed.time,
+            reminder_time,
             priority,
             target_q,
             recurrence,
@@ -677,7 +711,7 @@ impl CachedData {
         };
         let rec = self.tasks[idx].recurrence;
         let merged_notes =
-            merge_metadata_into_notes_with_recurrence(notes, reminder_time, Some(quadrant), rec);
+            merge_metadata_into_notes_full(notes, reminder_time, Some(quadrant), rec, priority);
         self.tasks[idx].title = title.clone();
         self.tasks[idx].notes = merged_notes.clone();
         self.tasks[idx].due_date = due_date;
@@ -721,7 +755,8 @@ impl CachedData {
         let clean = strip_metadata_from_notes(self.tasks[idx].notes.as_deref());
         let rt = self.tasks[idx].reminder_time;
         let q = self.tasks[idx].quadrant;
-        let merged = merge_metadata_into_notes_with_recurrence(clean, rt, Some(q), recurrence);
+        let prio = self.tasks[idx].priority;
+        let merged = merge_metadata_into_notes_full(clean, rt, Some(q), recurrence, prio);
         self.tasks[idx].recurrence = recurrence;
         self.tasks[idx].notes = merged;
         self.tasks[idx].updated_at = Utc::now();
@@ -793,11 +828,41 @@ impl CachedData {
     }
 
     pub fn set_task_priority(&mut self, task_id: &str, priority: TaskPriority) {
-        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == task_id) {
-            t.priority = priority;
-            t.updated_at = Utc::now();
-        }
+        self.set_task_priority_synced(task_id, priority, false);
+    }
+
+    /// Updates a task's priority and optionally embeds `[P1]`/`[P3]` into Google Tasks `notes`
+    /// so Priority Board ordering stays synchronized across devices.
+    pub fn set_task_priority_synced(
+        &mut self,
+        task_id: &str,
+        priority: TaskPriority,
+        enqueue_sync: bool,
+    ) {
+        let Some(idx) = self.tasks.iter().position(|t| t.id == task_id) else {
+            return;
+        };
+        let clean_notes = strip_metadata_from_notes(self.tasks[idx].notes.as_deref());
+        let rt = self.tasks[idx].reminder_time;
+        let q = self.tasks[idx].quadrant;
+        let rec = self.tasks[idx].recurrence;
+        let merged = merge_metadata_into_notes_full(clean_notes, rt, Some(q), rec, priority);
+        self.tasks[idx].priority = priority;
+        self.tasks[idx].notes = merged;
+        self.tasks[idx].updated_at = Utc::now();
         self.local_priorities.insert(task_id.to_string(), priority);
+
+        if enqueue_sync && !self.is_demo_data {
+            let t = self.tasks[idx].clone();
+            self.enqueue(PendingOp::UpdateTask {
+                list_id: t.list_id,
+                task_id: t.id,
+                title: t.title,
+                notes: t.notes,
+                due_date: t.due_date,
+                status: t.status,
+            });
+        }
     }
 
     /// Updates a task's Eisenhower quadrant AND syncs the `[Q1]`–`[Q4]` tag to Google Tasks `notes`.
@@ -813,21 +878,20 @@ impl CachedData {
         let clean_notes = strip_metadata_from_notes(self.tasks[idx].notes.as_deref());
         let rt = self.tasks[idx].reminder_time;
         let rec = self.tasks[idx].recurrence;
-        let merged =
-            merge_metadata_into_notes_with_recurrence(clean_notes, rt, Some(quadrant), rec);
-        self.tasks[idx].quadrant = quadrant;
-        self.tasks[idx].notes = merged;
-        self.tasks[idx].priority = match quadrant {
+        let prio = match quadrant {
             TaskQuadrant::Q1UrgentImportant => TaskPriority::High,
             TaskQuadrant::Q2NotUrgentImportant | TaskQuadrant::Q3UrgentNotImportant => {
                 TaskPriority::Medium
             }
             TaskQuadrant::Q4Neither => TaskPriority::Low,
         };
+        let merged = merge_metadata_into_notes_full(clean_notes, rt, Some(quadrant), rec, prio);
+        self.tasks[idx].quadrant = quadrant;
+        self.tasks[idx].notes = merged;
+        self.tasks[idx].priority = prio;
         self.tasks[idx].updated_at = Utc::now();
         self.local_quadrants.insert(task_id.to_string(), quadrant);
-        self.local_priorities
-            .insert(task_id.to_string(), self.tasks[idx].priority);
+        self.local_priorities.insert(task_id.to_string(), prio);
 
         if enqueue_sync && !self.is_demo_data {
             let t = self.tasks[idx].clone();
@@ -1138,7 +1202,7 @@ impl CachedData {
     }
 }
 
-/// Checks if a line is a DeskDo metadata header line (`[Q1]`..`[Q4]`, `[REC:...]`, and/or `⏰ HH:MM`).
+/// Checks if a line is a DeskDo metadata header line (`[Q1]`..`[Q4]`, `[P1]`/`[P3]`, `[REC:...]`, and/or `⏰ HH:MM`).
 fn is_metadata_line(line: &str) -> bool {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -1148,12 +1212,15 @@ fn is_metadata_line(line: &str) -> bool {
         || trimmed.starts_with("[Q2]")
         || trimmed.starts_with("[Q3]")
         || trimmed.starts_with("[Q4]")
+        || trimmed.starts_with("[P1]")
+        || trimmed.starts_with("[P2]")
+        || trimmed.starts_with("[P3]")
         || trimmed.starts_with("[REC:")
         || trimmed.starts_with("⏰ ")
         || trimmed.starts_with("[DeskDo Time:")
 }
 
-/// Removes DeskDo's synced metadata header (`[Q1]`–`[Q4]`, `[REC:...]`, `⏰ HH:MM`) so the UI displays clean user notes.
+/// Removes DeskDo's synced metadata header (`[Q1]`–`[Q4]`, `[P1]`–`[P3]`, `[REC:...]`, `⏰ HH:MM`) so the UI displays clean user notes.
 pub fn strip_metadata_from_notes(notes: Option<&str>) -> Option<String> {
     let notes = notes?;
     let body: Vec<&str> = notes.lines().filter(|l| !is_metadata_line(l)).collect();
@@ -1173,7 +1240,13 @@ pub fn merge_metadata_into_notes(
     reminder_time: Option<NaiveTime>,
     quadrant: Option<TaskQuadrant>,
 ) -> Option<String> {
-    merge_metadata_into_notes_with_recurrence(notes, reminder_time, quadrant, TaskRecurrence::None)
+    merge_metadata_into_notes_full(
+        notes,
+        reminder_time,
+        quadrant,
+        TaskRecurrence::None,
+        TaskPriority::Medium,
+    )
 }
 
 pub fn merge_metadata_into_notes_with_recurrence(
@@ -1182,10 +1255,25 @@ pub fn merge_metadata_into_notes_with_recurrence(
     quadrant: Option<TaskQuadrant>,
     recurrence: TaskRecurrence,
 ) -> Option<String> {
+    merge_metadata_into_notes_full(notes, reminder_time, quadrant, recurrence, TaskPriority::Medium)
+}
+
+pub fn merge_metadata_into_notes_full(
+    notes: Option<String>,
+    reminder_time: Option<NaiveTime>,
+    quadrant: Option<TaskQuadrant>,
+    recurrence: TaskRecurrence,
+    priority: TaskPriority,
+) -> Option<String> {
     let clean_body = strip_metadata_from_notes(notes.as_deref());
     let mut header_parts = Vec::new();
     if let Some(q) = quadrant {
         header_parts.push(q.tag().to_string());
+    }
+    match priority {
+        TaskPriority::High => header_parts.push("[P1]".to_string()),
+        TaskPriority::Medium => {}
+        TaskPriority::Low => header_parts.push("[P3]".to_string()),
     }
     if let Some(t) = reminder_time {
         header_parts.push(format!("⏰ {}", t.format("%H:%M")));
@@ -1222,6 +1310,21 @@ pub fn extract_quadrant_from_notes(notes: Option<&str>) -> Option<TaskQuadrant> 
         for tok in line.split_whitespace() {
             if let Some(q) = TaskQuadrant::from_tag(tok) {
                 return Some(q);
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_priority_from_notes(notes: Option<&str>) -> Option<TaskPriority> {
+    let notes = notes?;
+    for line in notes.lines() {
+        for tok in line.split_whitespace() {
+            match tok {
+                "[P1]" => return Some(TaskPriority::High),
+                "[P2]" => return Some(TaskPriority::Medium),
+                "[P3]" => return Some(TaskPriority::Low),
+                _ => {}
             }
         }
     }

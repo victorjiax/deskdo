@@ -19,8 +19,8 @@ pub use tray::{
     acquire_single_instance_or_activate, cleanup_platform_services, hide_main_window_to_tray,
     is_main_window_visible, restore_and_focus_main_window, send_desktop_notification,
     set_quadrant_pin_watchdog, set_taskbar_clock_intercept, set_tray_click_opens_flyout,
-    set_widget_pin_watchdog, spawn_platform_services, update_embedded_taskbar_pill,
-    update_global_hotkeys, update_tray_tooltip,
+    set_tray_language, set_widget_pin_watchdog, spawn_platform_services,
+    update_embedded_taskbar_pill, update_global_hotkeys, update_tray_tooltip,
 };
 
 pub(crate) fn to_wide_null(s: &str) -> Vec<u16> {

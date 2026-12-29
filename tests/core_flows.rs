@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.4.0
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.4");
+    // 1. Version incremented cleanly to 0.4.5
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.5");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -744,4 +744,60 @@ fn e2e_unified_quick_text_entry_points() {
         .add_task_from_quick_text("   ", today, None, Some(today), None, false)
         .is_none());
 }
+
+#[test]
+fn e2e_v045_priority_sync_metadata_and_manual_overrides() {
+    use deskdo::model::{CachedData, TaskList, TaskRecurrence};
+    use deskdo::storage::extract_priority_from_notes;
+
+    let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+    let far_day = NaiveDate::from_ymd_opt(2027, 3, 15).unwrap();
+    let mut cache = CachedData::default();
+    cache.task_lists.push(TaskList {
+        id: "list-default".into(),
+        title: "默认清单".into(),
+        updated: None,
+        is_local_only: false,
+    });
+
+    // 1. Typing time-only (`14:30+开会`) when calendar widget has a far-future date selected MUST preserve `far_day`
+    let t1 = cache
+        .add_task_from_quick_text_with_overrides(
+            "14:30+季度汇报",
+            today,
+            None,
+            Some(far_day),
+            None,
+            None,
+            None,
+            Some(TaskRecurrence::Monthly),
+            Some(TaskPriority::High),
+            true,
+        )
+        .expect("task created");
+    assert_eq!(t1.title, "季度汇报");
+    assert_eq!(t1.due_date, Some(far_day));
+    assert_eq!(t1.reminder_time, NaiveTime::from_hms_opt(14, 30, 0));
+    assert_eq!(t1.recurrence, TaskRecurrence::Monthly);
+    assert_eq!(t1.priority, TaskPriority::High);
+    assert_eq!(
+        extract_priority_from_notes(t1.notes.as_deref()),
+        Some(TaskPriority::High)
+    );
+    assert_eq!(strip_metadata_from_notes(t1.notes.as_deref()), None);
+
+    // 2. Updating priority via set_task_priority_synced embeds [P3] in notes and queues UpdateTask
+    cache.set_task_priority_synced(&t1.id, TaskPriority::Low, true);
+    let updated = cache.tasks.iter().find(|t| t.id == t1.id).unwrap();
+    assert_eq!(updated.priority, TaskPriority::Low);
+    assert_eq!(
+        extract_priority_from_notes(updated.notes.as_deref()),
+        Some(TaskPriority::Low)
+    );
+    assert!(cache
+        .pending_ops
+        .iter()
+        .any(|op| matches!(&op.op, PendingOp::UpdateTask { task_id, notes: Some(n), .. } if task_id == &t1.id && n.contains("[P3]"))));
+}
+
 
