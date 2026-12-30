@@ -1027,6 +1027,188 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                 ui.add_space(8.0);
             }
 
+            if !app.update_banner_dismissed {
+                match app.update_state.clone() {
+                    crate::updater::UpdateState::Available(info) => {
+                        egui::Frame::NONE
+                            .fill(p.card_bg)
+                            .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.55)))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(12, 7))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (ir, _) =
+                                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                    paint_icon(ui.painter(), ir, Icon::Download, p.accent);
+                                    let msg = if i18n.is_zh() {
+                                        format!("发现 DeskDo 新版本 {}", info.tag_name)
+                                    } else {
+                                        format!("New DeskDo {} available", info.tag_name)
+                                    };
+                                    ui.label(RichText::new(msg).size(12.0).strong().color(p.text));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if icon_button(
+                                                ui,
+                                                Icon::Close,
+                                                22.0,
+                                                p.muted,
+                                                p.card_hover,
+                                                i18n.pick("稍后提醒", "Dismiss"),
+                                            )
+                                            .clicked()
+                                            {
+                                                app.update_banner_dismissed = true;
+                                            }
+                                            if surface_button(
+                                                ui,
+                                                Some(Icon::Settings),
+                                                i18n.pick("代理/设置", "Settings"),
+                                                true,
+                                                p,
+                                            )
+                                            .clicked()
+                                            {
+                                                app.show_settings = true;
+                                                app.settings_tab = crate::ui::SettingsTab::Data;
+                                            }
+                                            if accent_button(
+                                                ui,
+                                                Some(Icon::Download),
+                                                i18n.pick("立即下载", "Download"),
+                                                p,
+                                            )
+                                            .clicked()
+                                            {
+                                                app.trigger_download_update(info.clone());
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(8.0);
+                    }
+                    crate::updater::UpdateState::Downloading {
+                        info,
+                        downloaded,
+                        total,
+                        via_proxy,
+                    } => {
+                        let pct_txt = match total {
+                            Some(t) if t > 0 => format!(
+                                "{:.0}% ({:.1}/{:.1} MB)",
+                                (downloaded as f64 / t as f64 * 100.0).clamp(0.0, 100.0),
+                                downloaded as f64 / 1_048_576.0,
+                                t as f64 / 1_048_576.0
+                            ),
+                            _ => format!("{:.1} MB", downloaded as f64 / 1_048_576.0),
+                        };
+                        let route = if via_proxy {
+                            i18n.pick("代理加速", "Proxy")
+                        } else {
+                            i18n.pick("GitHub 直连", "Direct")
+                        };
+                        egui::Frame::NONE
+                            .fill(p.card_bg)
+                            .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.45)))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(12, 7))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (ir, _) =
+                                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                    paint_icon(ui.painter(), ir, Icon::Download, p.accent);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} {} · {} ({})",
+                                            i18n.pick("正在下载更新", "Downloading"),
+                                            info.tag_name,
+                                            pct_txt,
+                                            route
+                                        ))
+                                        .size(12.0)
+                                        .color(p.text),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if surface_button(
+                                                ui,
+                                                None,
+                                                i18n.pick("查看详情", "Details"),
+                                                true,
+                                                p,
+                                            )
+                                            .clicked()
+                                            {
+                                                app.show_settings = true;
+                                                app.settings_tab = crate::ui::SettingsTab::Data;
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(8.0);
+                    }
+                    crate::updater::UpdateState::ReadyToRestart { info, .. } => {
+                        egui::Frame::NONE
+                            .fill(p.card_bg)
+                            .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.success, 0.70)))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(12, 7))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (ir, _) =
+                                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                    paint_icon(ui.painter(), ir, Icon::CheckCircle, p.success);
+                                    let msg = if i18n.is_zh() {
+                                        format!(
+                                            "新版本 {} 已就绪，重启后自动升级并删除旧版本",
+                                            info.tag_name
+                                        )
+                                    } else {
+                                        format!(
+                                            "{} ready — restart to upgrade & remove old version",
+                                            info.tag_name
+                                        )
+                                    };
+                                    ui.label(RichText::new(msg).size(12.0).strong().color(p.text));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if icon_button(
+                                                ui,
+                                                Icon::Close,
+                                                22.0,
+                                                p.muted,
+                                                p.card_hover,
+                                                i18n.pick("稍后重启", "Later"),
+                                            )
+                                            .clicked()
+                                            {
+                                                app.update_banner_dismissed = true;
+                                            }
+                                            if accent_button(
+                                                ui,
+                                                Some(Icon::Sync),
+                                                i18n.pick("重启更新", "Restart to Update"),
+                                                p,
+                                            )
+                                            .clicked()
+                                            {
+                                                app.restart_to_apply_update();
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(8.0);
+                    }
+                    _ => {}
+                }
+            }
+
             if let Some((banner, _)) = &app.status_banner.clone() {
                 egui::Frame::NONE
                     .fill(p.card_bg)

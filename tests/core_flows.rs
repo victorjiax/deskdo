@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.4.6
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.6");
+    // 1. Version incremented cleanly to 0.4.7
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.7");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -881,6 +881,115 @@ fn e2e_v046_widget_scaling_magnetic_snap_and_calendar_colors() {
             .map(String::as_str),
         Some("#EC4899")
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn e2e_v047_github_updater_proxy_validation_and_atomic_swap() {
+    use deskdo::config::AppConfig;
+    use deskdo::updater::{
+        apply_github_proxy, cleanup_old_binaries_on_startup, extract_sha256_from_notes,
+        extract_tag_from_release_page, is_newer_version, old_exe_backup_path, parse_semver,
+        swap_executable_in_place, validate_downloaded_binary, DEFAULT_GITHUB_PROXY,
+    };
+    use sha2::{Digest, Sha256};
+
+    // 1. Semver comparison handles multi-digit patch/minor and v-prefixes
+    assert_eq!(parse_semver("v0.4.7"), Some((0, 4, 7)));
+    assert_eq!(parse_semver("0.4.10-rc.1"), Some((0, 4, 10)));
+    assert!(is_newer_version("0.4.6", "v0.4.7"));
+    assert!(is_newer_version("0.4.9", "v0.4.10"));
+    assert!(!is_newer_version("0.4.7", "v0.4.7"));
+    assert!(!is_newer_version("0.4.7", "v0.4.6"));
+
+    // 2. Default GitHub proxy URL (https://gh-proxy.com/) and custom formats
+    let raw_dl = "https://github.com/victorjiax/deskdo/releases/download/v0.4.7/deskdo.exe";
+    assert_eq!(DEFAULT_GITHUB_PROXY, "https://gh-proxy.com/");
+    assert_eq!(
+        apply_github_proxy(raw_dl, DEFAULT_GITHUB_PROXY),
+        format!("https://gh-proxy.com/{raw_dl}")
+    );
+    assert_eq!(
+        apply_github_proxy(raw_dl, "ghfast.top"),
+        format!("https://ghfast.top/{raw_dl}")
+    );
+    assert_eq!(
+        apply_github_proxy(raw_dl, "https://my-proxy.example/fetch?u={url}"),
+        format!("https://my-proxy.example/fetch?u={raw_dl}")
+    );
+    assert_eq!(apply_github_proxy(raw_dl, ""), raw_dl);
+
+    // 3. Fallback tag & SHA256 extraction from release page / notes
+    assert_eq!(
+        extract_tag_from_release_page(
+            "https://gh-proxy.com/https://github.com/victorjiax/deskdo/releases/tag/v0.4.8",
+            ""
+        )
+        .as_deref(),
+        Some("v0.4.8")
+    );
+    assert_eq!(
+        extract_tag_from_release_page(
+            "https://gh-proxy.com/https://github.com/victorjiax/deskdo/releases/latest",
+            r#"<a href="/victorjiax/deskdo/releases/tag/v0.5.0">v0.5.0</a>"#
+        )
+        .as_deref(),
+        Some("v0.5.0")
+    );
+    let sample_hash = "849bdef712908a0b96e99a4131d78c7336311d6c2d160a35b689623d2b47fe9d";
+    assert_eq!(
+        extract_sha256_from_notes(&format!("deskdo.exe (6.7 MB, SHA256: `{sample_hash}`)")).as_deref(),
+        Some(sample_hash)
+    );
+
+    // 4. Binary validation rejects tiny HTML error pages & non-MZ payloads, accepts valid PE + SHA256
+    let dir = std::env::temp_dir().join(format!("deskdo-v047-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let fake_html = dir.join("fake.exe");
+    std::fs::write(&fake_html, b"<html><body>502 Bad Gateway</body></html>").unwrap();
+    assert!(validate_downloaded_binary(&fake_html, None, true).is_err());
+
+    let bad_header = dir.join("not_pe.exe");
+    std::fs::write(&bad_header, vec![b'X'; 600 * 1024]).unwrap();
+    assert!(validate_downloaded_binary(&bad_header, None, true).is_err());
+
+    let valid_new = dir.join("deskdo_update_v0.4.8.new.exe");
+    let mut pe_bytes = vec![0u8; 600 * 1024];
+    pe_bytes[0] = b'M';
+    pe_bytes[1] = b'Z';
+    pe_bytes[64..70].copy_from_slice(b"v0.4.8");
+    std::fs::write(&valid_new, &pe_bytes).unwrap();
+    let expected_sha = format!("{:x}", Sha256::digest(&pe_bytes));
+    assert!(validate_downloaded_binary(&valid_new, Some(&expected_sha), true).is_ok());
+    assert!(validate_downloaded_binary(&valid_new, Some("0000000000000000000000000000000000000000000000000000000000000000"), true).is_err());
+
+    // 5. Atomic in-place executable swap + old-version deletion on startup
+    let current_exe = dir.join("deskdo.exe");
+    std::fs::write(&current_exe, b"MZ-old-v0.4.7").unwrap();
+    let old_backup = swap_executable_in_place(&current_exe, &valid_new).expect("atomic swap");
+    assert_eq!(old_backup, old_exe_backup_path(&current_exe));
+    assert!(old_backup.exists(), "old binary should exist temporarily until restarted process deletes it");
+    assert!(!valid_new.exists(), "staged file should be moved into current_exe");
+    let replaced_bytes = std::fs::read(&current_exe).unwrap();
+    assert_eq!(&replaced_bytes[64..70], b"v0.4.8");
+
+    cleanup_old_binaries_on_startup(Some(&old_backup));
+    assert!(!old_backup.exists(), "old version must be deleted cleanly after update restart");
+
+    // 6. UpdateConfig defaults & persistence roundtrip
+    let store = LocalStore::new(dir.join("data")).unwrap();
+    let mut cfg = AppConfig::default();
+    assert_eq!(cfg.update.github_proxy_url, DEFAULT_GITHUB_PROXY);
+    assert!(cfg.update.use_github_proxy);
+    assert!(cfg.update.auto_check_on_startup);
+    cfg.update.github_proxy_url = "https://custom.proxy.example/".to_string();
+    cfg.update.auto_check_on_startup = false;
+    store.save_config(&cfg).unwrap();
+    let reloaded = store.load_config();
+    assert_eq!(reloaded.update.github_proxy_url, "https://custom.proxy.example/");
+    assert!(!reloaded.update.auto_check_on_startup);
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

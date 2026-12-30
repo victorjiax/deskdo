@@ -92,16 +92,22 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                 ),
                                 (
                                     SettingsTab::Data,
-                                    Icon::Settings,
-                                    i18n.pick("数据与启动", "Data & Startup"),
+                                    Icon::Download,
+                                    i18n.pick("更新与数据", "Update & Data"),
                                 ),
                             ];
+                            let update_badge = usize::from(app.update_state.has_actionable_update());
                             for (tab, icon, label) in tabs {
+                                let count = if tab == SettingsTab::Data {
+                                    update_badge
+                                } else {
+                                    0
+                                };
                                 if sidebar_row(
                                     ui,
                                     icon,
                                     label,
-                                    0,
+                                    count,
                                     app.settings_tab == tab,
                                     p.muted,
                                     p.accent,
@@ -112,11 +118,30 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                             }
 
                             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                                ui.label(
-                                    RichText::new(concat!("DeskDo v", env!("CARGO_PKG_VERSION")))
+                                let ver_resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(concat!(
+                                            "DeskDo v",
+                                            env!("CARGO_PKG_VERSION")
+                                        ))
                                         .size(10.5)
-                                        .color(p.muted),
+                                        .color(if app.update_state.has_actionable_update() {
+                                            p.accent
+                                        } else {
+                                            p.muted
+                                        }),
+                                    )
+                                    .sense(Sense::click()),
                                 );
+                                if ver_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if ver_resp
+                                    .on_hover_text(i18n.pick("点击检查软件更新", "Check for updates"))
+                                    .clicked()
+                                {
+                                    app.settings_tab = SettingsTab::Data;
+                                }
                             });
                         });
                     });
@@ -1752,6 +1777,353 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
 
 fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     let i18n = app.i18n();
+    let is_zh = i18n.is_zh();
+
+    section_card(
+        ui,
+        p,
+        i18n.pick("软件更新", "Software Update"),
+        |ui| {
+            let state_snapshot = app.update_state.clone();
+            let is_busy = state_snapshot.is_busy();
+
+            // 1. Current version + live status badge
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                egui::Frame::NONE
+                    .fill(p.accent_soft)
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .size(11.5)
+                                .strong()
+                                .color(p.accent),
+                        );
+                    });
+
+                match &state_snapshot {
+                    crate::updater::UpdateState::Idle => {
+                        ui.label(
+                            RichText::new(i18n.pick(
+                                "从 GitHub Releases 自动获取最新版本",
+                                "Download latest releases directly from GitHub",
+                            ))
+                            .size(12.0)
+                            .color(p.text_secondary),
+                        );
+                    }
+                    crate::updater::UpdateState::Checking => {
+                        ui.label(
+                            RichText::new(i18n.pick(
+                                "正在检查 GitHub 最新版本...",
+                                "Checking GitHub for updates...",
+                            ))
+                            .size(12.0)
+                            .color(p.accent),
+                        );
+                    }
+                    crate::updater::UpdateState::UpToDate { checked_at } => {
+                        let txt = if is_zh {
+                            format!("✓ 当前已是最新版本（{checked_at} 检查）")
+                        } else {
+                            format!("✓ Up to date (checked at {checked_at})")
+                        };
+                        ui.label(RichText::new(txt).size(12.0).color(p.success));
+                    }
+                    crate::updater::UpdateState::Available(info) => {
+                        let size_str = info
+                            .asset_size
+                            .map(|b| format!(" · {:.1} MB", b as f64 / 1_048_576.0))
+                            .unwrap_or_default();
+                        let txt = if is_zh {
+                            format!("发现新版本 {}{size_str}", info.tag_name)
+                        } else {
+                            format!("New version {} available{size_str}", info.tag_name)
+                        };
+                        ui.label(RichText::new(txt).size(12.0).strong().color(p.accent));
+                    }
+                    crate::updater::UpdateState::Downloading {
+                        info,
+                        downloaded,
+                        total,
+                        via_proxy,
+                    } => {
+                        let route = if *via_proxy {
+                            i18n.pick("代理加速", "Proxy")
+                        } else {
+                            i18n.pick("GitHub 直连", "Direct")
+                        };
+                        let txt = match total {
+                            Some(t) if *t > 0 => format!(
+                                "{} {} · {:.1} / {:.1} MB ({:.0}%) · {}",
+                                i18n.pick("正在下载", "Downloading"),
+                                info.tag_name,
+                                *downloaded as f64 / 1_048_576.0,
+                                *t as f64 / 1_048_576.0,
+                                (*downloaded as f64 / *t as f64 * 100.0).clamp(0.0, 100.0),
+                                route
+                            ),
+                            _ => format!(
+                                "{} {} · {:.1} MB · {}",
+                                i18n.pick("正在下载", "Downloading"),
+                                info.tag_name,
+                                *downloaded as f64 / 1_048_576.0,
+                                route
+                            ),
+                        };
+                        ui.label(RichText::new(txt).size(12.0).color(p.accent));
+                    }
+                    crate::updater::UpdateState::ReadyToRestart { info, .. } => {
+                        let txt = if is_zh {
+                            format!(
+                                "✓ {} 已下载就绪，重启后自动替换并删除旧版本",
+                                info.tag_name
+                            )
+                        } else {
+                            format!(
+                                "✓ {} ready — restart to replace & delete old version",
+                                info.tag_name
+                            )
+                        };
+                        ui.label(RichText::new(txt).size(12.0).strong().color(p.success));
+                    }
+                    crate::updater::UpdateState::Error(err) => {
+                        let prefix = i18n.pick("更新失败：", "Update failed: ");
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{prefix}{err}"))
+                                    .size(11.5)
+                                    .color(p.danger),
+                            )
+                            .wrap(),
+                        );
+                    }
+                }
+            });
+
+            // 2. Smooth download progress bar
+            if let crate::updater::UpdateState::Downloading {
+                downloaded, total, ..
+            } = &state_snapshot
+            {
+                let frac = match total {
+                    Some(t) if *t > 0 => (*downloaded as f32 / *t as f32).clamp(0.02, 1.0),
+                    _ => 0.35,
+                };
+                let (bar_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 6.0),
+                    Sense::hover(),
+                );
+                ui.painter().rect_filled(
+                    bar_rect,
+                    CornerRadius::same(3),
+                    Palette::with_alpha(p.border, 0.55),
+                );
+                let fill_rect = Rect::from_min_size(
+                    bar_rect.min,
+                    Vec2::new((bar_rect.width() * frac).max(6.0), bar_rect.height()),
+                );
+                ui.painter()
+                    .rect_filled(fill_rect, CornerRadius::same(3), p.accent);
+            }
+
+            // 3. Action buttons (Check / Download / Restart to Update / Release page)
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if let crate::updater::UpdateState::ReadyToRestart { info, .. } = &state_snapshot {
+                    let restart_label = if is_zh {
+                        format!("重启更新至 {}", info.tag_name)
+                    } else {
+                        format!("Restart & Update to {}", info.tag_name)
+                    };
+                    if accent_button(ui, Some(Icon::Sync), &restart_label, p).clicked() {
+                        app.restart_to_apply_update();
+                    }
+                } else if let crate::updater::UpdateState::Available(info) = &state_snapshot {
+                    let dl_label = if is_zh {
+                        format!("下载更新 {}", info.tag_name)
+                    } else {
+                        format!("Download {}", info.tag_name)
+                    };
+                    if accent_button(ui, Some(Icon::Download), &dl_label, p).clicked() {
+                        app.trigger_download_update(info.clone());
+                    }
+                }
+
+                if surface_button(
+                    ui,
+                    Some(Icon::Sync),
+                    if matches!(state_snapshot, crate::updater::UpdateState::Checking) {
+                        i18n.pick("检查中...", "Checking...")
+                    } else {
+                        i18n.pick("检查更新", "Check for Updates")
+                    },
+                    !is_busy,
+                    p,
+                )
+                .clicked()
+                {
+                    app.trigger_check_for_update(true);
+                }
+
+                let release_url = match &state_snapshot {
+                    crate::updater::UpdateState::Available(info)
+                    | crate::updater::UpdateState::Downloading { info, .. }
+                    | crate::updater::UpdateState::ReadyToRestart { info, .. } => {
+                        info.html_url.clone()
+                    }
+                    _ => format!(
+                        "https://github.com/{}/releases",
+                        crate::updater::GITHUB_REPO
+                    ),
+                };
+                if surface_button(
+                    ui,
+                    Some(Icon::ExternalLink),
+                    i18n.pick("GitHub Releases", "GitHub Releases"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    let _ = open::that(&release_url);
+                }
+            });
+
+            // 4. Optional concise release notes preview when a new version is found
+            if let crate::updater::UpdateState::Available(info)
+            | crate::updater::UpdateState::ReadyToRestart { info, .. } = &state_snapshot
+            {
+                let trimmed_notes = info.notes.trim();
+                if !trimmed_notes.is_empty() {
+                    let preview: String = trimmed_notes
+                        .lines()
+                        .filter(|l| !l.trim().is_empty())
+                        .take(5)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    egui::Frame::NONE
+                        .fill(p.bg)
+                        .stroke(Stroke::new(1.0_f32, p.hairline))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(preview).size(11.0).color(p.text_secondary),
+                                )
+                                .wrap(),
+                            );
+                        });
+                }
+            }
+
+            let (div, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+            ui.painter()
+                .rect_filled(div, CornerRadius::ZERO, p.hairline);
+
+            // 5. Auto-check & GitHub download proxy configuration
+            if toggle_switch_row(
+                ui,
+                &mut app.config.update.auto_check_on_startup,
+                i18n.pick("启动时自动检查新版本", "Check for updates on startup"),
+                p,
+            ) {
+                app.save_config();
+            }
+
+            if toggle_switch_row(
+                ui,
+                &mut app.config.update.use_github_proxy,
+                i18n.pick("使用 GitHub 下载加速代理", "Use GitHub download proxy mirror"),
+                p,
+            ) {
+                app.save_config();
+            }
+
+            if app.config.update.use_github_proxy {
+                setting_row(ui, i18n.pick("代理网址", "Proxy URL"), p, |ui| {
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut app.config.update.github_proxy_url)
+                            .desired_width(240.0)
+                            .hint_text(soft_hint(crate::updater::DEFAULT_GITHUB_PROXY, 12.0, p)),
+                    );
+                    if edit.changed() {
+                        app.save_config();
+                    }
+                    if compact_chip_button(
+                        ui,
+                        None,
+                        "gh-proxy.com",
+                        24.0,
+                        11.0,
+                        if app.config.update.github_proxy_url.trim()
+                            == crate::updater::DEFAULT_GITHUB_PROXY
+                        {
+                            p.accent_soft
+                        } else {
+                            p.bg
+                        },
+                        p.card_hover,
+                        if app.config.update.github_proxy_url.trim()
+                            == crate::updater::DEFAULT_GITHUB_PROXY
+                        {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        },
+                        Stroke::new(1.0_f32, p.border),
+                    )
+                    .clicked()
+                    {
+                        app.config.update.github_proxy_url =
+                            crate::updater::DEFAULT_GITHUB_PROXY.to_string();
+                        app.save_config();
+                    }
+                    if compact_chip_button(
+                        ui,
+                        None,
+                        "ghfast.top",
+                        24.0,
+                        11.0,
+                        if app.config.update.github_proxy_url.trim() == "https://ghfast.top/" {
+                            p.accent_soft
+                        } else {
+                            p.bg
+                        },
+                        p.card_hover,
+                        if app.config.update.github_proxy_url.trim() == "https://ghfast.top/" {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        },
+                        Stroke::new(1.0_f32, p.border),
+                    )
+                    .clicked()
+                    {
+                        app.config.update.github_proxy_url = "https://ghfast.top/".to_string();
+                        app.save_config();
+                    }
+                });
+                ui.label(
+                    RichText::new(i18n.pick(
+                        "支持任意前缀镜像（如 https://gh-proxy.com/）或含 {url} 占位符；代理失败时自动回退直连 GitHub。",
+                        "Supports any prefix mirror (e.g. https://gh-proxy.com/) or {url} template; falls back to direct GitHub on failure.",
+                    ))
+                    .size(11.0)
+                    .color(p.muted),
+                );
+            }
+        },
+    );
+
+    ui.add_space(10.0);
+
     section_card(
         ui,
         p,

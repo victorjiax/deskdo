@@ -9,6 +9,7 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let mut data_dir_override: Option<std::path::PathBuf> = None;
+    let mut cleanup_old_exe: Option<std::path::PathBuf> = None;
     let mut idx = 1;
     while idx < args.len() {
         if args[idx] == "--data-dir" {
@@ -20,6 +21,16 @@ fn main() -> eframe::Result<()> {
         } else if let Some(val) = args[idx].strip_prefix("--data-dir=") {
             if !val.trim().is_empty() {
                 data_dir_override = Some(std::path::PathBuf::from(val.trim()));
+            }
+        } else if args[idx] == "--cleanup-old-exe" {
+            if let Some(next) = args.get(idx + 1) {
+                cleanup_old_exe = Some(std::path::PathBuf::from(next));
+                idx += 2;
+                continue;
+            }
+        } else if let Some(val) = args[idx].strip_prefix("--cleanup-old-exe=") {
+            if !val.trim().is_empty() {
+                cleanup_old_exe = Some(std::path::PathBuf::from(val.trim()));
             }
         }
         idx += 1;
@@ -36,7 +47,20 @@ fn main() -> eframe::Result<()> {
         log_path.display()
     );
 
-    if !deskdo::platform::acquire_single_instance_or_activate() {
+    let is_post_update_restart = cleanup_old_exe.is_some();
+    deskdo::updater::cleanup_old_binaries_on_startup(cleanup_old_exe.as_deref());
+
+    let mut acquired = deskdo::platform::acquire_single_instance_or_activate();
+    if !acquired && is_post_update_restart {
+        for _ in 0..25 {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            if deskdo::platform::acquire_single_instance_or_activate() {
+                acquired = true;
+                break;
+            }
+        }
+    }
+    if !acquired {
         tracing::info!("Another DeskDo instance is already running; activated existing window and exiting.");
         return Ok(());
     }

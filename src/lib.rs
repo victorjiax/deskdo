@@ -8,4 +8,5 @@ pub mod platform;
 pub mod storage;
 pub mod theme;
 pub mod ui;
+pub mod updater;
 pub mod weather;

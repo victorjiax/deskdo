@@ -45,6 +45,17 @@ pub enum SyncCommand {
         query: String,
         is_zh: bool,
     },
+    CheckForUpdate {
+        proxy_url: String,
+        github_proxy_url: String,
+        manual: bool,
+    },
+    DownloadUpdate {
+        proxy_url: String,
+        github_proxy_url: String,
+        info: crate::updater::ReleaseInfo,
+        staging_dir: std::path::PathBuf,
+    },
 }
 
 #[derive(Debug)]
@@ -77,6 +88,23 @@ pub enum SyncEvent {
     WeatherFetched(crate::weather::WeatherSnapshot),
     WeatherFailed(String),
     WeatherCitiesFound(Vec<crate::weather::CitySearchResult>),
+    UpdateChecked {
+        info: crate::updater::ReleaseInfo,
+        manual: bool,
+    },
+    UpdateDownloadProgress {
+        downloaded: u64,
+        total: Option<u64>,
+        via_proxy: bool,
+    },
+    UpdateDownloaded {
+        info: crate::updater::ReleaseInfo,
+        staged_path: std::path::PathBuf,
+    },
+    UpdateFailed {
+        message: String,
+        manual: bool,
+    },
     SyncFailed(String),
     Offline(String),
 }
@@ -401,6 +429,54 @@ pub fn spawn_sync_worker(
                             match crate::weather::search_cities(http, &query, is_zh).await {
                                 Ok(list) => emit(SyncEvent::WeatherCitiesFound(list)),
                                 Err(e) => emit(SyncEvent::WeatherFailed(e)),
+                            }
+                        }
+                        SyncCommand::CheckForUpdate {
+                            proxy_url,
+                            github_proxy_url,
+                            manual,
+                        } => {
+                            let http = get_http(&mut http_slot, &proxy_url);
+                            match crate::updater::check_latest_release(
+                                http,
+                                &github_proxy_url,
+                                env!("CARGO_PKG_VERSION"),
+                            )
+                            .await
+                            {
+                                Ok(info) => emit(SyncEvent::UpdateChecked { info, manual }),
+                                Err(message) => emit(SyncEvent::UpdateFailed { message, manual }),
+                            }
+                        }
+                        SyncCommand::DownloadUpdate {
+                            proxy_url,
+                            github_proxy_url,
+                            info,
+                            staging_dir,
+                        } => {
+                            let http = get_http(&mut http_slot, &proxy_url);
+                            let res = crate::updater::download_release_binary(
+                                http,
+                                &info,
+                                &github_proxy_url,
+                                &staging_dir,
+                                |downloaded, total, via_proxy| {
+                                    emit(SyncEvent::UpdateDownloadProgress {
+                                        downloaded,
+                                        total,
+                                        via_proxy,
+                                    });
+                                },
+                            )
+                            .await;
+                            match res {
+                                Ok(staged_path) => {
+                                    emit(SyncEvent::UpdateDownloaded { info, staged_path });
+                                }
+                                Err(message) => emit(SyncEvent::UpdateFailed {
+                                    message,
+                                    manual: true,
+                                }),
                             }
                         }
                     }

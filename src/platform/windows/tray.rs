@@ -7,7 +7,8 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
+    WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, GetDC, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER,
@@ -466,6 +467,12 @@ pub fn cleanup_platform_services() {
     if icon_raw != 0 {
         unsafe {
             let _ = DestroyIcon(icon_raw as HICON);
+        }
+    }
+    let mutex_raw = SINGLE_INSTANCE_MUTEX.swap(0, Ordering::SeqCst);
+    if mutex_raw != 0 {
+        unsafe {
+            let _ = CloseHandle(mutex_raw as HANDLE);
         }
     }
 }

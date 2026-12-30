@@ -290,6 +290,28 @@ impl Default for TaskbarCapsuleConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct UpdateConfig {
+    /// Whether to automatically check GitHub Releases shortly after startup.
+    pub auto_check_on_startup: bool,
+    /// Whether to route GitHub download (and fallback check) through `github_proxy_url`.
+    pub use_github_proxy: bool,
+    /// GitHub download mirror / proxy prefix (default `"https://gh-proxy.com/"`).
+    /// Leave blank or disable `use_github_proxy` to download directly from GitHub.
+    pub github_proxy_url: String,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            auto_check_on_startup: true,
+            use_github_proxy: true,
+            github_proxy_url: crate::updater::DEFAULT_GITHUB_PROXY.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub language: Language,
     pub theme: ThemePreset,
@@ -329,6 +351,7 @@ pub struct AppConfig {
     pub taskbar_capsule: TaskbarCapsuleConfig,
     pub weather: WeatherConfig,
     pub shortcuts: ShortcutConfig,
+    pub update: UpdateConfig,
 }
 
 /// Minimum allowed main-window opacity so users can never accidentally render the app invisible.
@@ -432,6 +455,7 @@ impl Default for AppConfig {
             taskbar_capsule: TaskbarCapsuleConfig::default(),
             weather: WeatherConfig::default(),
             shortcuts: ShortcutConfig::default(),
+            update: UpdateConfig::default(),
         }
     }
 }

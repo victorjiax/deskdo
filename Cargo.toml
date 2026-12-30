@@ -1,6 +1,6 @@
 [package]
 name = "deskdo"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2021"
 authors = ["DeskDo Contributors"]
 license = "MIT"

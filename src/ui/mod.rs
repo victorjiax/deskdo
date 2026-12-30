@@ -225,6 +225,11 @@ pub struct DeskDoApp {
     pub hide_grace_until: Option<Instant>,
     pub minimized_cloak_applied: bool,
     pub should_quit: bool,
+
+    // In-app GitHub self-updater state (0 extra threads / 0 idle RAM)
+    pub data_dir_override: Option<std::path::PathBuf>,
+    pub update_state: crate::updater::UpdateState,
+    pub update_banner_dismissed: bool,
 }
 
 impl DeskDoApp {
@@ -438,6 +443,9 @@ impl DeskDoApp {
             },
             minimized_cloak_applied: !start_minimized,
             should_quit: false,
+            data_dir_override,
+            update_state: crate::updater::UpdateState::Idle,
+            update_banner_dismissed: false,
         };
 
         platform::set_tray_language(app.i18n().is_zh());
@@ -466,6 +474,11 @@ impl DeskDoApp {
         }
         if app.config.weather.enabled && std::env::var("DESKDO_NO_WEATHER_BOOT").is_err() {
             app.trigger_weather_refresh();
+        }
+        if app.config.update.auto_check_on_startup
+            && std::env::var("DESKDO_NO_UPDATE_BOOT").is_err()
+        {
+            app.trigger_check_for_update(false);
         }
 
         if start_minimized && !cfg!(windows) {
@@ -827,6 +840,78 @@ impl DeskDoApp {
         });
     }
 
+    pub fn effective_github_proxy(&self) -> String {
+        if self.config.update.use_github_proxy {
+            self.config.update.github_proxy_url.trim().to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn trigger_check_for_update(&mut self, manual: bool) {
+        if self.update_state.is_busy() {
+            return;
+        }
+        if manual {
+            self.update_state = crate::updater::UpdateState::Checking;
+            self.update_banner_dismissed = false;
+        }
+        let _ = self.sync_tx.send(SyncCommand::CheckForUpdate {
+            proxy_url: self.config.proxy_url.clone(),
+            github_proxy_url: self.effective_github_proxy(),
+            manual,
+        });
+    }
+
+    pub fn trigger_download_update(&mut self, info: crate::updater::ReleaseInfo) {
+        if matches!(
+            self.update_state,
+            crate::updater::UpdateState::Downloading { .. }
+        ) {
+            return;
+        }
+        let gh_proxy = self.effective_github_proxy();
+        let via_proxy = !gh_proxy.is_empty();
+        let staging_dir = crate::updater::resolve_staging_dir(self.store.data_dir());
+        self.update_banner_dismissed = false;
+        self.update_state = crate::updater::UpdateState::Downloading {
+            info: info.clone(),
+            downloaded: 0,
+            total: info.asset_size,
+            via_proxy,
+        };
+        let _ = self.sync_tx.send(SyncCommand::DownloadUpdate {
+            proxy_url: self.config.proxy_url.clone(),
+            github_proxy_url: gh_proxy,
+            info,
+            staging_dir,
+        });
+    }
+
+    pub fn restart_to_apply_update(&mut self) {
+        let staged_path = match &self.update_state {
+            crate::updater::UpdateState::ReadyToRestart { staged_path, .. } => staged_path.clone(),
+            _ => return,
+        };
+        self.save_config();
+        self.save_cache();
+        platform::cleanup_platform_services();
+        match crate::updater::apply_staged_update_and_spawn(
+            &staged_path,
+            self.data_dir_override.as_deref(),
+        ) {
+            Ok(()) => {
+                std::process::exit(0);
+            }
+            Err(err) => {
+                tracing::error!("Failed to apply DeskDo update: {err}");
+                let prefix = self.i18n().pick("更新安装失败：", "Update apply failed: ");
+                self.update_state = crate::updater::UpdateState::Error(err.clone());
+                self.set_banner(format!("{prefix}{err}"));
+            }
+        }
+    }
+
     pub fn open_quick_add(&mut self, as_event: bool) {
         self.quick_add.open = true;
         self.quick_add.focus_requested = true;
@@ -1131,6 +1216,70 @@ impl DeskDoApp {
                         self.weather_status_msg = None;
                     }
                     self.weather_city_results = list;
+                }
+                SyncEvent::UpdateChecked { info, manual } => {
+                    if info.is_newer {
+                        let tag = info.tag_name.clone();
+                        self.update_state = crate::updater::UpdateState::Available(info);
+                        self.update_banner_dismissed = false;
+                        if manual {
+                            let msg = if self.i18n().is_zh() {
+                                format!("发现新版本 {tag}，点击即可下载更新")
+                            } else {
+                                format!("New version {tag} available")
+                            };
+                            self.set_banner(msg);
+                        }
+                    } else if manual {
+                        let now_str = Local::now().format("%H:%M").to_string();
+                        self.update_state = crate::updater::UpdateState::UpToDate {
+                            checked_at: now_str,
+                        };
+                        let msg = self
+                            .i18n()
+                            .pick("当前已是最新版本", "DeskDo is already up to date")
+                            .to_string();
+                        self.set_banner(msg);
+                    }
+                }
+                SyncEvent::UpdateDownloadProgress {
+                    downloaded,
+                    total,
+                    via_proxy,
+                } => {
+                    if let crate::updater::UpdateState::Downloading {
+                        downloaded: d,
+                        total: t,
+                        via_proxy: vp,
+                        ..
+                    } = &mut self.update_state
+                    {
+                        *d = downloaded;
+                        *t = total;
+                        *vp = via_proxy;
+                    }
+                }
+                SyncEvent::UpdateDownloaded { info, staged_path } => {
+                    let tag = info.tag_name.clone();
+                    self.update_state = crate::updater::UpdateState::ReadyToRestart {
+                        info,
+                        staged_path,
+                    };
+                    self.update_banner_dismissed = false;
+                    let msg = if self.i18n().is_zh() {
+                        format!("新版本 {tag} 已下载完成，点击「重启更新」立即升级")
+                    } else {
+                        format!("{tag} downloaded — click Restart to Update")
+                    };
+                    self.set_banner(msg);
+                }
+                SyncEvent::UpdateFailed { message, manual } => {
+                    tracing::warn!("Update check/download failed: {message}");
+                    if manual {
+                        self.update_state = crate::updater::UpdateState::Error(message.clone());
+                        let prefix = self.i18n().pick("检查/下载更新失败：", "Update error: ");
+                        self.set_banner(format!("{prefix}{message}"));
+                    }
                 }
                 SyncEvent::Offline(msg) => {
                     self.sync_status = SyncStatus::Offline(msg.clone());

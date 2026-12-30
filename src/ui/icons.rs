@@ -47,6 +47,7 @@ pub enum Icon {
     ExternalLink,
     Sort,
     CalendarDay,
+    Download,
 }
 
 /// Paints razor-sharp anti-aliased vector icons directly via `egui::Painter`
@@ -496,6 +497,19 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             let bar_y = r.top() + r.height() * 0.32;
             painter.line_segment([Pos2::new(r.left(), bar_y), Pos2::new(r.right(), bar_y)], stroke);
             painter.circle_filled(Pos2::new(c.x, c.y + s * 0.14), (s * 0.11).max(1.8), color);
+        }
+        Icon::Download => {
+            let top = Pos2::new(c.x, c.y - s * 0.36);
+            let tip = Pos2::new(c.x, c.y + s * 0.12);
+            painter.line_segment([top, tip], stroke);
+            painter.line_segment([Pos2::new(c.x - s * 0.22, c.y - s * 0.08), tip], stroke);
+            painter.line_segment([Pos2::new(c.x + s * 0.22, c.y - s * 0.08), tip], stroke);
+            let tray_y = c.y + s * 0.34;
+            let tray_l = c.x - s * 0.34;
+            let tray_r = c.x + s * 0.34;
+            painter.line_segment([Pos2::new(tray_l, c.y + s * 0.18), Pos2::new(tray_l, tray_y)], stroke);
+            painter.line_segment([Pos2::new(tray_l, tray_y), Pos2::new(tray_r, tray_y)], stroke);
+            painter.line_segment([Pos2::new(tray_r, tray_y), Pos2::new(tray_r, c.y + s * 0.18)], stroke);
         }
     }
 }
