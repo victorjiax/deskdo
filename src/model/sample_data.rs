@@ -1,6 +1,6 @@
 use crate::model::{
-    CachedData, CalendarEvent, CalendarInfo, TaskItem, TaskList, TaskPriority, TaskQuadrant,
-    TaskRecurrence, TaskStatus,
+    CachedData, CalendarEvent, CalendarInfo, HabitItem, TaskItem, TaskList, TaskPriority,
+    TaskQuadrant, TaskRecurrence, TaskStatus,
 };
 use chrono::{Duration, Local, NaiveTime, Utc};
 use std::collections::HashMap;
@@ -38,8 +38,8 @@ pub fn build_demo_data() -> CachedData {
         TaskItem {
             id: "demo-task-1".to_string(),
             list_id: "demo-list-work".to_string(),
-            title: "发送 Q1 架构方案给 Alex / Send proposal to Alex".to_string(),
-            notes: Some("[Q1] ⏰ 15:00\n补充纯 Rust 桌面插件与 OAuth PKCE 说明".to_string()),
+            title: "发送 Q1 架构方案给 Alex #工作".to_string(),
+            notes: Some("[Q1] [P1] [★] ⏰ 15:00 [EST:50m]\n补充纯 Rust 桌面插件与 OAuth PKCE 说明".to_string()),
             due_date: Some(today),
             reminder_time: NaiveTime::from_hms_opt(15, 0, 0),
             status: TaskStatus::NeedsAction,
@@ -51,6 +51,8 @@ pub fn build_demo_data() -> CachedData {
             quadrant: TaskQuadrant::Q1UrgentImportant,
             recurrence: TaskRecurrence::None,
             pinned: true,
+            estimate_minutes: Some(50),
+            focused_minutes: 25,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -58,8 +60,8 @@ pub fn build_demo_data() -> CachedData {
         TaskItem {
             id: "demo-task-2".to_string(),
             list_id: "demo-list-work".to_string(),
-            title: "Review Windows desktop pinning PR".to_string(),
-            notes: Some("[Q1] ⏰ 17:30\nAssigned in Google Docs".to_string()),
+            title: "Review Windows desktop pinning PR #dev".to_string(),
+            notes: Some("[Q1] ⏰ 17:30 [EST:30m]\nAssigned in Google Docs".to_string()),
             due_date: Some(today),
             reminder_time: NaiveTime::from_hms_opt(17, 30, 0),
             status: TaskStatus::NeedsAction,
@@ -71,6 +73,8 @@ pub fn build_demo_data() -> CachedData {
             quadrant: TaskQuadrant::Q1UrgentImportant,
             recurrence: TaskRecurrence::None,
             pinned: false,
+            estimate_minutes: Some(30),
+            focused_minutes: 0,
             assignment_source: Some("Google Docs".to_string()),
             deleted: false,
             is_local_only: true,
@@ -78,8 +82,8 @@ pub fn build_demo_data() -> CachedData {
         TaskItem {
             id: "demo-task-3".to_string(),
             list_id: "demo-list-learning".to_string(),
-            title: "阅读 Rust 异步与 Win32 API 章节".to_string(),
-            notes: Some("[Q2]\n重点看 WorkerW 与 DwmSetWindowAttribute".to_string()),
+            title: "阅读 Rust 异步与 Win32 API 章节 #学习".to_string(),
+            notes: Some("[Q2] [EST:45m]\n重点看 WorkerW 与 DwmSetWindowAttribute".to_string()),
             due_date: Some(today),
             reminder_time: None,
             status: TaskStatus::NeedsAction,
@@ -91,6 +95,8 @@ pub fn build_demo_data() -> CachedData {
             quadrant: TaskQuadrant::Q2NotUrgentImportant,
             recurrence: TaskRecurrence::None,
             pinned: false,
+            estimate_minutes: Some(45),
+            focused_minutes: 25,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -98,7 +104,7 @@ pub fn build_demo_data() -> CachedData {
         TaskItem {
             id: "demo-task-4".to_string(),
             list_id: "demo-list-personal".to_string(),
-            title: "买咖啡豆和鲜花 / Pick up coffee and flowers".to_string(),
+            title: "买咖啡豆和鲜花 #生活".to_string(),
             notes: Some("[Q4] ⏰ 18:00".to_string()),
             due_date: Some(tomorrow),
             reminder_time: NaiveTime::from_hms_opt(18, 0, 0),
@@ -111,6 +117,8 @@ pub fn build_demo_data() -> CachedData {
             quadrant: TaskQuadrant::Q4Neither,
             recurrence: TaskRecurrence::None,
             pinned: false,
+            estimate_minutes: None,
+            focused_minutes: 0,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -118,8 +126,8 @@ pub fn build_demo_data() -> CachedData {
         TaskItem {
             id: "demo-task-5".to_string(),
             list_id: "demo-list-work".to_string(),
-            title: "回复行政报销确认邮件".to_string(),
-            notes: Some("[Q3]\n快速处理即可".to_string()),
+            title: "回复行政报销确认邮件 #工作".to_string(),
+            notes: Some("[Q3] [EST:15m]\n快速处理即可".to_string()),
             due_date: Some(today),
             reminder_time: None,
             status: TaskStatus::NeedsAction,
@@ -131,6 +139,8 @@ pub fn build_demo_data() -> CachedData {
             quadrant: TaskQuadrant::Q3UrgentNotImportant,
             recurrence: TaskRecurrence::None,
             pinned: false,
+            estimate_minutes: Some(15),
+            focused_minutes: 0,
             assignment_source: Some("Google Chat".to_string()),
             deleted: false,
             is_local_only: true,
@@ -138,7 +148,7 @@ pub fn build_demo_data() -> CachedData {
         TaskItem {
             id: "demo-task-6".to_string(),
             list_id: "demo-list-personal".to_string(),
-            title: "规划 Q1 健身与读书目标".to_string(),
+            title: "规划 Q1 健身与读书目标 #生活".to_string(),
             notes: Some("[Q2]".to_string()),
             due_date: Some(in_two_days),
             reminder_time: None,
@@ -151,6 +161,8 @@ pub fn build_demo_data() -> CachedData {
             quadrant: TaskQuadrant::Q2NotUrgentImportant,
             recurrence: TaskRecurrence::None,
             pinned: false,
+            estimate_minutes: Some(30),
+            focused_minutes: 0,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -171,6 +183,8 @@ pub fn build_demo_data() -> CachedData {
             quadrant: TaskQuadrant::Q2NotUrgentImportant,
             recurrence: TaskRecurrence::None,
             pinned: false,
+            estimate_minutes: Some(25),
+            focused_minutes: 25,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -304,6 +318,8 @@ pub fn build_demo_data() -> CachedData {
     let mut local_quadrants = HashMap::new();
     let mut local_reminder_times = HashMap::new();
     let mut local_pinned_ids = std::collections::HashSet::new();
+    let mut local_estimates = HashMap::new();
+    let mut local_focused_minutes = HashMap::new();
     for t in &tasks {
         local_priorities.insert(t.id.clone(), t.priority);
         local_quadrants.insert(t.id.clone(), t.quadrant);
@@ -313,7 +329,35 @@ pub fn build_demo_data() -> CachedData {
         if t.pinned {
             local_pinned_ids.insert(t.id.clone());
         }
+        if let Some(est) = t.estimate_minutes {
+            local_estimates.insert(t.id.clone(), est);
+        }
+        if t.focused_minutes > 0 {
+            local_focused_minutes.insert(t.id.clone(), t.focused_minutes);
+        }
     }
+
+    let d_ago = |offset: i64| today - Duration::days(offset);
+    let habits = vec![
+        HabitItem {
+            id: "demo-habit-1".to_string(),
+            name: "每日深读 20 分钟".to_string(),
+            color_hex: "#10B981".to_string(),
+            completed_dates: vec![d_ago(5), d_ago(4), d_ago(3), d_ago(2), d_ago(1), d_ago(0)],
+        },
+        HabitItem {
+            id: "demo-habit-2".to_string(),
+            name: "喝水 8 杯 & 护眼远眺".to_string(),
+            color_hex: "#3B82F6".to_string(),
+            completed_dates: vec![d_ago(4), d_ago(2), d_ago(1)],
+        },
+        HabitItem {
+            id: "demo-habit-3".to_string(),
+            name: "晚间复盘 & 规划明日".to_string(),
+            color_hex: "#8B5CF6".to_string(),
+            completed_dates: vec![d_ago(6), d_ago(3), d_ago(2), d_ago(1)],
+        },
+    ];
 
     CachedData {
         task_lists,
@@ -322,11 +366,14 @@ pub fn build_demo_data() -> CachedData {
         events,
         ics_events: Vec::new(),
         pomodoro_history: Vec::new(),
+        habits,
         local_priorities,
         local_quadrants,
         local_reminder_times,
         local_recurrences: HashMap::new(),
         local_pinned_ids,
+        local_estimates,
+        local_focused_minutes,
         pending_ops: Vec::new(),
         last_sync_utc: None,
         account_email: None,

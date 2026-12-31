@@ -225,10 +225,12 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
             }
         }
 
-        // Keep window rounded & borderless on Windows
-        let _ = platform::apply_main_window_chrome(
-            p.is_dark,
-            (frame_bg.r(), frame_bg.g(), frame_bg.b()),
-        );
+        // Apply Win32 rounded topmost tool-window styling ONCE to Mini Pomodoro's own HWND
+        // (never calling apply_main_window_chrome on every frame!).
+        if !app.mini_pomodoro_style_applied
+            && platform::apply_flyout_window_style(MINI_POMODORO_WINDOW_TITLE, p.is_dark, 14.0)
+        {
+            app.mini_pomodoro_style_applied = true;
+        }
     });
 }

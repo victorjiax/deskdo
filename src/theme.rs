@@ -93,43 +93,43 @@ impl Palette {
         match effective_theme {
             ThemePreset::System | ThemePreset::Dark => Self {
                 is_dark: true,
-                // Soft Charcoal Glass Islands (harmonious, airy, never pitch-black)
-                bg: Color32::from_rgb(29, 32, 38),         // #1D2026
-                sidebar_bg: Color32::from_rgb(38, 42, 50), // #262A32
-                card_bg: Color32::from_rgb(45, 50, 60),    // #2D323C
-                card_hover: Color32::from_rgb(54, 60, 72), // #363C48
-                input_bg: Color32::from_rgb(34, 38, 46),   // #22262E
-                border: Color32::from_rgb(62, 70, 84),     // #3E4654
-                hairline: Color32::WHITE.gamma_multiply(0.08),
+                // Win11 Fluent Calm Charcoal surfaces (crisp hierarchy, soft mica contrast)
+                bg: Color32::from_rgb(28, 31, 38),         // #1C1F26
+                sidebar_bg: Color32::from_rgb(34, 38, 47), // #22262F
+                card_bg: Color32::from_rgb(40, 45, 56),    // #282D38
+                card_hover: Color32::from_rgb(48, 54, 68), // #303644
+                input_bg: Color32::from_rgb(32, 36, 44),   // #20242C
+                border: Color32::from_rgb(58, 66, 82),     // #3A4252
+                hairline: Color32::WHITE.gamma_multiply(0.085),
                 glass_rim: Color32::WHITE.gamma_multiply(0.14),
-                text: Color32::from_rgb(241, 245, 249),
-                text_secondary: Color32::from_rgb(203, 213, 225),
-                muted: Color32::from_rgb(148, 163, 184),
+                text: Color32::from_rgb(245, 247, 250),           // #F5F7FA
+                text_secondary: Color32::from_rgb(198, 207, 220), // #C6CFDC
+                muted: Color32::from_rgb(142, 154, 174),          // #8E9AAE
                 accent: accent_color,
                 accent_soft,
                 accent_hover,
-                danger: Color32::from_rgb(248, 113, 113),
+                danger: Color32::from_rgb(251, 113, 133),
                 warning: Color32::from_rgb(251, 191, 36),
                 success: Color32::from_rgb(52, 211, 153),
             },
             ThemePreset::Light => Self {
                 is_dark: false,
-                // Soft Mist Canvas + Pure White Floating Islands
-                bg: Color32::from_rgb(242, 244, 248),      // #F2F4F8
-                sidebar_bg: Color32::from_rgb(255, 255, 255),
+                // Win11 Fluent Mist Canvas + Pure White Elevated Surfaces
+                bg: Color32::from_rgb(243, 245, 249),      // #F3F5F9
+                sidebar_bg: Color32::from_rgb(237, 240, 246), // #EDF0F6
                 card_bg: Color32::from_rgb(255, 255, 255),
                 card_hover: Color32::from_rgb(246, 248, 252),
-                input_bg: Color32::from_rgb(248, 250, 252),
-                border: Color32::from_rgb(222, 228, 238),
+                input_bg: Color32::from_rgb(255, 255, 255),
+                border: Color32::from_rgb(218, 224, 235),
                 hairline: Color32::from_rgb(15, 23, 42).gamma_multiply(0.08),
                 glass_rim: Color32::from_rgb(15, 23, 42).gamma_multiply(0.10),
-                text: Color32::from_rgb(15, 23, 42),
-                text_secondary: Color32::from_rgb(51, 65, 85),
-                muted: Color32::from_rgb(100, 116, 139),
+                text: Color32::from_rgb(20, 25, 35),       // #141923
+                text_secondary: Color32::from_rgb(66, 80, 102),
+                muted: Color32::from_rgb(115, 128, 150),
                 accent: accent_color,
                 accent_soft,
                 accent_hover,
-                danger: Color32::from_rgb(220, 38, 38),
+                danger: Color32::from_rgb(225, 29, 72),
                 warning: Color32::from_rgb(217, 119, 6),
                 success: Color32::from_rgb(22, 163, 74),
             },
@@ -282,6 +282,22 @@ impl Palette {
         visuals.widgets.open.corner_radius = CornerRadius::same(11);
 
         style.visuals = visuals;
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            semibold_font(17.5),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Body,
+            egui::FontId::proportional(13.5),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::proportional(13.0),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::proportional(11.5),
+        );
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
         style.spacing.button_padding = egui::vec2(12.0, 7.0);
         style.spacing.window_margin = Margin::same(16);
@@ -289,13 +305,19 @@ impl Palette {
         style.spacing.scroll.floating = true;
         ctx.set_style(style);
 
-        // Crisp, pixel-aligned text & borders (eliminates hazy subpixel blur at 125%/150% DPI)
+        // Crisp, pixel-aligned text & borders (eliminates hazy subpixel blur on Windows HiDPI)
         ctx.tessellation_options_mut(|opts| {
             opts.round_text_to_pixels = true;
             opts.feathering = true;
-            opts.feathering_size_in_pixels = 0.75;
+            opts.feathering_size_in_pixels = 0.65;
         });
     }
+}
+
+/// Returns the true Semibold font family (`seguisb.ttf` + `msyhbd.ttc` on Windows, zero private heap RAM)
+/// registered by `install_lightweight_fonts`, giving headings and active controls crisp weight hierarchy.
+pub fn semibold_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("semibold".into()))
 }
 
 /// Ensures Windows DWM wallpaper accent colors always have crisp legibility on Dark & Light surfaces.

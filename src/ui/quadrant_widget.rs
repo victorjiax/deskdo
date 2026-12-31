@@ -351,7 +351,9 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                         if let Some(undo) = app.pending_undo.clone() {
                             let secs = (undo.expires_at - Utc::now()).num_seconds().max(0);
                             let verb = match undo.kind {
-                                crate::model::UndoKind::StatusChange(_) => i18n.pick("已完成", "Done"),
+                                crate::model::UndoKind::StatusChange { .. } => {
+                                    i18n.pick("已完成", "Done")
+                                }
                                 crate::model::UndoKind::TaskDeleted => i18n.pick("已删除", "Deleted"),
                             };
                             egui::Frame::NONE
@@ -414,6 +416,20 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                         .into_iter()
                                         .cloned()
                                         .collect();
+                                    let mut done_today: Vec<_> = app
+                                        .cache
+                                        .tasks
+                                        .iter()
+                                        .filter(|t| {
+                                            t.quadrant == q && is_task_completed_today(t, today)
+                                        })
+                                        .cloned()
+                                        .collect();
+                                    done_today.sort_by(|a, b| {
+                                        b.completed_at
+                                            .cmp(&a.completed_at)
+                                            .then_with(|| a.title.cmp(&b.title))
+                                    });
 
                                     let cell_frame = egui::Frame::NONE
                                         .fill(card_fill)
@@ -421,7 +437,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                             if is_target { 1.4_f32 } else { 1.0_f32 },
                                             if is_target { q_col } else { p.hairline },
                                         ))
-                                        .corner_radius(CornerRadius::same(11))
+                                        .corner_radius(CornerRadius::same(12))
                                         .inner_margin(Margin::same(8))
                                         .show(&mut cols[ci], |ui| {
                                             ui.set_min_height(row_h - 16.0);
@@ -453,10 +469,9 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                     .add(
                                                         egui::Label::new(
                                                             RichText::new(title)
-                                                                .size(discrete_font_size(
-                                                                    11.5 * scale,
+                                                                .font(crate::theme::semibold_font(
+                                                                    discrete_font_size(12.0 * scale),
                                                                 ))
-                                                                .strong()
                                                                 .color(q_col),
                                                         )
                                                         .sense(Sense::click()),
@@ -488,10 +503,15 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                             app.quadrant_widget_add_open = true;
                                                             app.quadrant_widget_focus_input = true;
                                                         }
+                                                        let count_str = if done_today.is_empty() {
+                                                            tasks.len().to_string()
+                                                        } else {
+                                                            format!("{}/{}", tasks.len(), tasks.len() + done_today.len())
+                                                        };
                                                         ui.label(
-                                                            RichText::new(tasks.len().to_string())
+                                                            RichText::new(count_str)
                                                                 .size(discrete_font_size(
-                                                                    10.5 * scale,
+                                                                    11.0 * scale,
                                                                 ))
                                                                 .color(p.muted),
                                                         );
@@ -505,11 +525,11 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                 .auto_shrink([false, false])
                                                 .show(ui, |ui| {
                                                     ui.set_width(ui.available_width());
-                                                    if tasks.is_empty() {
+                                                    if tasks.is_empty() && done_today.is_empty() {
                                                         ui.label(
                                                             RichText::new(i18n.pick("暂无待办", "Empty"))
                                                                 .size(discrete_font_size(
-                                                                    10.5 * scale,
+                                                                    11.5 * scale,
                                                                 ))
                                                                 .color(Palette::with_alpha(
                                                                     p.muted, 0.55,
@@ -517,6 +537,20 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                         );
                                                     } else {
                                                         ui.spacing_mut().item_spacing.y = 4.0;
+                                                        if tasks.is_empty() {
+                                                            ui.label(
+                                                                RichText::new(i18n.pick(
+                                                                    "待办已清空",
+                                                                    "All caught up",
+                                                                ))
+                                                                .size(discrete_font_size(
+                                                                    11.5 * scale,
+                                                                ))
+                                                                .color(Palette::with_alpha(
+                                                                    p.muted, 0.55,
+                                                                )),
+                                                            );
+                                                        }
                                                         for t in tasks {
                                                             let is_dragging = app
                                                                 .quadrant_widget_drag_task_id
@@ -529,7 +563,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                         false,
                                                                         q_col,
                                                                         p.accent,
-                                                                        15.5 * scale,
+                                                                        16.0 * scale,
                                                                     ) {
                                                                         app.toggle_task_complete(
                                                                             &t.id, 5,
@@ -539,7 +573,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                         &t.title,
                                                                     )
                                                                     .size(discrete_font_size(
-                                                                        11.5 * scale,
+                                                                        12.5 * scale,
                                                                     ))
                                                                     .color(if is_dragging {
                                                                         q_col
@@ -592,7 +626,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                         "移动到象限（同步 Google）",
                                                                         "Move Quadrant (Syncs Google)",
                                                                     ))
-                                                                    .size(11.0)
+                                                                    .size(11.5)
                                                                     .color(p.muted),
                                                                 );
                                                                 for target_q in
@@ -634,6 +668,78 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                     ui.close_menu();
                                                                 }
                                                             });
+                                                        }
+
+                                                        // Completed-today tasks kept below a clear divider line
+                                                        // so quadrants never look empty and misclicks uncheck in 1 click.
+                                                        if !done_today.is_empty() {
+                                                            ui.add_space(6.0);
+                                                            let (div_r, _) = ui.allocate_exact_size(
+                                                                Vec2::new(ui.available_width(), 1.0),
+                                                                Sense::hover(),
+                                                            );
+                                                            ui.painter().line_segment(
+                                                                [div_r.left_center(), div_r.right_center()],
+                                                                Stroke::new(
+                                                                    1.0_f32,
+                                                                    Palette::with_alpha(p.border, 0.72),
+                                                                ),
+                                                            );
+                                                            ui.add_space(2.0);
+                                                            ui.label(
+                                                                RichText::new(if i18n.is_zh() {
+                                                                    format!(
+                                                                        "今日已完成 · {}",
+                                                                        done_today.len()
+                                                                    )
+                                                                } else {
+                                                                    format!(
+                                                                        "Done today · {}",
+                                                                        done_today.len()
+                                                                    )
+                                                                })
+                                                                .size(discrete_font_size(10.5 * scale))
+                                                                .color(Palette::with_alpha(p.muted, 0.85)),
+                                                            );
+                                                            for t in done_today {
+                                                                ui.horizontal_top(|ui| {
+                                                                    if circular_checkbox(
+                                                                        ui,
+                                                                        true,
+                                                                        q_col,
+                                                                        q_col,
+                                                                        15.5 * scale,
+                                                                    ) {
+                                                                        app.toggle_task_complete(
+                                                                            &t.id, 5,
+                                                                        );
+                                                                    }
+                                                                    let lbl = ui
+                                                                        .add(
+                                                                            egui::Label::new(
+                                                                                RichText::new(&t.title)
+                                                                                    .size(discrete_font_size(
+                                                                                        12.0 * scale,
+                                                                                    ))
+                                                                                    .strikethrough()
+                                                                                    .color(Palette::with_alpha(
+                                                                                        p.muted, 0.78,
+                                                                                    )),
+                                                                            )
+                                                                            .wrap()
+                                                                            .sense(Sense::click()),
+                                                                        )
+                                                                        .on_hover_text(i18n.pick(
+                                                                            "点击左侧勾选框可还原为未完成；点击标题在主窗查看",
+                                                                            "Click checkbox to restore; click title to open in main window",
+                                                                        ));
+                                                                    if lbl.clicked() {
+                                                                        app.open_task_in_main(
+                                                                            ctx, &t.id,
+                                                                        );
+                                                                    }
+                                                                });
+                                                            }
                                                         }
                                                     }
                                                 });
@@ -975,3 +1081,18 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
             });
     });
 }
+
+/// Returns true when a non-deleted completed task was finished today (or has no `completed_at`
+/// timestamp yet and was due today) so the Desktop Quadrant Widget keeps it visible below a
+/// divider line for same-day visibility and 1-click accidental-check recovery.
+pub fn is_task_completed_today(task: &crate::model::TaskItem, today: chrono::NaiveDate) -> bool {
+    if task.deleted || !task.is_completed() {
+        return false;
+    }
+    if let Some(done_at) = task.completed_at {
+        done_at.with_timezone(&Local).date_naive() == today
+    } else {
+        task.due_date == Some(today)
+    }
+}
+

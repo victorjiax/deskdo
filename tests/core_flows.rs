@@ -75,9 +75,9 @@ fn e2e_task_lifecycle_and_quadrant_google_sync() {
     cache.restore_task(&created.id, true);
     assert!(cache.tasks.iter().find(|t| t.id == created.id).unwrap().is_active());
 
-    // 4. Verify offline sync queue recorded all mutations cleanly
-    assert!(cache.pending_ops.len() >= 5);
-    assert!(matches!(cache.pending_ops[0].op, PendingOp::CreateTask { .. }));
+    // 4. Verify offline sync queue canceled redundant ops on unsynced delete and re-queued CreateTask on restore
+    assert!(!cache.pending_ops.is_empty());
+    assert!(cache.pending_ops.iter().any(|r| matches!(r.op, PendingOp::CreateTask { .. })));
 
     // 5. Persist & reload from disk
     store.save_cache(&cache).unwrap();
@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.5.0
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.5.0");
+    // 1. Version incremented cleanly to 0.6.0
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.6.0");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -1175,19 +1175,21 @@ fn e2e_v050_holidays_pin_undo_delete_batch_and_meeting_url() {
     let sorted = cache.sorted_tasks(|t| t.is_active());
     assert_eq!(sorted[0].id, t2.id, "Pinned task must always float to top");
 
-    // 3. Soft-delete + undo_delete_task restores item and cancels queued remote DeleteTask
+    // 3. Soft-delete + undo_delete_task on a synced remote task restores item and cancels queued DeleteTask
     cache.pending_ops.clear();
-    assert!(cache.delete_task(&t1.id, true));
-    assert!(cache.tasks.iter().find(|t| t.id == t1.id).unwrap().deleted);
+    let synced_id = "gtask-remote-1".to_string();
+    cache.tasks.iter_mut().find(|t| t.id == t1.id).unwrap().id = synced_id.clone();
+    assert!(cache.delete_task(&synced_id, true));
+    assert!(cache.tasks.iter().find(|t| t.id == synced_id).unwrap().deleted);
     assert!(cache.pending_ops.iter().any(|op| matches!(
         &op.op,
-        PendingOp::DeleteTask { task_id, .. } if task_id == &t1.id
+        PendingOp::DeleteTask { task_id, .. } if task_id == &synced_id
     )));
-    assert!(cache.undo_delete_task(&t1.id, true));
-    assert!(!cache.tasks.iter().find(|t| t.id == t1.id).unwrap().deleted);
+    assert!(cache.undo_delete_task(&synced_id, true));
+    assert!(!cache.tasks.iter().find(|t| t.id == synced_id).unwrap().deleted);
     assert!(!cache.pending_ops.iter().any(|op| matches!(
         &op.op,
-        PendingOp::DeleteTask { task_id, .. } if task_id == &t1.id
+        PendingOp::DeleteTask { task_id, .. } if task_id == &synced_id
     )));
 
     // 4. Batch operations (due date, move list, complete, delete)
@@ -1235,6 +1237,263 @@ fn e2e_v050_holidays_pin_undo_delete_batch_and_meeting_url() {
     cfg.sanitize();
     assert_eq!(cfg.daily_focus_goal_pomodoros, 24);
 }
+
+#[test]
+fn e2e_v060_bugfixes_metadata_quadrant_today_and_font_safety() {
+    use chrono::Local;
+    use deskdo::config::AppConfig;
+    use deskdo::model::{CachedData, TaskRecurrence};
+    use deskdo::ui::quadrant_widget::is_task_completed_today;
+    use deskdo::ui::ttc_has_face_index;
+
+    let today = Local::now().date_naive();
+    let mut cache = CachedData::default();
+    let list_id = cache.ensure_default_list();
+
+    // 1. Metadata preservation: [★] + [EST:45m] + recurrence + priority survive updates
+    let t = cache.add_task_with_options(
+        list_id.clone(),
+        "核心任务 #UI #v060".into(),
+        Some("原始备注".into()),
+        Some(today),
+        NaiveTime::from_hms_opt(14, 0, 0),
+        TaskPriority::High,
+        TaskQuadrant::Q1UrgentImportant,
+        TaskRecurrence::Daily,
+        None,
+        true,
+    );
+    assert_eq!(t.extract_tags(), vec!["#UI".to_string(), "#v060".to_string()]);
+    assert_eq!(cache.toggle_task_pin(&t.id, true), Some(true));
+    assert!(cache.set_task_estimate(&t.id, Some(45), true));
+    assert!(cache.add_task_focus_minutes(&t.id, 25));
+
+    // Verify metadata embedded cleanly into sync notes and survives task update
+    assert!(cache.update_task(
+        &t.id,
+        "核心任务 #UI #v060".into(),
+        Some("更新后的备注".into()),
+        Some(today),
+        NaiveTime::from_hms_opt(15, 0, 0),
+        TaskPriority::High,
+        TaskQuadrant::Q1UrgentImportant,
+        true,
+    ));
+    let updated = cache.tasks.iter().find(|x| x.id == t.id).unwrap();
+    assert!(updated.pinned);
+    assert_eq!(updated.estimate_minutes, Some(45));
+    assert_eq!(updated.focused_minutes, 25);
+
+    // 2. Recurring complete + undo cleans up spawned next occurrence
+    let (_title, prev, spawned_id) = cache
+        .set_task_status_with_spawn(&t.id, TaskStatus::Completed, true)
+        .expect("complete should succeed");
+    assert_eq!(prev, TaskStatus::NeedsAction);
+    let spawned = spawned_id.expect("daily recurring task must spawn next occurrence");
+    assert!(cache.tasks.iter().any(|x| x.id == spawned));
+
+    // Completed task must appear in Desktop Quadrant's "Done today" section
+    let done_task = cache.tasks.iter().find(|x| x.id == t.id).unwrap();
+    assert!(is_task_completed_today(done_task, today));
+    assert!(!is_task_completed_today(done_task, today + chrono::Duration::days(1)));
+
+    // Undo completion restores status and cleans up spawned duplicate
+    cache.remove_spawned_task_for_undo(&spawned, true);
+    assert!(!cache.tasks.iter().any(|x| x.id == spawned));
+    assert!(cache.set_task_status(&t.id, prev, true).is_some());
+    assert!(!is_task_completed_today(
+        cache.tasks.iter().find(|x| x.id == t.id).unwrap(),
+        today
+    ));
+
+    // 3. Unsynced local task deletion cancels CreateTask instead of queuing DeleteTask
+    let local_only = cache.add_task(
+        list_id.clone(),
+        "仅本地新建后立即删除".into(),
+        None,
+        None,
+        None,
+        TaskPriority::Medium,
+        None,
+        true,
+    );
+    assert!(cache.delete_task(&local_only.id, true));
+    assert!(!cache.pending_ops.iter().any(|op| matches!(
+        &op.op,
+        PendingOp::CreateTask { local_id, .. } if local_id == &local_only.id
+    )));
+    assert!(!cache.pending_ops.iter().any(|op| matches!(
+        &op.op,
+        PendingOp::DeleteTask { task_id, .. } if task_id == &local_only.id
+    )));
+
+    // 4. Duplicate task creates an active independent copy
+    let dup = cache.duplicate_task(&t.id, false).expect("duplicate must succeed");
+    assert_ne!(dup.id, t.id);
+    assert!(dup.is_active());
+    assert_eq!(dup.estimate_minutes, Some(45));
+
+    // 5. TTC font face-index validator never allows out-of-range panics
+    let mut fake_ttc_2 = Vec::from(&b"ttcf\x00\x01\x00\x00"[..]);
+    fake_ttc_2.extend_from_slice(&2u32.to_be_bytes());
+    assert!(ttc_has_face_index(&fake_ttc_2, 0));
+    assert!(ttc_has_face_index(&fake_ttc_2, 1));
+    assert!(!ttc_has_face_index(&fake_ttc_2, 2));
+    let fake_ttf = b"\x00\x01\x00\x00\x00\x0c\x00\x80\x00\x03\x00\x40";
+    assert!(ttc_has_face_index(fake_ttf, 0));
+    assert!(!ttc_has_face_index(fake_ttf, 1));
+
+    // 6. Legacy config migration sets font_v2_migrated = true on sanitize
+    let mut legacy_cfg: AppConfig = serde_json::from_str(r#"{"use_full_system_font": false}"#)
+        .expect("legacy config deserializes");
+    assert!(!legacy_cfg.font_v2_migrated);
+    legacy_cfg.sanitize();
+    assert!(legacy_cfg.font_v2_migrated);
+    assert_eq!(legacy_cfg.use_full_system_font, cfg!(windows));
+}
+
+#[test]
+fn e2e_v060_habits_interop_dav_and_local_mcp_api() {
+    use chrono::{Local, Utc};
+    use deskdo::dav::{extract_caldav_ics_blocks, merge_webdav_snapshot, WebDavSnapshot};
+    use deskdo::interop::{
+        export_events_ics, export_tasks_csv, export_todo_txt, import_events_ics,
+        import_tasks_csv, import_todo_txt,
+    };
+    use deskdo::local_api::{handle_http_request, LocalApiCommand, LocalApiSnapshot};
+    use deskdo::model::{CachedData, CalendarEvent, TaskRecurrence};
+    use std::sync::{Arc, RwLock};
+
+    let today = Local::now().date_naive();
+    let mut cache = CachedData::default();
+    let list_id = cache.ensure_default_list();
+
+    // 1. Daily Habit Tracker & Weekly Markdown Report
+    let habit = cache
+        .add_habit("阅读 30 分钟".into(), "#10B981".into())
+        .expect("habit must be created");
+    assert_eq!(cache.toggle_habit_on_date(&habit.id, today), Some(true));
+    assert_eq!(
+        cache.toggle_habit_on_date(&habit.id, today - chrono::Duration::days(1)),
+        Some(true)
+    );
+    let h_ref = cache.habits.iter().find(|h| h.id == habit.id).unwrap();
+    assert_eq!(h_ref.streak(today), 2);
+    let md = cache.export_weekly_markdown(today, true);
+    assert!(md.contains("阅读 30 分钟"));
+    assert!(md.contains("连胜 2 天"));
+
+    // 2. Offline Interop round-trip: todo.txt, CSV, .ics
+    let _ = cache.add_task_with_options(
+        list_id.clone(),
+        "整理周报 #work".into(),
+        Some("关键产出".into()),
+        Some(today),
+        NaiveTime::from_hms_opt(17, 30, 0),
+        TaskPriority::High,
+        TaskQuadrant::Q1UrgentImportant,
+        TaskRecurrence::Weekly,
+        None,
+        false,
+    );
+    let todo_txt = export_todo_txt(&cache);
+    assert!(todo_txt.contains("整理周报"));
+    let mut imported_txt = CachedData::default();
+    let _ = imported_txt.ensure_default_list();
+    assert!(import_todo_txt(&mut imported_txt, &todo_txt, false) >= 1);
+
+    let csv = export_tasks_csv(&cache);
+    let mut imported_csv = CachedData::default();
+    let _ = imported_csv.ensure_default_list();
+    assert!(import_tasks_csv(&mut imported_csv, &csv, false) >= 1);
+
+    let ev = CalendarEvent {
+        id: "ev-interop".into(),
+        calendar_id: "local".into(),
+        summary: "项目里程碑".into(),
+        description: Some("验收测试".into()),
+        location: None,
+        html_link: None,
+        color_hex: "#0EA5E9".into(),
+        all_day: false,
+        start_date: today,
+        end_date: today,
+        start_time: NaiveTime::from_hms_opt(10, 0, 0),
+        end_time: NaiveTime::from_hms_opt(11, 0, 0),
+        start_rfc3339: None,
+        end_rfc3339: None,
+    };
+    cache.events.push(ev);
+    let ics = export_events_ics(&cache);
+    assert!(ics.contains("BEGIN:VEVENT"));
+    let mut imported_ics = CachedData::default();
+    assert_eq!(import_events_ics(&mut imported_ics, &ics, false), 1);
+
+    // 3. WebDAV snapshot merge & CalDAV non-ASCII XML extraction
+    let remote = WebDavSnapshot {
+        version: 1,
+        updated_at: Utc::now(),
+        task_lists: vec![],
+        tasks: vec![],
+        events: vec![],
+        habits: vec![],
+    };
+    let merged = merge_webdav_snapshot(&cache, &remote);
+    assert_eq!(merged.habits.len(), 1);
+    assert_eq!(merged.events.len(), 1);
+
+    let xml = r#"<d:multistatus><d:response><d:propstat><d:prop><cal:calendar-data>BEGIN:VCALENDAR
+BEGIN:VEVENT
+SUMMARY:中文会议 İ测试
+DTSTART:20261231T100000Z
+END:VEVENT
+END:VCALENDAR</cal:calendar-data></d:prop></d:propstat></d:response></d:multistatus>"#;
+    let blocks = extract_caldav_ics_blocks(xml);
+    assert_eq!(blocks.len(), 1);
+    assert!(blocks[0].contains("中文会议"));
+
+    // 4. Localhost REST API & MCP JSON-RPC 2.0
+    let snap = Arc::new(RwLock::new(LocalApiSnapshot {
+        version: "0.6.0".into(),
+        task_lists: cache.task_lists.clone(),
+        tasks: cache.tasks.clone(),
+        events: cache.events.clone(),
+        pomodoro_running: false,
+        pomodoro_remaining_secs: 1500,
+        pomodoro_task_title: None,
+    }));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+
+    let (st_health, body_health) =
+        handle_http_request("GET /api/v1/health HTTP/1.1\r\n\r\n", "secret123", &snap, &tx, &repaint);
+    assert_eq!(st_health, "200 OK");
+    assert!(body_health.contains("DeskDo"));
+
+    let (st_unauth, _) =
+        handle_http_request("GET /api/v1/today HTTP/1.1\r\n\r\n", "secret123", &snap, &tx, &repaint);
+    assert_eq!(st_unauth, "401 Unauthorized");
+
+    let (st_today, body_today) = handle_http_request(
+        "GET /api/v1/today HTTP/1.1\r\nAuthorization: Bearer secret123\r\n\r\n",
+        "secret123",
+        &snap,
+        &tx,
+        &repaint,
+    );
+    assert_eq!(st_today, "200 OK");
+    assert!(body_today.contains("整理周报"));
+
+    let mcp_add = "POST /mcp HTTP/1.1\r\nAuthorization: Bearer secret123\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"add_task\",\"arguments\":{\"text\":\"明天 9:00 发布 v0.6.0\"}}}";
+    let (st_mcp, body_mcp) = handle_http_request(mcp_add, "secret123", &snap, &tx, &repaint);
+    assert_eq!(st_mcp, "200 OK");
+    assert!(body_mcp.contains("result"));
+    match rx.try_recv().expect("MCP add_task must enqueue command") {
+        LocalApiCommand::AddTask { text, .. } => assert!(text.contains("v0.6.0")),
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
 
 
 

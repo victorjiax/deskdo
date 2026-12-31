@@ -50,6 +50,7 @@ pub struct TaskEditDraft {
     pub priority: TaskPriority,
     pub quadrant: TaskQuadrant,
     pub recurrence: TaskRecurrence,
+    pub estimate_minutes: Option<u32>,
 }
 
 pub struct EventEditDraft {
@@ -95,6 +96,7 @@ pub struct DeskDoApp {
     pub sync_tx: UnboundedSender<SyncCommand>,
     pub sync_rx: std::sync::mpsc::Receiver<SyncEvent>,
     pub platform_rx: std::sync::mpsc::Receiver<PlatformEvent>,
+    pub repaint_cb: Arc<dyn Fn() + Send + Sync>,
 
     // Navigation & UI state
     pub main_visible: bool,
@@ -106,6 +108,10 @@ pub struct DeskDoApp {
     pub calendar_source_filter: Option<String>,
     pub search_query: String,
     pub focus_search_requested: bool,
+    pub list_focused_task_id: Option<String>,
+    pub selected_tag_filter: Option<String>,
+    pub calendar_search_query: String,
+    pub timebox_drag_task_id: Option<String>,
     pub show_settings: bool,
     pub settings_tab: SettingsTab,
     pub show_sync_panel: bool,
@@ -135,6 +141,13 @@ pub struct DeskDoApp {
     pub board_show_all_active: bool,
     pub matrix_quick_inputs: [String; 4],
     pub matrix_show_all_active: bool,
+
+    // Habits & Eye-Care Break Reminder (0 extra windows / ~0 KB RAM)
+    pub new_habit_input: String,
+    pub eye_care_since: Instant,
+    pub eye_care_snooze_until: Option<Instant>,
+    pub eye_care_prompt_open: bool,
+    pub eye_care_paused_day: Option<NaiveDate>,
 
     // Weather search & refresh state
     pub weather_city_query: String,
@@ -204,6 +217,7 @@ pub struct DeskDoApp {
     pub last_auto_sync: Instant,
     pub widget_style_applied: bool,
     pub quadrant_widget_style_applied: bool,
+    pub mini_pomodoro_style_applied: bool,
     pub widget_boot_pos: [f32; 2],
     pub widget_boot_size: [f32; 2],
     pub quadrant_boot_pos: [f32; 2],
@@ -231,10 +245,23 @@ pub struct DeskDoApp {
     pub minimized_cloak_applied: bool,
     pub should_quit: bool,
 
+    // WebDAV / CalDAV sync status (M1)
+    pub dav_syncing: bool,
+    pub dav_last_status: Option<(String, bool)>,
+
+    // Localhost REST API & MCP server (M2 — 0 KB RAM when disabled)
+    pub local_api_server: Option<crate::local_api::LocalApiServer>,
+    pub local_api_rx: Option<std::sync::mpsc::Receiver<crate::local_api::LocalApiCommand>>,
+    pub local_api_error: Option<String>,
+    pub last_local_api_snap_at: Instant,
+
     // In-app GitHub self-updater state (0 extra threads / 0 idle RAM)
     pub data_dir_override: Option<std::path::PathBuf>,
     pub update_state: crate::updater::UpdateState,
     pub update_banner_dismissed: bool,
+
+    // Offline interop import path input (todo.txt / CSV / .ics)
+    pub interop_import_path: String,
 }
 
 impl DeskDoApp {
@@ -244,11 +271,30 @@ impl DeskDoApp {
         data_dir_override: Option<std::path::PathBuf>,
     ) -> Self {
         let resolved_dir = LocalStore::resolve_data_dir(data_dir_override.as_deref());
-        let store = LocalStore::new(resolved_dir)
-            .expect("failed to initialize DeskDo local data directory");
+        let mut fallback_notice: Option<String> = None;
+        let store = match LocalStore::new(resolved_dir.clone()) {
+            Ok(s) => s,
+            Err(primary_err) => {
+                let fallback_dir = LocalStore::default_dir();
+                tracing::warn!(
+                    "Primary data dir {} unavailable ({primary_err}); falling back to {}",
+                    resolved_dir.display(),
+                    fallback_dir.display()
+                );
+                fallback_notice = Some(format!(
+                    "数据目录只读，已自动切换至 {}",
+                    fallback_dir.display()
+                ));
+                LocalStore::new(fallback_dir).unwrap_or_else(|_| {
+                    let tmp = std::env::temp_dir().join("deskdo_data");
+                    LocalStore::new(tmp).expect("failed to initialize DeskDo fallback data dir")
+                })
+            }
+        };
         let data_dir_input = store.data_dir().to_string_lossy().to_string();
         #[allow(unused_mut)]
         let mut config = store.load_config();
+        let _ = fallback_notice.as_deref();
         #[cfg(windows)]
         {
             config.start_with_windows = platform::is_autostart_enabled();
@@ -266,7 +312,7 @@ impl DeskDoApp {
         });
 
         let (sync_tx, sync_rx) = spawn_sync_worker(Arc::clone(&repaint_cb));
-        let platform_rx = platform::platform_services_receiver(repaint_cb);
+        let platform_rx = platform::platform_services_receiver(Arc::clone(&repaint_cb));
 
         platform::set_widget_pin_watchdog(config.widget.enabled && config.widget.pin_to_desktop);
         platform::set_quadrant_pin_watchdog(
@@ -335,6 +381,7 @@ impl DeskDoApp {
             sync_tx,
             sync_rx,
             platform_rx,
+            repaint_cb,
             main_visible: !start_minimized,
             active_tab: initial_tab,
             calendar_mode: initial_cal_mode,
@@ -343,6 +390,10 @@ impl DeskDoApp {
             calendar_source_filter: None,
             search_query: String::new(),
             focus_search_requested: false,
+            list_focused_task_id: None,
+            selected_tag_filter: None,
+            calendar_search_query: String::new(),
+            timebox_drag_task_id: None,
             show_settings: false,
             settings_tab: SettingsTab::Account,
             show_sync_panel: false,
@@ -372,6 +423,11 @@ impl DeskDoApp {
             board_show_all_active: true,
             matrix_quick_inputs: Default::default(),
             matrix_show_all_active: true,
+            new_habit_input: String::new(),
+            eye_care_since: Instant::now(),
+            eye_care_snooze_until: None,
+            eye_care_prompt_open: false,
+            eye_care_paused_day: None,
             weather_city_query: initial_weather_query,
             weather_city_results: Vec::new(),
             weather_searching: false,
@@ -428,6 +484,7 @@ impl DeskDoApp {
             last_auto_sync: Instant::now(),
             widget_style_applied: false,
             quadrant_widget_style_applied: false,
+            mini_pomodoro_style_applied: false,
             widget_boot_pos,
             widget_boot_size,
             quadrant_boot_pos,
@@ -455,10 +512,20 @@ impl DeskDoApp {
             },
             minimized_cloak_applied: !start_minimized,
             should_quit: false,
+            dav_syncing: false,
+            dav_last_status: None,
+            local_api_server: None,
+            local_api_rx: None,
+            local_api_error: None,
+            last_local_api_snap_at: Instant::now(),
             data_dir_override,
             update_state: crate::updater::UpdateState::Idle,
             update_banner_dismissed: false,
+            interop_import_path: String::new(),
         };
+        if let Some(msg) = fallback_notice {
+            app.set_banner(msg);
+        }
 
         platform::set_tray_language(app.i18n().is_zh());
         platform::update_global_hotkeys(
@@ -483,6 +550,12 @@ impl DeskDoApp {
         }
         if !app.config.ics_subscriptions.is_empty() {
             app.trigger_ics_sync();
+        }
+        if app.config.dav.enabled {
+            app.trigger_dav_sync();
+        }
+        if app.config.local_api.enabled {
+            app.sync_local_api_lifecycle();
         }
         if app.config.weather.enabled && std::env::var("DESKDO_NO_WEATHER_BOOT").is_err() {
             app.trigger_weather_refresh();
@@ -941,6 +1014,8 @@ impl DeskDoApp {
             local_quadrants: self.cache.local_quadrants.clone(),
             local_reminder_times: self.cache.local_reminder_times.clone(),
             local_pinned_ids: self.cache.local_pinned_ids.clone(),
+            local_estimates: self.cache.local_estimates.clone(),
+            local_focused_minutes: self.cache.local_focused_minutes.clone(),
             pending_ops: self.cache.pending_ops.clone(),
         }
     }
@@ -986,6 +1061,9 @@ impl DeskDoApp {
         let ctx = self.build_sync_context();
         let _ = self.sync_tx.send(SyncCommand::SyncNow(ctx));
         self.trigger_ics_sync();
+        if self.config.dav.enabled {
+            self.trigger_dav_sync();
+        }
         self.last_auto_sync = Instant::now();
     }
 
@@ -996,12 +1074,257 @@ impl DeskDoApp {
         });
     }
 
-    /// Triggers Google Tasks/Calendar + subscribed ICS feeds together.
+    pub fn trigger_dav_sync(&mut self) {
+        if !self.config.dav.enabled {
+            return;
+        }
+        self.dav_syncing = true;
+        let _ = self.sync_tx.send(SyncCommand::SyncDav {
+            proxy_url: self.config.proxy_url.clone(),
+            dav: self.config.dav.clone(),
+            local_cache: Box::new(self.cache.clone()),
+        });
+    }
+
+    /// Triggers Google Tasks/Calendar + subscribed ICS feeds + WebDAV/CalDAV together.
     pub fn trigger_all_syncs(&mut self) {
         if platform::has_saved_tokens() {
             self.trigger_sync();
         } else {
             self.trigger_ics_sync();
+            if self.config.dav.enabled {
+                self.trigger_dav_sync();
+            }
+        }
+    }
+
+    /// Starts, stops, or restarts the optional localhost-only (`127.0.0.1`) REST/MCP server.
+    /// When disabled, consumes 0 threads and 0 KB RAM.
+    pub fn sync_local_api_lifecycle(&mut self) {
+        if !self.config.local_api.enabled {
+            if let Some(srv) = self.local_api_server.take() {
+                srv.stop();
+            }
+            self.local_api_rx = None;
+            self.local_api_error = None;
+            return;
+        }
+        let port = self.config.local_api.port;
+        let token = self.config.local_api.auth_token.clone();
+        let needs_restart = match &self.local_api_server {
+            Some(srv) => srv.port != port || srv.token != token,
+            None => true,
+        };
+        if !needs_restart {
+            return;
+        }
+        if let Some(srv) = self.local_api_server.take() {
+            srv.stop();
+        }
+        self.local_api_rx = None;
+        let snap = self.build_local_api_snapshot();
+        match crate::local_api::LocalApiServer::start(
+            port,
+            token,
+            snap,
+            Arc::clone(&self.repaint_cb),
+        ) {
+            Ok((srv, rx)) => {
+                self.local_api_server = Some(srv);
+                self.local_api_rx = Some(rx);
+                self.local_api_error = None;
+                self.last_local_api_snap_at = Instant::now();
+            }
+            Err(err) => {
+                tracing::warn!("Local API start failed: {err}");
+                self.local_api_error = Some(err.clone());
+                self.set_banner(err);
+            }
+        }
+    }
+
+    fn build_local_api_snapshot(&self) -> crate::local_api::LocalApiSnapshot {
+        crate::local_api::LocalApiSnapshot {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            task_lists: self.cache.task_lists.clone(),
+            tasks: self.cache.tasks.clone(),
+            events: self.cache.all_events().cloned().collect(),
+            pomodoro_running: self.pomodoro.running,
+            pomodoro_remaining_secs: self.pomodoro.remaining_secs,
+            pomodoro_task_title: self.pomodoro.task_title.clone(),
+        }
+    }
+
+    pub fn push_local_api_snapshot(&mut self) {
+        if let Some(ref srv) = self.local_api_server {
+            srv.update_snapshot(self.build_local_api_snapshot());
+            self.last_local_api_snap_at = Instant::now();
+        }
+    }
+
+    fn poll_local_api_commands(&mut self) {
+        let mut cmds = Vec::new();
+        if let Some(ref rx) = self.local_api_rx {
+            while let Ok(cmd) = rx.try_recv() {
+                cmds.push(cmd);
+            }
+        }
+        if cmds.is_empty() {
+            return;
+        }
+        let today = Local::now().date_naive();
+        let enqueue = platform::has_saved_tokens();
+        let mut changed = false;
+        for cmd in cmds {
+            match cmd {
+                crate::local_api::LocalApiCommand::AddTask { text, list_id } => {
+                    if self
+                        .cache
+                        .add_task_from_quick_text(&text, today, list_id, None, None, enqueue)
+                        .is_some()
+                    {
+                        changed = true;
+                        let msg = if self.i18n().is_zh() {
+                            format!("本地 API 已添加任务：{text}")
+                        } else {
+                            format!("Added task via Local API: {text}")
+                        };
+                        self.set_banner(msg);
+                    }
+                }
+                crate::local_api::LocalApiCommand::CompleteTask { task_id } => {
+                    if self
+                        .cache
+                        .set_task_status_with_spawn(&task_id, TaskStatus::Completed, enqueue)
+                        .is_some()
+                    {
+                        changed = true;
+                    }
+                }
+                crate::local_api::LocalApiCommand::StartPomodoro { task_id } => {
+                    if let Some(tid) = task_id {
+                        if let Some(t) = self.cache.tasks.iter().find(|t| t.id == tid) {
+                            self.pomodoro.task_id = Some(t.id.clone());
+                            self.pomodoro.task_title = Some(t.title.clone());
+                        }
+                    }
+                    self.pomodoro.running = true;
+                    self.last_pomodoro_tick = Instant::now();
+                    self.sync_tray_tooltip();
+                }
+                crate::local_api::LocalApiCommand::PausePomodoro => {
+                    self.pomodoro.running = false;
+                    self.sync_tray_tooltip();
+                }
+            }
+        }
+        if changed {
+            self.save_cache();
+            self.sync_tray_tooltip();
+            if enqueue {
+                self.trigger_sync();
+            }
+        }
+        self.push_local_api_snapshot();
+    }
+
+    /// Exports tasks/events/timesheet into `<data_dir>/exports/` in standard formats (`todo_txt`, `csv`, `ics`, `weekly_md`).
+    pub fn export_interop_file(&mut self, kind: &str) {
+        let export_dir = self.store.data_dir().join("exports");
+        if let Err(e) = std::fs::create_dir_all(&export_dir) {
+            self.set_banner(format!("创建导出目录失败：{e}"));
+            return;
+        }
+        let stamp = Local::now().format("%Y%m%d_%H%M%S");
+        let today = Local::now().date_naive();
+        let is_zh = self.i18n().is_zh();
+        let (fname, content) = match kind {
+            "todo_txt" => (
+                format!("deskdo_tasks_{stamp}.todo.txt"),
+                crate::interop::export_todo_txt(&self.cache),
+            ),
+            "csv" => (
+                format!("deskdo_timesheet_{stamp}.csv"),
+                crate::interop::export_tasks_csv(&self.cache),
+            ),
+            "ics" => (
+                format!("deskdo_calendar_{stamp}.ics"),
+                crate::interop::export_events_ics(&self.cache),
+            ),
+            "weekly_md" => (
+                format!("deskdo_weekly_{stamp}.md"),
+                self.cache.export_weekly_markdown(today, is_zh),
+            ),
+            _ => return,
+        };
+        let path = export_dir.join(&fname);
+        match std::fs::write(&path, content.as_bytes()) {
+            Ok(()) => {
+                let msg = if is_zh {
+                    format!("已导出：{fname}")
+                } else {
+                    format!("Exported: {fname}")
+                };
+                self.set_banner(msg);
+                let _ = open::that(&export_dir);
+            }
+            Err(e) => self.set_banner(format!("导出失败：{e}")),
+        }
+    }
+
+    /// Imports tasks or events from a user-selected `todo.txt`, `.csv`, or `.ics` file.
+    pub fn import_interop_file(&mut self, kind: &str, path: &std::path::Path) {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            self.set_banner(
+                self.i18n()
+                    .pick("读取导入文件失败", "Failed to read import file")
+                    .to_string(),
+            );
+            return;
+        };
+        let enqueue = platform::has_saved_tokens();
+        let count = match kind {
+            "todo_txt" => crate::interop::import_todo_txt(&mut self.cache, &raw, enqueue),
+            "csv" => crate::interop::import_tasks_csv(&mut self.cache, &raw, enqueue),
+            "ics" => crate::interop::import_events_ics(&mut self.cache, &raw, enqueue),
+            _ => 0,
+        };
+        if count > 0 {
+            self.cache.is_demo_data = false;
+            self.save_cache();
+            self.sync_tray_tooltip();
+            if enqueue {
+                self.trigger_sync();
+            }
+        }
+        let msg = if self.i18n().is_zh() {
+            format!("成功导入 {count} 条记录")
+        } else {
+            format!("Imported {count} items")
+        };
+        self.set_banner(msg);
+    }
+
+    /// Switches the active sidebar filter and clears cross-list batch selections so hidden tasks
+    /// from another list can never be accidentally batch-deleted or batch-modified.
+    pub fn set_sidebar_filter(&mut self, filter: SidebarFilter) {
+        if self.sidebar_filter != filter {
+            self.sidebar_filter = filter;
+            self.selected_task_ids.clear();
+            self.batch_select_mode = false;
+        }
+    }
+
+    /// Opens the right Task Detail Drawer for `task`, optionally syncing the left sidebar
+    /// to the task's parent list when `config.link_task_open_to_list` is enabled.
+    pub fn open_task_detail(&mut self, task: &crate::model::TaskItem) {
+        self.event_edit_draft = None;
+        self.readonly_event_detail = None;
+        self.edit_draft = Some(TaskEditDraft::from_task(task));
+        self.list_focused_task_id = Some(task.id.clone());
+        if self.config.link_task_open_to_list {
+            let target = SidebarFilter::List(task.list_id.clone());
+            self.set_sidebar_filter(target);
         }
     }
 
@@ -1135,13 +1458,18 @@ impl DeskDoApp {
             TaskStatus::Completed => TaskStatus::NeedsAction,
         };
         let enqueue = platform::has_saved_tokens();
-        if let Some((title, prev)) = self.cache.set_task_status(task_id, next, enqueue) {
+        if let Some((title, prev, spawned_task_id)) =
+            self.cache.set_task_status_with_spawn(task_id, next, enqueue)
+        {
             self.save_cache();
             if next == TaskStatus::Completed {
                 self.pending_undo = Some(PendingUndo {
                     task_id: task_id.to_string(),
                     task_title: title,
-                    kind: UndoKind::StatusChange(prev),
+                    kind: UndoKind::StatusChange {
+                        previous: prev,
+                        spawned_task_id,
+                    },
                     expires_at: Utc::now() + Duration::seconds(undo_seconds),
                 });
             } else if self
@@ -1196,8 +1524,14 @@ impl DeskDoApp {
         if let Some(undo) = self.pending_undo.take() {
             let enqueue = platform::has_saved_tokens();
             match undo.kind {
-                UndoKind::StatusChange(prev) => {
-                    let _ = self.cache.set_task_status(&undo.task_id, prev, enqueue);
+                UndoKind::StatusChange {
+                    previous,
+                    spawned_task_id,
+                } => {
+                    let _ = self.cache.set_task_status(&undo.task_id, previous, enqueue);
+                    if let Some(spawned) = spawned_task_id {
+                        self.cache.remove_spawned_task_for_undo(&spawned, enqueue);
+                    }
                 }
                 UndoKind::TaskDeleted => {
                     let _ = self.cache.undo_delete_task(&undo.task_id, enqueue);
@@ -1211,13 +1545,12 @@ impl DeskDoApp {
     }
 
     /// Opens the main workspace and jumps directly into the right Task Detail Drawer for `task_id`.
+    /// Respects `config.link_task_open_to_list`: when ON, switches sidebar to the task's parent list;
+    /// when OFF, stays in the current list filter without hijacking navigation.
     pub fn open_task_in_main(&mut self, ctx: &egui::Context, task_id: &str) {
         if let Some(task) = self.cache.tasks.iter().find(|t| t.id == task_id).cloned() {
             self.active_tab = MainTab::List;
-            self.sidebar_filter = SidebarFilter::List(task.list_id.clone());
-            self.event_edit_draft = None;
-            self.readonly_event_detail = None;
-            self.edit_draft = Some(TaskEditDraft::from_task(&task));
+            self.open_task_detail(&task);
             self.show_and_focus_main(ctx);
         }
     }
@@ -1490,6 +1823,37 @@ impl DeskDoApp {
                         tracing::info!("Updated {count} subscribed ICS events");
                     }
                 }
+                SyncEvent::DavSyncSucceeded(outcome) => {
+                    self.dav_syncing = false;
+                    if let Some(lists) = outcome.merged_task_lists {
+                        self.cache.task_lists = lists;
+                    }
+                    if let Some(tasks) = outcome.merged_tasks {
+                        self.cache.tasks = tasks;
+                    }
+                    if let Some(events) = outcome.merged_events {
+                        self.cache.events = events;
+                    }
+                    if let Some(habits) = outcome.merged_habits {
+                        self.cache.habits = habits;
+                    }
+                    if !outcome.caldav_events.is_empty() {
+                        self.cache
+                            .ics_events
+                            .retain(|e| !e.calendar_id.starts_with("caldav:"));
+                        self.cache.ics_events.extend(outcome.caldav_events);
+                    }
+                    self.cache.is_demo_data = false;
+                    self.cache.last_sync_utc = Some(outcome.synced_at);
+                    self.save_cache();
+                    self.dav_last_status = Some((outcome.summary.clone(), false));
+                    self.set_banner(outcome.summary);
+                }
+                SyncEvent::DavSyncFailed(err) => {
+                    self.dav_syncing = false;
+                    self.dav_last_status = Some((err.clone(), true));
+                    self.set_banner(format!("DAV 同步失败：{err}"));
+                }
                 SyncEvent::WeatherFetched(snap) => {
                     self.cache.weather = Some(snap);
                     self.weather_status_msg = None;
@@ -1691,6 +2055,11 @@ impl DeskDoApp {
                     self.quadrant_widget_style_applied = false;
                     self.save_config();
                 }
+                PlatformEvent::TrayToggleMiniPomodoro => {
+                    self.config.show_mini_pomodoro_widget = !self.config.show_mini_pomodoro_widget;
+                    self.mini_pomodoro_style_applied = false;
+                    self.save_config();
+                }
                 PlatformEvent::TrayToggleWidgetLock => {
                     let next = !self.config.widget.locked;
                     self.config.widget.locked = next;
@@ -1714,7 +2083,45 @@ impl DeskDoApp {
                     }
                     self.widget_style_applied = false;
                     self.quadrant_widget_style_applied = false;
+                    self.mini_pomodoro_style_applied = false;
                 }
+            }
+        }
+    }
+
+    fn check_eye_care_break(&mut self) {
+        if !self.config.eye_care_enabled {
+            self.eye_care_prompt_open = false;
+            return;
+        }
+        let today = Local::now().date_naive();
+        if self.eye_care_paused_day == Some(today) {
+            self.eye_care_prompt_open = false;
+            return;
+        }
+        if let Some(until) = self.eye_care_snooze_until {
+            if Instant::now() < until {
+                return;
+            }
+            self.eye_care_snooze_until = None;
+        }
+        let interval_secs = u64::from(self.config.eye_care_interval_mins.clamp(10, 120)) * 60;
+        if !self.eye_care_prompt_open && self.eye_care_since.elapsed().as_secs() >= interval_secs {
+            self.eye_care_prompt_open = true;
+            let (title, body) = if self.i18n().is_zh() {
+                (
+                    "护眼与久坐提醒",
+                    "已连续用眼一段时间，远眺 20 秒、喝口水活动一下吧～",
+                )
+            } else {
+                (
+                    "Eye-Care Break",
+                    "Time to look 20 ft away for 20s and stretch!",
+                )
+            };
+            platform::send_desktop_notification(title, body);
+            if self.config.enable_reminder_sound {
+                platform::play_notification_chime();
             }
         }
     }
@@ -1877,6 +2284,11 @@ impl DeskDoApp {
                 .to_string();
         }
 
+        let mins = duration_minutes.max(1);
+        if let Some(ref tid) = task_id {
+            self.cache.add_task_focus_minutes(tid, mins as u32);
+        }
+
         let mut actually_completed = false;
         if mark_task_completed {
             if let Some(ref tid) = task_id {
@@ -1901,7 +2313,7 @@ impl DeskDoApp {
                 task_id,
                 task_title: resolved_title.clone(),
                 list_title,
-                duration_minutes: duration_minutes.max(1),
+                duration_minutes: mins,
                 completed_task: actually_completed,
                 finished_at: Utc::now(),
             },
@@ -1911,14 +2323,14 @@ impl DeskDoApp {
 
         let msg = if self.i18n().is_zh() {
             if actually_completed {
-                format!("已记录 {} 分钟专注并完成任务「{}」", duration_minutes.max(1), resolved_title)
+                format!("已记录 {} 分钟专注并完成任务「{}」", mins, resolved_title)
             } else {
-                format!("已记录 {} 分钟专注：「{}」", duration_minutes.max(1), resolved_title)
+                format!("已记录 {} 分钟专注：「{}」", mins, resolved_title)
             }
         } else if actually_completed {
-            format!("Logged {}m focus & completed \"{}\"", duration_minutes.max(1), resolved_title)
+            format!("Logged {}m focus & completed \"{}\"", mins, resolved_title)
         } else {
-            format!("Logged {}m focus on \"{}\"", duration_minutes.max(1), resolved_title)
+            format!("Logged {}m focus on \"{}\"", mins, resolved_title)
         };
         self.set_banner(msg);
     }
@@ -1960,6 +2372,13 @@ impl eframe::App for DeskDoApp {
         self.frame_count = self.frame_count.saturating_add(1);
         self.poll_sync_events();
         self.poll_platform_events(ctx);
+        self.poll_local_api_commands();
+
+        if self.local_api_server.is_some()
+            && self.last_local_api_snap_at.elapsed() >= StdDuration::from_secs(2)
+        {
+            self.push_local_api_snapshot();
+        }
 
         // On Windows, a truly SW_HIDE (!WS_VISIBLE) root window never receives WM_PAINT,
         // which starves all immediate secondary desktop widget clicks. Transition `--minimized`
@@ -2042,10 +2461,11 @@ impl eframe::App for DeskDoApp {
             self.last_pomodoro_tick = Instant::now();
         }
 
-        // Periodic upcoming reminder & tray tooltip refresh every 30s
+        // Periodic upcoming reminder, eye-care break check & tray tooltip refresh every 30s
         if self.last_reminder_check.elapsed() >= StdDuration::from_secs(30) {
             self.last_reminder_check = Instant::now();
             self.check_upcoming_reminders();
+            self.check_eye_care_break();
             self.sync_tray_tooltip();
         }
 
@@ -2077,8 +2497,8 @@ impl eframe::App for DeskDoApp {
             && self.sync_status == SyncStatus::Idle
             && self.last_auto_sync.elapsed()
                 >= StdDuration::from_secs(self.config.auto_sync_interval_secs)
-            && platform::has_saved_tokens()
-            && !self.effective_google_credentials().0.is_empty()
+            && ((platform::has_saved_tokens() && !self.effective_google_credentials().0.is_empty())
+                || self.config.dav.enabled)
         {
             self.trigger_all_syncs();
             self.last_auto_sync = Instant::now();
@@ -2137,6 +2557,7 @@ impl eframe::App for DeskDoApp {
                 palette.is_dark,
                 (palette.bg.r(), palette.bg.g(), palette.bg.b()),
             );
+            self.mini_pomodoro_style_applied = false;
             self.applied_main_theme = Some(theme_key);
         }
 
@@ -2227,67 +2648,107 @@ impl eframe::App for DeskDoApp {
     }
 }
 
+/// Safely checks whether an OpenType/TrueType Collection (`.ttc`) buffer contains `index`
+/// before passing `FontData.index` to `epaint`/`ab_glyph` (which panics on out-of-range indices).
+pub fn ttc_has_face_index(bytes: &[u8], index: u32) -> bool {
+    if index == 0 {
+        return true;
+    }
+    if bytes.len() < 12 || &bytes[0..4] != b"ttcf" {
+        return false;
+    }
+    let num_fonts = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    index < num_fonts
+}
+
 pub fn install_lightweight_fonts(ctx: &egui::Context, use_full_system_font: bool) {
     use std::borrow::Cow;
 
     let mut fonts = egui::FontDefinitions::empty();
-    let mut family: Vec<String> = Vec::new();
+    let mut regular_family: Vec<String> = Vec::new();
+    let mut semibold_family: Vec<String> = Vec::new();
 
-    let to_font_data = |bytes: Cow<'static, [u8]>| -> Arc<egui::FontData> {
-        match bytes {
-            Cow::Borrowed(slice) => Arc::new(egui::FontData::from_static(slice)),
-            Cow::Owned(vec) => Arc::new(egui::FontData::from_owned(vec)),
-        }
+    let to_font_data = |bytes: Cow<'static, [u8]>,
+                        prefer_index: u32,
+                        tweak: egui::FontTweak|
+     -> Arc<egui::FontData> {
+        let index = if ttc_has_face_index(&bytes, prefer_index) {
+            prefer_index
+        } else {
+            0
+        };
+        let mut fd = match bytes {
+            Cow::Borrowed(slice) => egui::FontData::from_static(slice),
+            Cow::Owned(vec) => egui::FontData::from_owned(vec),
+        };
+        fd.index = index;
+        fd.tweak = tweak;
+        Arc::new(fd)
     };
 
     let win_fonts_dir = std::env::var("WINDIR")
         .map(|w| format!(r"{w}\Fonts"))
         .unwrap_or_else(|_| r"C:\Windows\Fonts".to_string());
 
-    let load_system_cjk = |prefer_yahei: bool| -> Option<(String, Cow<'static, [u8]>)> {
-        let mut candidates: Vec<String> = if prefer_yahei {
+    let load_system_cjk = |bold: bool| -> Option<(String, Cow<'static, [u8]>, u32)> {
+        let mut candidates: Vec<(String, u32)> = if bold {
             vec![
-                format!(r"{win_fonts_dir}\msyh.ttc"),
-                format!(r"{win_fonts_dir}\msyh.ttf"),
-                format!(r"{win_fonts_dir}\Deng.ttf"),
-                format!(r"{win_fonts_dir}\simhei.ttf"),
-                format!(r"{win_fonts_dir}\simsun.ttc"),
+                (format!(r"{win_fonts_dir}\msyhbd.ttc"), 1),
+                (format!(r"{win_fonts_dir}\msyhbd.ttf"), 0),
             ]
         } else {
-            // Lightweight fallback order for missing CJK glyphs (e.g. 深圳 / 东莞 / 厦门)
+            // Prefer Microsoft YaHei UI (index 1 in msyh.ttc) tuned specifically for crisp Windows UI text;
+            // intentionally exclude ultra-thin DengXian (Deng.ttf) which blurs without ClearType hinting.
             vec![
-                format!(r"{win_fonts_dir}\Deng.ttf"),
-                format!(r"{win_fonts_dir}\simhei.ttf"),
-                format!(r"{win_fonts_dir}\msyh.ttc"),
-                format!(r"{win_fonts_dir}\msyh.ttf"),
-                format!(r"{win_fonts_dir}\simsun.ttc"),
+                (format!(r"{win_fonts_dir}\msyh.ttc"), 1),
+                (format!(r"{win_fonts_dir}\msyh.ttf"), 0),
+                (format!(r"{win_fonts_dir}\simhei.ttf"), 0),
+                (format!(r"{win_fonts_dir}\simsun.ttc"), 0),
             ]
         };
-        candidates.push("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".to_string());
-        for path in candidates {
+        if !bold {
+            candidates.push((
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".to_string(),
+                0,
+            ));
+        } else {
+            candidates.push((
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc".to_string(),
+                0,
+            ));
+        }
+        for (path, prefer_idx) in candidates {
             if let Some(bytes) = platform::load_font_bytes_shared(&path) {
-                return Some((path, bytes));
+                return Some((path, bytes, prefer_idx));
             }
         }
         None
     };
 
+    let segoe_tweak = egui::FontTweak {
+        scale: 1.0,
+        y_offset_factor: 0.02,
+        ..Default::default()
+    };
+
     if use_full_system_font {
-        // Prioritize OS-mapped Segoe UI (Latin/digits) + Microsoft YaHei (full CJK) with 0 KB private heap RAM
+        // 1. Regular family: OS-mapped Segoe UI + Microsoft YaHei UI (0 KB private heap RAM)
         let segoe_path = format!(r"{win_fonts_dir}\segoeui.ttf");
         if let Some(bytes) = platform::load_font_bytes_shared(&segoe_path) {
             fonts
                 .font_data
-                .insert("segoe_ui".to_owned(), to_font_data(bytes));
-            family.push("segoe_ui".to_owned());
+                .insert("segoe_ui".to_owned(), to_font_data(bytes, 0, segoe_tweak));
+            regular_family.push("segoe_ui".to_owned());
         }
         let mut has_full_cjk = false;
-        if let Some((path, bytes)) = load_system_cjk(true) {
-            tracing::info!("Mapped primary system CJK font: {path}");
-            fonts
-                .font_data
-                .insert("system_cjk_full".to_owned(), to_font_data(bytes));
-            family.push("system_cjk_full".to_owned());
+        if let Some((path, bytes, idx)) = load_system_cjk(false) {
+            let resolved_idx = if ttc_has_face_index(&bytes, idx) { idx } else { 0 };
+            tracing::info!("Mapped primary system CJK font: {path} (face index {resolved_idx})");
+            fonts.font_data.insert(
+                "system_cjk_full".to_owned(),
+                to_font_data(bytes, idx, egui::FontTweak::default()),
+            );
+            regular_family.push("system_cjk_full".to_owned());
             has_full_cjk = true;
         }
         if !has_full_cjk {
@@ -2295,28 +2756,64 @@ pub fn install_lightweight_fonts(ctx: &egui::Context, use_full_system_font: bool
                 "noto_sc_subset".to_owned(),
                 Arc::new(egui::FontData::from_static(NOTO_SC_SUBSET)),
             );
-            family.push("noto_sc_subset".to_owned());
+            regular_family.push("noto_sc_subset".to_owned());
+        }
+
+        // 2. True Semibold family for headings, active nav & CTA buttons (OS-mapped, 0 KB heap RAM)
+        let segoe_sb_path = format!(r"{win_fonts_dir}\seguisb.ttf");
+        if let Some(bytes) = platform::load_font_bytes_shared(&segoe_sb_path) {
+            fonts.font_data.insert(
+                "segoe_ui_semibold".to_owned(),
+                to_font_data(bytes, 0, segoe_tweak),
+            );
+            semibold_family.push("segoe_ui_semibold".to_owned());
+        }
+        if let Some((path, bytes, idx)) = load_system_cjk(true) {
+            let resolved_idx = if ttc_has_face_index(&bytes, idx) { idx } else { 0 };
+            tracing::info!("Mapped Semibold system CJK font: {path} (face index {resolved_idx})");
+            fonts.font_data.insert(
+                "system_cjk_semibold".to_owned(),
+                to_font_data(bytes, idx, egui::FontTweak::default()),
+            );
+            semibold_family.push("system_cjk_semibold".to_owned());
+        }
+        // Always fall back to regular family for any glyph not covered by Semibold faces
+        for name in &regular_family {
+            if !semibold_family.contains(name) {
+                semibold_family.push(name.clone());
+            }
         }
     } else {
-        // Primary embedded lightweight font + OS-mapped full system CJK fallback for rare glyphs
+        // Lightweight embedded font + OS-mapped full CJK fallback
         fonts.font_data.insert(
             "noto_sc_subset".to_owned(),
             Arc::new(egui::FontData::from_static(NOTO_SC_SUBSET)),
         );
-        family.push("noto_sc_subset".to_owned());
-        if let Some((path, bytes)) = load_system_cjk(false) {
+        regular_family.push("noto_sc_subset".to_owned());
+        if let Some((path, bytes, idx)) = load_system_cjk(false) {
             tracing::info!("Mapped fallback system CJK font: {path}");
-            fonts
-                .font_data
-                .insert("system_cjk_fallback".to_owned(), to_font_data(bytes));
-            family.push("system_cjk_fallback".to_owned());
+            fonts.font_data.insert(
+                "system_cjk_fallback".to_owned(),
+                to_font_data(bytes, idx, egui::FontTweak::default()),
+            );
+            regular_family.push("system_cjk_fallback".to_owned());
         }
+        semibold_family = regular_family.clone();
     }
 
-    tracing::info!("Installed font stack: {:?}", family);
+    tracing::info!(
+        "Installed font stacks: regular={:?}, semibold={:?}",
+        regular_family,
+        semibold_family
+    );
     fonts
         .families
-        .insert(egui::FontFamily::Proportional, family.clone());
-    fonts.families.insert(egui::FontFamily::Monospace, family);
+        .insert(egui::FontFamily::Proportional, regular_family.clone());
+    fonts
+        .families
+        .insert(egui::FontFamily::Monospace, regular_family);
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("semibold".into()), semibold_family);
     ctx.set_fonts(fonts);
 }

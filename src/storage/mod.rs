@@ -273,11 +273,14 @@ impl CachedData {
             events: Vec::new(),
             ics_events: Vec::new(),
             pomodoro_history: Vec::new(),
+            habits: Vec::new(),
             local_priorities: Default::default(),
             local_quadrants: Default::default(),
             local_reminder_times: Default::default(),
             local_recurrences: Default::default(),
             local_pinned_ids: Default::default(),
+            local_estimates: Default::default(),
+            local_focused_minutes: Default::default(),
             pending_ops: Vec::new(),
             last_sync_utc: None,
             is_demo_data: false,
@@ -291,6 +294,7 @@ impl CachedData {
         self.events.retain(|e| !is_demo_id(&e.id));
         self.task_lists.retain(|l| !is_demo_id(&l.id));
         self.calendars.retain(|c| !is_demo_id(&c.id));
+        self.habits.retain(|h| !is_demo_id(&h.id));
         self.purge_demo_metadata();
 
         let default_list_id = self.ensure_default_list();
@@ -324,6 +328,8 @@ impl CachedData {
         self.local_quadrants.retain(|k, _| !is_demo_id(k));
         self.local_reminder_times.retain(|k, _| !is_demo_id(k));
         self.local_pinned_ids.retain(|k| !is_demo_id(k));
+        self.local_estimates.retain(|k, _| !is_demo_id(k));
+        self.local_focused_minutes.retain(|k, _| !is_demo_id(k));
         self.pending_ops.retain(|r| match &r.op {
             PendingOp::CreateList { local_id, .. } => !is_demo_id(local_id),
             PendingOp::RenameList { list_id, .. } | PendingOp::DeleteList { list_id } => {
@@ -485,13 +491,17 @@ impl CachedData {
         parent_id: Option<String>,
         enqueue_sync: bool,
     ) -> TaskItem {
+        let estimate_minutes = extract_estimate_from_notes(notes.as_deref());
+        let pinned = extract_pinned_from_notes(notes.as_deref());
         let local_id = format!("local-task-{}", Uuid::new_v4());
-        let notes_with_meta = merge_metadata_into_notes_full(
+        let notes_with_meta = merge_metadata_into_notes_all(
             notes,
             reminder_time,
             Some(quadrant),
             recurrence,
             priority,
+            pinned,
+            estimate_minutes,
         );
         let task = TaskItem {
             id: local_id.clone(),
@@ -508,7 +518,9 @@ impl CachedData {
             priority,
             quadrant,
             recurrence,
-            pinned: false,
+            pinned,
+            estimate_minutes,
+            focused_minutes: 0,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -520,6 +532,12 @@ impl CachedData {
         }
         if recurrence != TaskRecurrence::None {
             self.local_recurrences.insert(local_id.clone(), recurrence);
+        }
+        if pinned {
+            self.local_pinned_ids.insert(local_id.clone());
+        }
+        if let Some(est) = estimate_minutes {
+            self.local_estimates.insert(local_id.clone(), est);
         }
         self.tasks.push(task.clone());
         if enqueue_sync && !self.is_demo_data {
@@ -646,6 +664,17 @@ impl CachedData {
         status: TaskStatus,
         enqueue_sync: bool,
     ) -> Option<(String, TaskStatus)> {
+        self.set_task_status_with_spawn(task_id, status, enqueue_sync)
+            .map(|(title, prev, _)| (title, prev))
+    }
+
+    /// Updates a task's completion status and returns `(title, prev_status, spawned_recurring_task_id)`.
+    pub fn set_task_status_with_spawn(
+        &mut self,
+        task_id: &str,
+        status: TaskStatus,
+        enqueue_sync: bool,
+    ) -> Option<(String, TaskStatus, Option<String>)> {
         let idx = self.tasks.iter().position(|t| t.id == task_id)?;
         let prev = self.tasks[idx].status;
         let title = self.tasks[idx].title.clone();
@@ -668,7 +697,8 @@ impl CachedData {
         }
 
         // If transitioning from NeedsAction -> Completed on a recurring task, automatically
-        // create the next scheduled occurrence so recurring habits roll forward seamlessly!
+        // create the next scheduled occurrence preserving pinned & estimate_minutes!
+        let mut spawned_id = None;
         if prev == TaskStatus::NeedsAction && status == TaskStatus::Completed {
             let rec = self.tasks[idx].recurrence;
             if rec != TaskRecurrence::None {
@@ -678,23 +708,46 @@ impl CachedData {
                 if let Some(next_due) = rec.next_date(base_date) {
                     let src = self.tasks[idx].clone();
                     let clean_notes = strip_metadata_from_notes(src.notes.as_deref());
-                    let next_task = self.add_task_in_quadrant(
+                    let merged_next_notes = merge_metadata_into_notes_all(
+                        clean_notes,
+                        src.reminder_time,
+                        Some(src.quadrant),
+                        rec,
+                        src.priority,
+                        src.pinned,
+                        src.estimate_minutes,
+                    );
+                    let next_task = self.add_task_with_options(
                         src.list_id,
                         src.title,
-                        clean_notes,
+                        merged_next_notes,
                         Some(next_due),
                         src.reminder_time,
                         src.priority,
                         src.quadrant,
+                        rec,
                         src.parent_id,
                         enqueue_sync,
                     );
-                    self.set_task_recurrence(&next_task.id, rec, enqueue_sync);
+                    spawned_id = Some(next_task.id);
                 }
             }
         }
 
-        Some((title, prev))
+        Some((title, prev, spawned_id))
+    }
+
+    /// Removes an auto-spawned next occurrence when undoing a recurring task completion.
+    pub fn remove_spawned_task_for_undo(&mut self, task_id: &str, enqueue_sync: bool) {
+        let _ = self.delete_task(task_id, enqueue_sync);
+        self.tasks.retain(|t| t.id != task_id);
+        self.local_priorities.remove(task_id);
+        self.local_quadrants.remove(task_id);
+        self.local_reminder_times.remove(task_id);
+        self.local_recurrences.remove(task_id);
+        self.local_pinned_ids.remove(task_id);
+        self.local_estimates.remove(task_id);
+        self.local_focused_minutes.remove(task_id);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -714,13 +767,15 @@ impl CachedData {
         };
         let rec = self.tasks[idx].recurrence;
         let pinned = self.tasks[idx].pinned;
-        let merged_notes = merge_metadata_into_notes_with_pin(
+        let estimate = self.tasks[idx].estimate_minutes;
+        let merged_notes = merge_metadata_into_notes_all(
             notes,
             reminder_time,
             Some(quadrant),
             rec,
             priority,
             pinned,
+            estimate,
         );
         self.tasks[idx].title = title.clone();
         self.tasks[idx].notes = merged_notes.clone();
@@ -752,7 +807,8 @@ impl CachedData {
         true
     }
 
-    /// Updates a task's recurrence rule and embeds `[REC:...]` into Google Tasks `notes`.
+    /// Updates a task's recurrence rule and embeds `[REC:...]` into Google Tasks `notes`,
+    /// preserving `[★]` pin and `[EST:...]` estimate tags.
     pub fn set_task_recurrence(
         &mut self,
         task_id: &str,
@@ -766,7 +822,10 @@ impl CachedData {
         let rt = self.tasks[idx].reminder_time;
         let q = self.tasks[idx].quadrant;
         let prio = self.tasks[idx].priority;
-        let merged = merge_metadata_into_notes_full(clean, rt, Some(q), recurrence, prio);
+        let pinned = self.tasks[idx].pinned;
+        let estimate = self.tasks[idx].estimate_minutes;
+        let merged =
+            merge_metadata_into_notes_all(clean, rt, Some(q), recurrence, prio, pinned, estimate);
         self.tasks[idx].recurrence = recurrence;
         self.tasks[idx].notes = merged;
         self.tasks[idx].updated_at = Utc::now();
@@ -816,6 +875,131 @@ impl CachedData {
         true
     }
 
+    /// Updates a task's due date AND reminder time atomically (used by Calendar Day Timeline Timeboxing).
+    pub fn set_task_timebox(
+        &mut self,
+        task_id: &str,
+        due_date: NaiveDate,
+        reminder_time: Option<NaiveTime>,
+        enqueue_sync: bool,
+    ) -> bool {
+        let Some(idx) = self.tasks.iter().position(|t| t.id == task_id) else {
+            return false;
+        };
+        let clean = strip_metadata_from_notes(self.tasks[idx].notes.as_deref());
+        let q = self.tasks[idx].quadrant;
+        let rec = self.tasks[idx].recurrence;
+        let prio = self.tasks[idx].priority;
+        let pinned = self.tasks[idx].pinned;
+        let estimate = self.tasks[idx].estimate_minutes;
+        let merged =
+            merge_metadata_into_notes_all(clean, reminder_time, Some(q), rec, prio, pinned, estimate);
+        self.tasks[idx].due_date = Some(due_date);
+        self.tasks[idx].reminder_time = reminder_time;
+        self.tasks[idx].notes = merged;
+        self.tasks[idx].updated_at = Utc::now();
+        if let Some(rt) = reminder_time {
+            self.local_reminder_times.insert(task_id.to_string(), rt);
+        } else {
+            self.local_reminder_times.remove(task_id);
+        }
+        if enqueue_sync && !self.is_demo_data {
+            let t = self.tasks[idx].clone();
+            self.enqueue(PendingOp::UpdateTask {
+                list_id: t.list_id,
+                task_id: t.id,
+                title: t.title,
+                notes: t.notes,
+                due_date: t.due_date,
+                status: t.status,
+            });
+        }
+        true
+    }
+
+    /// Updates a task's estimated duration in minutes and syncs `[EST:XXm]` into Google Tasks notes.
+    pub fn set_task_estimate(
+        &mut self,
+        task_id: &str,
+        estimate_minutes: Option<u32>,
+        enqueue_sync: bool,
+    ) -> bool {
+        let Some(idx) = self.tasks.iter().position(|t| t.id == task_id) else {
+            return false;
+        };
+        let normalized = estimate_minutes.filter(|&m| m > 0).map(|m| m.min(1440));
+        let clean = strip_metadata_from_notes(self.tasks[idx].notes.as_deref());
+        let rt = self.tasks[idx].reminder_time;
+        let q = self.tasks[idx].quadrant;
+        let rec = self.tasks[idx].recurrence;
+        let prio = self.tasks[idx].priority;
+        let pinned = self.tasks[idx].pinned;
+        let merged =
+            merge_metadata_into_notes_all(clean, rt, Some(q), rec, prio, pinned, normalized);
+        self.tasks[idx].estimate_minutes = normalized;
+        self.tasks[idx].notes = merged;
+        self.tasks[idx].updated_at = Utc::now();
+        if let Some(m) = normalized {
+            self.local_estimates.insert(task_id.to_string(), m);
+        } else {
+            self.local_estimates.remove(task_id);
+        }
+        if enqueue_sync && !self.is_demo_data {
+            let t = self.tasks[idx].clone();
+            self.enqueue(PendingOp::UpdateTask {
+                list_id: t.list_id,
+                task_id: t.id,
+                title: t.title,
+                notes: t.notes,
+                due_date: t.due_date,
+                status: t.status,
+            });
+        }
+        true
+    }
+
+    /// Adds completed focus minutes to a task's cumulative counter and local mirror.
+    pub fn add_task_focus_minutes(&mut self, task_id: &str, minutes: u32) -> bool {
+        if minutes == 0 {
+            return false;
+        }
+        let Some(idx) = self.tasks.iter().position(|t| t.id == task_id) else {
+            return false;
+        };
+        self.tasks[idx].focused_minutes = self.tasks[idx].focused_minutes.saturating_add(minutes);
+        self.local_focused_minutes
+            .insert(task_id.to_string(), self.tasks[idx].focused_minutes);
+        true
+    }
+
+    /// Duplicates a task (including metadata, priority, quadrant, estimate, recurrence, and clean notes).
+    pub fn duplicate_task(&mut self, task_id: &str, enqueue_sync: bool) -> Option<TaskItem> {
+        let src = self.tasks.iter().find(|t| t.id == task_id)?.clone();
+        let clean = strip_metadata_from_notes(src.notes.as_deref());
+        let notes_with_meta = merge_metadata_into_notes_all(
+            clean,
+            src.reminder_time,
+            Some(src.quadrant),
+            src.recurrence,
+            src.priority,
+            src.pinned,
+            src.estimate_minutes,
+        );
+        let copy_title = format!("{} (副本)", src.title);
+        Some(self.add_task_with_options(
+            src.list_id,
+            copy_title,
+            notes_with_meta,
+            src.due_date,
+            src.reminder_time,
+            src.priority,
+            src.quadrant,
+            src.recurrence,
+            src.parent_id,
+            enqueue_sync,
+        ))
+    }
+
     /// Batch-reschedules all active overdue tasks to `target_date` (e.g. Today or Tomorrow).
     /// Returns the number of rescheduled tasks.
     pub fn reschedule_overdue_tasks(
@@ -842,7 +1026,7 @@ impl CachedData {
     }
 
     /// Updates a task's priority and optionally embeds `[P1]`/`[P3]` into Google Tasks `notes`
-    /// so Priority Board ordering stays synchronized across devices.
+    /// while preserving `[★]` pin and `[EST:...]` estimate metadata.
     pub fn set_task_priority_synced(
         &mut self,
         task_id: &str,
@@ -856,7 +1040,17 @@ impl CachedData {
         let rt = self.tasks[idx].reminder_time;
         let q = self.tasks[idx].quadrant;
         let rec = self.tasks[idx].recurrence;
-        let merged = merge_metadata_into_notes_full(clean_notes, rt, Some(q), rec, priority);
+        let pinned = self.tasks[idx].pinned;
+        let estimate = self.tasks[idx].estimate_minutes;
+        let merged = merge_metadata_into_notes_all(
+            clean_notes,
+            rt,
+            Some(q),
+            rec,
+            priority,
+            pinned,
+            estimate,
+        );
         self.tasks[idx].priority = priority;
         self.tasks[idx].notes = merged;
         self.tasks[idx].updated_at = Utc::now();
@@ -875,7 +1069,8 @@ impl CachedData {
         }
     }
 
-    /// Updates a task's Eisenhower quadrant AND syncs the `[Q1]`–`[Q4]` tag to Google Tasks `notes`.
+    /// Updates a task's Eisenhower quadrant AND syncs the `[Q1]`–`[Q4]` tag to Google Tasks `notes`,
+    /// preserving `[★]` pin and `[EST:...]` estimate metadata.
     pub fn set_task_quadrant(
         &mut self,
         task_id: &str,
@@ -888,6 +1083,8 @@ impl CachedData {
         let clean_notes = strip_metadata_from_notes(self.tasks[idx].notes.as_deref());
         let rt = self.tasks[idx].reminder_time;
         let rec = self.tasks[idx].recurrence;
+        let pinned = self.tasks[idx].pinned;
+        let estimate = self.tasks[idx].estimate_minutes;
         let prio = match quadrant {
             TaskQuadrant::Q1UrgentImportant => TaskPriority::High,
             TaskQuadrant::Q2NotUrgentImportant | TaskQuadrant::Q3UrgentNotImportant => {
@@ -895,7 +1092,15 @@ impl CachedData {
             }
             TaskQuadrant::Q4Neither => TaskPriority::Low,
         };
-        let merged = merge_metadata_into_notes_full(clean_notes, rt, Some(quadrant), rec, prio);
+        let merged = merge_metadata_into_notes_all(
+            clean_notes,
+            rt,
+            Some(quadrant),
+            rec,
+            prio,
+            pinned,
+            estimate,
+        );
         self.tasks[idx].quadrant = quadrant;
         self.tasks[idx].notes = merged;
         self.tasks[idx].priority = prio;
@@ -923,12 +1128,25 @@ impl CachedData {
         self.tasks[idx].deleted = true;
         self.tasks[idx].updated_at = Utc::now();
         if enqueue_sync && !self.is_demo_data {
-            let list_id = self.tasks[idx].list_id.clone();
-            let id = self.tasks[idx].id.clone();
-            self.enqueue(PendingOp::DeleteTask {
-                list_id,
-                task_id: id,
+            // If this local task was created offline and hasn't been pushed yet, simply cancel
+            // its pending CreateTask + UpdateTask ops instead of enqueuing a doomed DeleteTask.
+            let had_unsynced_create = self.pending_ops.iter().any(|rec| {
+                matches!(&rec.op, PendingOp::CreateTask { local_id, .. } if local_id == task_id)
             });
+            if had_unsynced_create {
+                self.pending_ops.retain(|rec| match &rec.op {
+                    PendingOp::CreateTask { local_id, .. } => local_id != task_id,
+                    PendingOp::UpdateTask { task_id: tid, .. } => tid != task_id,
+                    _ => true,
+                });
+            } else if !task_id.starts_with("local-task-") {
+                let list_id = self.tasks[idx].list_id.clone();
+                let id = self.tasks[idx].id.clone();
+                self.enqueue(PendingOp::DeleteTask {
+                    list_id,
+                    task_id: id,
+                });
+            }
         }
         true
     }
@@ -943,14 +1161,25 @@ impl CachedData {
         self.tasks[idx].updated_at = Utc::now();
         if enqueue_sync && !self.is_demo_data {
             let t = self.tasks[idx].clone();
-            self.enqueue(PendingOp::UpdateTask {
-                list_id: t.list_id,
-                task_id: t.id,
-                title: t.title,
-                notes: t.notes,
-                due_date: t.due_date,
-                status: TaskStatus::NeedsAction,
-            });
+            if t.id.starts_with("local-task-") {
+                self.enqueue(PendingOp::CreateTask {
+                    local_id: t.id,
+                    list_id: t.list_id,
+                    title: t.title,
+                    notes: t.notes,
+                    due_date: t.due_date,
+                    parent_id: t.parent_id,
+                });
+            } else {
+                self.enqueue(PendingOp::UpdateTask {
+                    list_id: t.list_id,
+                    task_id: t.id,
+                    title: t.title,
+                    notes: t.notes,
+                    due_date: t.due_date,
+                    status: TaskStatus::NeedsAction,
+                });
+            }
         }
         true
     }
@@ -1000,7 +1229,9 @@ impl CachedData {
         let q = self.tasks[idx].quadrant;
         let rec = self.tasks[idx].recurrence;
         let prio = self.tasks[idx].priority;
-        self.tasks[idx].notes = merge_metadata_into_notes_with_pin(clean, rt, Some(q), rec, prio, next);
+        let estimate = self.tasks[idx].estimate_minutes;
+        self.tasks[idx].notes =
+            merge_metadata_into_notes_all(clean, rt, Some(q), rec, prio, next, estimate);
         self.tasks[idx].updated_at = Utc::now();
         if next {
             self.local_pinned_ids.insert(task_id.to_string());
@@ -1019,6 +1250,36 @@ impl CachedData {
             });
         }
         Some(next)
+    }
+
+    pub fn add_habit(&mut self, title: String, color_hex: String) -> Option<crate::model::HabitItem> {
+        let trimmed = title.trim().to_string();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let item = crate::model::HabitItem {
+            id: format!("habit-{}", Uuid::new_v4()),
+            name: trimmed,
+            color_hex: if color_hex.starts_with('#') {
+                color_hex
+            } else {
+                "#10B981".to_string()
+            },
+            completed_dates: Vec::new(),
+        };
+        self.habits.push(item.clone());
+        Some(item)
+    }
+
+    pub fn toggle_habit_on_date(&mut self, habit_id: &str, date: NaiveDate) -> Option<bool> {
+        let h = self.habits.iter_mut().find(|h| h.id == habit_id)?;
+        Some(h.toggle_date(date))
+    }
+
+    pub fn delete_habit(&mut self, habit_id: &str) -> bool {
+        let before = self.habits.len();
+        self.habits.retain(|h| h.id != habit_id);
+        self.habits.len() < before
     }
 
     pub fn batch_set_due_date(
@@ -1319,6 +1580,109 @@ impl CachedData {
         md
     }
 
+    /// Generates a 7-day Weekly Focus & Task Timesheet Markdown report.
+    pub fn export_weekly_markdown(&self, today: NaiveDate, is_zh: bool) -> String {
+        let week_start = today - chrono::Duration::days(6);
+        let mut md = String::new();
+        if is_zh {
+            md.push_str(&format!(
+                "# 周报与工时汇总 ({} ~ {})\n\n",
+                week_start.format("%Y-%m-%d"),
+                today.format("%Y-%m-%d")
+            ));
+        } else {
+            md.push_str(&format!(
+                "# Weekly Focus & Tasks Report ({} ~ {})\n\n",
+                week_start.format("%Y-%m-%d"),
+                today.format("%Y-%m-%d")
+            ));
+        }
+
+        let mut total_focus_mins: u32 = 0;
+        let mut total_sessions: usize = 0;
+        for rec in &self.pomodoro_history {
+            let d = rec.finished_at.with_timezone(&Local).date_naive();
+            if d >= week_start && d <= today {
+                total_focus_mins += rec.duration_minutes as u32;
+                total_sessions += 1;
+            }
+        }
+        let completed_week: Vec<&TaskItem> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                !t.deleted
+                    && t.is_completed()
+                    && t.completed_at.is_some_and(|c| {
+                        let d = c.with_timezone(&Local).date_naive();
+                        d >= week_start && d <= today
+                    })
+            })
+            .collect();
+
+        if is_zh {
+            md.push_str(&format!(
+                "- 专注统计：共 **{} 次番茄**，累计 **{} 分钟**（{:.1} 小时）\n- 本周完成任务：**{} 项**\n\n",
+                total_sessions,
+                total_focus_mins,
+                total_focus_mins as f32 / 60.0,
+                completed_week.len()
+            ));
+            md.push_str("## 本周完成任务\n");
+        } else {
+            md.push_str(&format!(
+                "- Focus: **{} sessions**, **{} min** ({:.1} hrs)\n- Completed tasks: **{}**\n\n",
+                total_sessions,
+                total_focus_mins,
+                total_focus_mins as f32 / 60.0,
+                completed_week.len()
+            ));
+            md.push_str("## Completed This Week\n");
+        }
+
+        if completed_week.is_empty() {
+            md.push_str(if is_zh { "- 暂无\n" } else { "- None\n" });
+        } else {
+            for t in completed_week {
+                let est = t
+                    .estimate_minutes
+                    .map(|m| format!(" (预估 {m}m)"))
+                    .unwrap_or_default();
+                let spent = if t.focused_minutes > 0 {
+                    format!(" [实耗 {}m]", t.focused_minutes)
+                } else {
+                    String::new()
+                };
+                md.push_str(&format!("- [x] {} {}{}{}\n", t.quadrant.tag(), t.title, est, spent));
+            }
+        }
+
+        if !self.habits.is_empty() {
+            md.push_str(if is_zh {
+                "\n## 每日习惯打卡\n"
+            } else {
+                "\n## Daily Habits\n"
+            });
+            for h in &self.habits {
+                let mut hits = 0usize;
+                for offset in 0..7 {
+                    let d = week_start + chrono::Duration::days(offset);
+                    if h.is_done_on(d) {
+                        hits += 1;
+                    }
+                }
+                md.push_str(&format!(
+                    "- **{}**: {}/7 天 (连胜 {} 天)\n",
+                    h.name,
+                    hits,
+                    h.streak(today)
+                ));
+            }
+        }
+
+        md
+    }
+
     /// Iterates over all Google Calendar / local events plus any subscribed read-only `.ics` events.
     pub fn all_events(&self) -> impl Iterator<Item = &CalendarEvent> {
         self.events.iter().chain(self.ics_events.iter())
@@ -1335,7 +1699,7 @@ impl CachedData {
     }
 }
 
-/// Checks if a line is a DeskDo metadata header line (`[Q1]`..`[Q4]`, `[P1]`/`[P3]`, `[★]`, `[REC:...]`, and/or `⏰ HH:MM`).
+/// Checks if a line is a DeskDo metadata header line (`[Q1]`..`[Q4]`, `[P1]`/`[P3]`, `[★]`, `[REC:...]`, `[EST:...]`, and/or `⏰ HH:MM`).
 fn is_metadata_line(line: &str) -> bool {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -1351,11 +1715,12 @@ fn is_metadata_line(line: &str) -> bool {
         || trimmed.starts_with("[★]")
         || trimmed.starts_with("[PIN]")
         || trimmed.starts_with("[REC:")
+        || trimmed.starts_with("[EST:")
         || trimmed.starts_with("⏰ ")
         || trimmed.starts_with("[DeskDo Time:")
 }
 
-/// Removes DeskDo's synced metadata header (`[Q1]`–`[Q4]`, `[P1]`–`[P3]`, `[★]`, `[REC:...]`, `⏰ HH:MM`) so the UI displays clean user notes.
+/// Removes DeskDo's synced metadata header (`[Q1]`–`[Q4]`, `[P1]`–`[P3]`, `[★]`, `[REC:...]`, `[EST:...]`, `⏰ HH:MM`) so the UI displays clean user notes.
 pub fn strip_metadata_from_notes(notes: Option<&str>) -> Option<String> {
     let notes = notes?;
     let body: Vec<&str> = notes.lines().filter(|l| !is_metadata_line(l)).collect();
@@ -1401,7 +1766,16 @@ pub fn merge_metadata_into_notes_full(
     priority: TaskPriority,
 ) -> Option<String> {
     let was_pinned = extract_pinned_from_notes(notes.as_deref());
-    merge_metadata_into_notes_with_pin(notes, reminder_time, quadrant, recurrence, priority, was_pinned)
+    let was_est = extract_estimate_from_notes(notes.as_deref());
+    merge_metadata_into_notes_all(
+        notes,
+        reminder_time,
+        quadrant,
+        recurrence,
+        priority,
+        was_pinned,
+        was_est,
+    )
 }
 
 pub fn merge_metadata_into_notes_with_pin(
@@ -1411,6 +1785,27 @@ pub fn merge_metadata_into_notes_with_pin(
     recurrence: TaskRecurrence,
     priority: TaskPriority,
     pinned: bool,
+) -> Option<String> {
+    let was_est = extract_estimate_from_notes(notes.as_deref());
+    merge_metadata_into_notes_all(
+        notes,
+        reminder_time,
+        quadrant,
+        recurrence,
+        priority,
+        pinned,
+        was_est,
+    )
+}
+
+pub fn merge_metadata_into_notes_all(
+    notes: Option<String>,
+    reminder_time: Option<NaiveTime>,
+    quadrant: Option<TaskQuadrant>,
+    recurrence: TaskRecurrence,
+    priority: TaskPriority,
+    pinned: bool,
+    estimate_minutes: Option<u32>,
 ) -> Option<String> {
     let clean_body = strip_metadata_from_notes(notes.as_deref());
     let mut header_parts = Vec::new();
@@ -1431,6 +1826,9 @@ pub fn merge_metadata_into_notes_with_pin(
     if let Some(rtag) = recurrence.tag() {
         header_parts.push(rtag.to_string());
     }
+    if let Some(est) = estimate_minutes.filter(|&m| m > 0) {
+        header_parts.push(format!("[EST:{est}m]"));
+    }
 
     match (header_parts.is_empty(), clean_body) {
         (true, None) => None,
@@ -1438,6 +1836,23 @@ pub fn merge_metadata_into_notes_with_pin(
         (false, None) => Some(header_parts.join(" ")),
         (false, Some(b)) => Some(format!("{}\n{}", header_parts.join(" "), b)),
     }
+}
+
+pub fn extract_estimate_from_notes(notes: Option<&str>) -> Option<u32> {
+    let notes = notes?;
+    for line in notes.lines() {
+        for tok in line.split_whitespace() {
+            if let Some(inner) = tok.strip_prefix("[EST:").and_then(|s| s.strip_suffix(']')) {
+                let digits = inner.trim_end_matches('m').trim_end_matches('M');
+                if let Ok(mins) = digits.parse::<u32>() {
+                    if mins > 0 && mins <= 1440 {
+                        return Some(mins);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn extract_pinned_from_notes(notes: Option<&str>) -> bool {

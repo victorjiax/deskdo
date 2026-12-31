@@ -1,6 +1,9 @@
 pub mod config;
+pub mod dav;
 pub mod google;
 pub mod i18n;
+pub mod interop;
+pub mod local_api;
 pub mod logging;
 pub mod lunar;
 pub mod model;

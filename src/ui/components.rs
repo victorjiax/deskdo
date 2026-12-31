@@ -97,7 +97,7 @@ fn accent_button_sized(
     font_size: f32,
     p: Palette,
 ) -> Response {
-    let font = egui::FontId::proportional(font_size);
+    let font = crate::theme::semibold_font(font_size);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, Color32::WHITE);
@@ -131,7 +131,7 @@ pub fn surface_button(
     enabled: bool,
     p: Palette,
 ) -> Response {
-    let font = egui::FontId::proportional(12.0);
+    let font = egui::FontId::proportional(12.5);
     let text_col = if enabled { p.text_secondary } else { p.muted };
     let galley = ui
         .painter()
@@ -151,7 +151,7 @@ pub fn surface_button(
         rect,
         CornerRadius::same(8),
         fill,
-        Stroke::new(1.0_f32, p.hairline),
+        Stroke::new(1.0_f32, if resp.hovered() && enabled { p.border } else { p.hairline }),
         StrokeKind::Inside,
     );
 
@@ -345,7 +345,11 @@ pub fn sidebar_row_resp(
         Pos2::new(rect.left() + 34.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(13.0),
+        if selected {
+            crate::theme::semibold_font(13.5)
+        } else {
+            egui::FontId::proportional(13.5)
+        },
         if selected { p.text } else { p.text_secondary },
     );
 
@@ -365,7 +369,7 @@ pub fn sidebar_row_resp(
             pill_rect.center(),
             egui::Align2::CENTER_CENTER,
             count.to_string(),
-            egui::FontId::proportional(11.0),
+            egui::FontId::proportional(11.5),
             pill_fg,
         );
     }
@@ -396,7 +400,7 @@ pub fn sidebar_list_row_resp(
     selected: bool,
     p: Palette,
 ) -> Response {
-    let desired = Vec2::new(ui.available_width(), 32.0);
+    let desired = Vec2::new(ui.available_width(), 34.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
     let bg = if selected {
@@ -410,8 +414,8 @@ pub fn sidebar_list_row_resp(
 
     if selected {
         let indicator = Rect::from_min_size(
-            Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
-            Vec2::new(3.0, rect.height() - 14.0),
+            Pos2::new(rect.left() + 2.0, rect.top() + 8.0),
+            Vec2::new(3.0, rect.height() - 16.0),
         );
         ui.painter()
             .rect_filled(indicator, CornerRadius::same(2), p.accent);
@@ -422,7 +426,11 @@ pub fn sidebar_list_row_resp(
 
     let max_text_w = (rect.width() - if count > 0 { 64.0 } else { 40.0 }).max(32.0);
     let mut clipped = label.to_string();
-    let font = egui::FontId::proportional(13.0);
+    let font = if selected {
+        crate::theme::semibold_font(13.5)
+    } else {
+        egui::FontId::proportional(13.5)
+    };
     let text_col = if selected { p.text } else { p.text_secondary };
     let galley = ui.painter().layout(clipped.clone(), font.clone(), text_col, max_text_w);
     if galley.rows.len() > 1 {
@@ -458,7 +466,7 @@ pub fn sidebar_list_row_resp(
             pill_rect.center(),
             egui::Align2::CENTER_CENTER,
             count.to_string(),
-            egui::FontId::proportional(11.0),
+            egui::FontId::proportional(11.5),
             dot_color,
         );
     }
@@ -663,16 +671,11 @@ pub fn calendar_color_picker_dot(
         ui.painter().circle_filled(
             rect.center(),
             8.5,
-            Palette::with_alpha(cur_col, 0.22),
+            Palette::with_alpha(cur_col, 0.24),
         );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     ui.painter().circle_filled(rect.center(), 5.5, cur_col);
-    ui.painter().circle_stroke(
-        rect.center(),
-        5.5,
-        Stroke::new(1.0_f32, Color32::from_white_alpha(80)),
-    );
     let resp = resp.on_hover_text(if is_zh {
         "点击自定义该日历来源颜色"
     } else {
@@ -690,10 +693,10 @@ pub fn calendar_color_picker_dot(
         &resp,
         egui::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            ui.set_min_width(156.0);
+            ui.set_min_width(160.0);
             ui.label(
                 RichText::new(if is_zh { "选择日历颜色" } else { "Calendar Color" })
-                    .size(11.0)
+                    .size(12.0)
                     .color(p.muted),
             );
             ui.add_space(4.0);
@@ -709,13 +712,13 @@ pub fn calendar_color_picker_dot(
                             ui.painter().circle_stroke(
                                 sr.center(),
                                 10.5,
-                                Stroke::new(1.8_f32, p.text),
+                                Stroke::new(1.6_f32, Palette::with_alpha(col, 0.90)),
                             );
                         } else if sresp.hovered() {
                             ui.painter().circle_stroke(
                                 sr.center(),
                                 10.0,
-                                Stroke::new(1.2_f32, Palette::with_alpha(p.text, 0.5)),
+                                Stroke::new(1.2_f32, Palette::with_alpha(col, 0.55)),
                             );
                         }
                         if sresp.on_hover_text(tip).clicked() {

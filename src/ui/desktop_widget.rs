@@ -1189,7 +1189,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         let secs =
                                             (undo.expires_at - Utc::now()).num_seconds().max(0);
                                         let verb = match undo.kind {
-                                            crate::model::UndoKind::StatusChange(_) => {
+                                            crate::model::UndoKind::StatusChange { .. } => {
                                                 i18n.pick("已完成", "Done")
                                             }
                                             crate::model::UndoKind::TaskDeleted => {

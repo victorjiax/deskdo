@@ -310,6 +310,53 @@ impl Default for UpdateConfig {
     }
 }
 
+/// Optional WebDAV (JSON snapshot) / CalDAV (two-way calendar) sync configuration (0 KB RAM when disabled).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DavConfig {
+    pub enabled: bool,
+    /// `"webdav"` (JSON snapshot: Jianguoyun / Nextcloud / Synology) or `"caldav"` (iCloud / Nextcloud calendar)
+    pub mode: String,
+    pub server_url: String,
+    pub username: String,
+    pub password: String,
+    /// Optional calendar display color for CalDAV events
+    pub color_hex: String,
+}
+
+impl Default for DavConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: "webdav".to_string(),
+            server_url: String::new(),
+            username: String::new(),
+            password: String::new(),
+            color_hex: "#8B5CF6".to_string(),
+        }
+    }
+}
+
+/// Optional localhost-only REST API & MCP JSON-RPC 2.0 server (`127.0.0.1`).
+/// Disabled by default (0 KB RAM); when enabled allows local AI assistants & scripts to read/write DeskDo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalApiConfig {
+    pub enabled: bool,
+    pub port: u16,
+    pub auth_token: String,
+}
+
+impl Default for LocalApiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 4836,
+            auth_token: format!("dk_{}", uuid::Uuid::new_v4().simple()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -319,6 +366,8 @@ pub struct AppConfig {
     pub sidebar_collapsed: bool,
     /// Show the compact Today Overview card (progress bar, next event, focus total) in the left sidebar.
     pub show_sidebar_today_overview: bool,
+    /// Optional: when opening/clicking a task, automatically focus & highlight its parent list in the sidebar.
+    pub link_task_open_to_list: bool,
     pub start_with_windows: bool,
     /// When false (default), clicking Close on taskbar or window cleanly quits the entire app.
     /// Users can opt in to hide to system tray instead.
@@ -328,21 +377,30 @@ pub struct AppConfig {
     /// Play a subtle native Windows system chime on reminder notifications and Pomodoro completion.
     pub enable_reminder_sound: bool,
     pub reminder_lead_minutes: i64,
+    /// Optional Stretchly-style eye-care / posture break reminder (0 extra windows).
+    pub eye_care_enabled: bool,
+    pub eye_care_interval_mins: u32,
     pub show_completed_tasks: bool,
     pub week_starts_monday: bool,
     /// Show offline Chinese lunar dates, festivals & 24 solar terms on calendar views.
     pub show_lunar_calendar: bool,
     /// Show offline China statutory holiday Rest (休) / Workday (班) micro-badges on calendar cells.
     pub show_holiday_badges: bool,
+    /// Show ISO week numbers (`W01`–`W53`) along the left edge of the Main Calendar month grid.
+    pub show_iso_week_numbers: bool,
     /// Daily Pomodoro focus session target shown as a progress ring in Focus view.
     pub daily_focus_goal_pomodoros: u32,
     /// Show the compact always-on-top floating Mini Pomodoro bar.
     pub show_mini_pomodoro_widget: bool,
     /// Saved screen position `[x, y]` for the floating Mini Pomodoro bar.
     pub mini_pomodoro_pos: [f32; 2],
-    /// Load native Windows Segoe UI + Microsoft YaHei TrueType fonts for crisp HiDPI rendering.
+    /// Load native Windows Segoe UI + Microsoft YaHei UI TrueType fonts for crisp HiDPI rendering.
     /// Defaults to true on Windows; falls back to embedded lightweight Noto Sans SC subset.
     pub use_full_system_font: bool,
+    /// One-time migration marker so v0.1–v0.5 configs with `use_full_system_font: false` upgrade once
+    /// to crisp system-mapped fonts (0 KB private heap RAM) while still letting users opt back out.
+    #[serde(default)]
+    pub font_v2_migrated: bool,
     /// Main window opacity (0.50 = translucent .. 1.0 = fully opaque).
     pub main_window_opacity: f32,
     /// User-adjustable UI zoom factor (0.85 .. 1.30, default 1.0) for crystal-clear readability on any DPI.
@@ -357,6 +415,8 @@ pub struct AppConfig {
     /// Optional user-defined `#RRGGBB` color overrides keyed by `calendar_id` (Google Calendar ID or `ics:<id>`).
     pub calendar_color_overrides: std::collections::HashMap<String, String>,
     pub ics_subscriptions: Vec<IcsSubscription>,
+    pub dav: DavConfig,
+    pub local_api: LocalApiConfig,
     pub widget: WidgetConfig,
     pub quadrant_widget: QuadrantWidgetConfig,
     pub taskbar_calendar: TaskbarCalendarConfig,
@@ -434,6 +494,19 @@ impl AppConfig {
         self.taskbar_capsule.rotate_secs = self.taskbar_capsule.rotate_secs.clamp(3, 60);
         self.taskbar_capsule.offset_x = self.taskbar_capsule.offset_x.clamp(-240, 240);
         self.daily_focus_goal_pomodoros = self.daily_focus_goal_pomodoros.clamp(1, 24);
+        self.eye_care_interval_mins = self.eye_care_interval_mins.clamp(15, 120);
+        if self.local_api.port < 1024 {
+            self.local_api.port = 4836;
+        }
+        if self.local_api.auth_token.trim().is_empty() {
+            self.local_api.auth_token = format!("dk_{}", uuid::Uuid::new_v4().simple());
+        }
+        if !self.font_v2_migrated {
+            if cfg!(windows) {
+                self.use_full_system_font = true;
+            }
+            self.font_v2_migrated = true;
+        }
     }
 }
 
@@ -445,20 +518,25 @@ impl Default for AppConfig {
             accent: AccentPreset::Emerald,
             sidebar_collapsed: false,
             show_sidebar_today_overview: true,
+            link_task_open_to_list: false,
             start_with_windows: false,
             minimize_to_tray_on_close: false,
             auto_sync_interval_secs: 300,
             enable_desktop_reminders: true,
             enable_reminder_sound: true,
             reminder_lead_minutes: 10,
+            eye_care_enabled: false,
+            eye_care_interval_mins: 45,
             show_completed_tasks: false,
             week_starts_monday: true,
             show_lunar_calendar: true,
             show_holiday_badges: true,
+            show_iso_week_numbers: false,
             daily_focus_goal_pomodoros: 4,
             show_mini_pomodoro_widget: false,
             mini_pomodoro_pos: [1040.0, 24.0],
             use_full_system_font: cfg!(windows),
+            font_v2_migrated: true,
             main_window_opacity: 1.0,
             ui_zoom: 1.0,
             google_client_id: std::env::var("DESKDO_GOOGLE_CLIENT_ID").unwrap_or_default(),
@@ -468,6 +546,8 @@ impl Default for AppConfig {
             hidden_calendar_ids: HashSet::new(),
             calendar_color_overrides: std::collections::HashMap::new(),
             ics_subscriptions: Vec::new(),
+            dav: DavConfig::default(),
+            local_api: LocalApiConfig::default(),
             widget: WidgetConfig::default(),
             quadrant_widget: QuadrantWidgetConfig::default(),
             taskbar_calendar: TaskbarCalendarConfig::default(),

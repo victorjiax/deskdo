@@ -189,6 +189,7 @@ impl<'a> GoogleTasksClient<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_tasks(
         &self,
         list_id: &str,
@@ -196,6 +197,8 @@ impl<'a> GoogleTasksClient<'a> {
         local_quadrants: &HashMap<String, crate::model::TaskQuadrant>,
         local_reminder_times: &HashMap<String, NaiveTime>,
         local_pinned_ids: &std::collections::HashSet<String>,
+        local_estimates: &HashMap<String, u32>,
+        local_focused_minutes: &HashMap<String, u32>,
     ) -> Result<Vec<TaskItem>, TasksApiError> {
         let mut tasks = Vec::new();
         let mut page_token: Option<String> = None;
@@ -271,6 +274,10 @@ impl<'a> GoogleTasksClient<'a> {
                         .unwrap_or(crate::model::TaskRecurrence::None);
                 let pinned = crate::storage::extract_pinned_from_notes(item.notes.as_deref())
                     || local_pinned_ids.contains(&item.id);
+                let estimate_minutes =
+                    crate::storage::extract_estimate_from_notes(item.notes.as_deref())
+                        .or_else(|| local_estimates.get(&item.id).copied());
+                let focused_minutes = local_focused_minutes.get(&item.id).copied().unwrap_or(0);
                 let assignment_source = item
                     .assignment_info
                     .and_then(|a| a.surface_type)
@@ -307,6 +314,8 @@ impl<'a> GoogleTasksClient<'a> {
                     quadrant,
                     recurrence,
                     pinned,
+                    estimate_minutes,
+                    focused_minutes,
                     assignment_source,
                     deleted: false,
                     is_local_only: false,

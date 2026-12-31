@@ -224,6 +224,12 @@ pub struct TaskItem {
     pub recurrence: TaskRecurrence,
     #[serde(default)]
     pub pinned: bool,
+    /// Optional time estimate in minutes (synced via `[EST:30m]` in Google Tasks notes).
+    #[serde(default)]
+    pub estimate_minutes: Option<u32>,
+    /// Cumulative actual Pomodoro focus minutes logged on this task.
+    #[serde(default)]
+    pub focused_minutes: u32,
     pub assignment_source: Option<String>,
     pub deleted: bool,
     pub is_local_only: bool,
@@ -244,6 +250,90 @@ impl TaskItem {
 
     pub fn is_due_on(&self, date: NaiveDate) -> bool {
         !self.deleted && self.due_date == Some(date)
+    }
+
+    /// Extracts deduplicated `#tags` from task title (and user notes body) for instant tag filtering.
+    pub fn extract_tags(&self) -> Vec<String> {
+        let mut tags = Vec::new();
+        let mut push_from = |text: &str| {
+            for tok in text.split_whitespace() {
+                if let Some(rest) = tok.strip_prefix('#') {
+                    let clean: String = rest
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+                        .collect();
+                    if !clean.is_empty() {
+                        let tag = format!("#{clean}");
+                        if !tags.iter().any(|t: &String| t.eq_ignore_ascii_case(&tag)) {
+                            tags.push(tag);
+                        }
+                    }
+                }
+            }
+        };
+        push_from(&self.title);
+        if let Some(notes) = crate::storage::strip_metadata_from_notes(self.notes.as_deref()) {
+            push_from(&notes);
+        }
+        tags
+    }
+}
+
+/// Ultra-lightweight embedded daily habit tracker item (< 1 KB persisted locally in `cache.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HabitItem {
+    pub id: String,
+    pub name: String,
+    pub color_hex: String,
+    pub completed_dates: Vec<NaiveDate>,
+}
+
+impl Default for HabitItem {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            color_hex: "#10B981".to_string(),
+            completed_dates: Vec::new(),
+        }
+    }
+}
+
+impl HabitItem {
+    pub fn is_done_on(&self, date: NaiveDate) -> bool {
+        self.completed_dates.contains(&date)
+    }
+
+    pub fn toggle_date(&mut self, date: NaiveDate) -> bool {
+        if let Some(pos) = self.completed_dates.iter().position(|d| *d == date) {
+            self.completed_dates.remove(pos);
+            false
+        } else {
+            self.completed_dates.push(date);
+            self.completed_dates.sort();
+            self.completed_dates.dedup();
+            // Cap history to last 365 entries so cache stays tiny forever
+            if self.completed_dates.len() > 365 {
+                let drop = self.completed_dates.len() - 365;
+                self.completed_dates.drain(0..drop);
+            }
+            true
+        }
+    }
+
+    pub fn streak(&self, today: NaiveDate) -> u32 {
+        let mut cursor = if self.is_done_on(today) {
+            today
+        } else {
+            today - chrono::Duration::days(1)
+        };
+        let mut count = 0u32;
+        while self.is_done_on(cursor) {
+            count += 1;
+            cursor -= chrono::Duration::days(1);
+        }
+        count
     }
 }
 
@@ -468,11 +558,14 @@ pub struct CachedData {
     pub events: Vec<CalendarEvent>,
     pub ics_events: Vec<CalendarEvent>,
     pub pomodoro_history: Vec<PomodoroRecord>,
+    pub habits: Vec<HabitItem>,
     pub local_priorities: HashMap<String, TaskPriority>,
     pub local_quadrants: HashMap<String, TaskQuadrant>,
     pub local_reminder_times: HashMap<String, NaiveTime>,
     pub local_recurrences: HashMap<String, TaskRecurrence>,
     pub local_pinned_ids: std::collections::HashSet<String>,
+    pub local_estimates: HashMap<String, u32>,
+    pub local_focused_minutes: HashMap<String, u32>,
     pub pending_ops: Vec<PendingOpRecord>,
     pub last_sync_utc: Option<DateTime<Utc>>,
     pub account_email: Option<String>,
@@ -550,9 +643,12 @@ pub enum SidebarFilter {
     List(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndoKind {
-    StatusChange(TaskStatus),
+    StatusChange {
+        previous: TaskStatus,
+        spawned_task_id: Option<String>,
+    },
     TaskDeleted,
 }
 

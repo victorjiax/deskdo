@@ -67,6 +67,7 @@ const MENU_SYNC_NOW: usize = 2006;
 const MENU_QUIT: usize = 2007;
 const MENU_TOGGLE_POMODORO: usize = 2008;
 const MENU_TOGGLE_FLYOUT: usize = 2009;
+const MENU_TOGGLE_MINI_POMO: usize = 2010;
 
 struct TrayDispatch {
     tx: mpsc::Sender<PlatformEvent>,
@@ -907,6 +908,7 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         add_item(MENU_TOGGLE_WIDGET, "显示 / 隐藏桌面日历插件");
         add_item(MENU_TOGGLE_QUADRANT, "显示 / 隐藏桌面四象限插件");
+        add_item(MENU_TOGGLE_MINI_POMO, "显示 / 隐藏迷你番茄浮条");
         add_item(MENU_TOGGLE_LOCK, "锁定 / 解锁全部桌面插件");
         add_item(MENU_SYNC_NOW, "立即同步云端");
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -919,6 +921,7 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         add_item(MENU_TOGGLE_WIDGET, "Toggle Calendar Widget");
         add_item(MENU_TOGGLE_QUADRANT, "Toggle Quadrant Widget");
+        add_item(MENU_TOGGLE_MINI_POMO, "Toggle Mini Pomodoro Bar");
         add_item(MENU_TOGGLE_LOCK, "Lock / Unlock Widgets");
         add_item(MENU_SYNC_NOW, "Sync Now");
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -1082,6 +1085,7 @@ unsafe extern "system" fn tray_wnd_proc(
                 }
                 MENU_TOGGLE_WIDGET => emit_event(PlatformEvent::TrayToggleWidget),
                 MENU_TOGGLE_QUADRANT => emit_event(PlatformEvent::TrayToggleQuadrantWidget),
+                MENU_TOGGLE_MINI_POMO => emit_event(PlatformEvent::TrayToggleMiniPomodoro),
                 MENU_TOGGLE_LOCK => emit_event(PlatformEvent::TrayToggleWidgetLock),
                 MENU_TOGGLE_POMODORO => emit_event(PlatformEvent::TrayTogglePomodoro),
                 MENU_QUICK_ADD => {

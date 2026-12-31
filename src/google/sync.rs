@@ -22,6 +22,8 @@ pub struct SyncRequestContext {
     pub local_quadrants: HashMap<String, crate::model::TaskQuadrant>,
     pub local_reminder_times: HashMap<String, NaiveTime>,
     pub local_pinned_ids: HashSet<String>,
+    pub local_estimates: HashMap<String, u32>,
+    pub local_focused_minutes: HashMap<String, u32>,
     pub pending_ops: Vec<PendingOpRecord>,
 }
 
@@ -57,6 +59,11 @@ pub enum SyncCommand {
         info: crate::updater::ReleaseInfo,
         staging_dir: std::path::PathBuf,
     },
+    SyncDav {
+        proxy_url: String,
+        dav: crate::config::DavConfig,
+        local_cache: Box<crate::model::CachedData>,
+    },
 }
 
 #[derive(Debug)]
@@ -86,6 +93,8 @@ pub enum SyncEvent {
         events: Vec<CalendarEvent>,
         warning: Option<String>,
     },
+    DavSyncSucceeded(crate::dav::DavSyncOutcome),
+    DavSyncFailed(String),
     WeatherFetched(crate::weather::WeatherSnapshot),
     WeatherFailed(String),
     WeatherCitiesFound(Vec<crate::weather::CitySearchResult>),
@@ -480,6 +489,17 @@ pub fn spawn_sync_worker(
                                 }),
                             }
                         }
+                        SyncCommand::SyncDav {
+                            proxy_url,
+                            dav,
+                            local_cache,
+                        } => {
+                            let http = get_http(&mut http_slot, &proxy_url);
+                            match crate::dav::sync_dav(http, &dav, &local_cache).await {
+                                Ok(outcome) => emit(SyncEvent::DavSyncSucceeded(outcome)),
+                                Err(err) => emit(SyncEvent::DavSyncFailed(err)),
+                            }
+                        }
                     }
                 }
             });
@@ -866,6 +886,8 @@ async fn perform_full_sync(
                         &ctx.local_quadrants,
                         &ctx.local_reminder_times,
                         &ctx.local_pinned_ids,
+                        &ctx.local_estimates,
+                        &ctx.local_focused_minutes,
                     )
                     .await
                 {

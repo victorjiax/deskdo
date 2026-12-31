@@ -14,8 +14,8 @@ pub use desktop_pin::{
     apply_desktop_widget_window_style, apply_flyout_window_style, apply_main_window_chrome,
     apply_main_window_opacity, apply_window_round_region, begin_main_window_native_drag,
     begin_widget_drag_anchor, ensure_widget_survives_show_desktop, init_high_dpi,
-    load_font_bytes_shared, match_widget_height_to_peer, primary_work_area_logical,
-    trim_process_working_set, update_widget_drag_anchor,
+    load_font_bytes_shared, match_widget_height_to_peer, pick_open_file_path,
+    primary_work_area_logical, trim_process_working_set, update_widget_drag_anchor,
 };
 pub use tray::{
     acquire_single_instance_or_activate, cleanup_platform_services, hide_main_window_to_tray,

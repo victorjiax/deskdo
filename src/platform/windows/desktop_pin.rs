@@ -605,3 +605,52 @@ pub fn load_font_bytes_shared(path: &str) -> Option<std::borrow::Cow<'static, [u
         Some(std::borrow::Cow::Borrowed(slice))
     }
 }
+
+/// Opens a native Windows file-selection dialog via `GetOpenFileNameW` (0 KB idle RAM, 0 extra crates).
+/// `filter_label` is e.g. `"DeskDo Import (*.txt;*.csv;*.ics)"`, `filter_pattern` is e.g. `"*.txt;*.csv;*.ics"`.
+pub fn pick_open_file_path(
+    title: &str,
+    filter_label: &str,
+    filter_pattern: &str,
+) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+        OPENFILENAMEW,
+    };
+
+    let mut filter_w: Vec<u16> = Vec::new();
+    filter_w.extend(filter_label.encode_utf16());
+    filter_w.push(0);
+    filter_w.extend(filter_pattern.encode_utf16());
+    filter_w.push(0);
+    filter_w.extend("All Files (*.*)".encode_utf16());
+    filter_w.push(0);
+    filter_w.extend("*.*".encode_utf16());
+    filter_w.push(0);
+    filter_w.push(0);
+
+    let title_w = to_wide_null(title);
+    let mut file_buf: Vec<u16> = vec![0u16; 4096];
+
+    unsafe {
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = find_widget_hwnd(MAIN_WINDOW_TITLE);
+        ofn.lpstrFilter = filter_w.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrTitle = title_w.as_ptr();
+        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+        if GetOpenFileNameW(&mut ofn) != 0 {
+            let len = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
+            if len > 0 {
+                let s = String::from_utf16_lossy(&file_buf[..len]);
+                return Some(std::path::PathBuf::from(s));
+            }
+        }
+    }
+    None
+}
+

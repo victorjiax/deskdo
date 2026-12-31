@@ -200,6 +200,58 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             keywords: "backup export json 备份 导出 快照".into(),
         },
         CommandItem {
+            id: "act:export_weekly_md".into(),
+            icon: Icon::Download,
+            title: i18n.pick("导出近 7 日周报 Markdown", "Export Weekly Focus Markdown").into(),
+            subtitle: i18n.pick("生成专注工时、已完成任务与习惯周报", "Generate 7-day tasks, focus & habits report").into(),
+            shortcut: String::new(),
+            keywords: "weekly markdown report export 周报 工时 导出".into(),
+        },
+        CommandItem {
+            id: "act:export_todo_txt".into(),
+            icon: Icon::List,
+            title: i18n.pick("导出标准 todo.txt 文件", "Export Standard todo.txt").into(),
+            subtitle: i18n.pick("导出纯文本开放格式待办清单", "Export plain-text open todo.txt format").into(),
+            shortcut: String::new(),
+            keywords: "todotxt export interop 导出 纯文本".into(),
+        },
+        CommandItem {
+            id: "act:sync_dav".into(),
+            icon: Icon::Cloud,
+            title: i18n.pick("立即同步 WebDAV / CalDAV", "Sync WebDAV / CalDAV Now").into(),
+            subtitle: i18n.pick("同步坚果云 / Nextcloud 数据与日程", "Sync self-hosted WebDAV & CalDAV").into(),
+            shortcut: String::new(),
+            keywords: "webdav caldav nextcloud jianguoyun 坚果云 同步".into(),
+        },
+        CommandItem {
+            id: "act:toggle_task_list_link".into(),
+            icon: Icon::List,
+            title: if app.config.link_task_open_to_list {
+                i18n.pick("关闭「打开任务自动联动清单」", "Disable Task-to-List Auto Linkage").into()
+            } else {
+                i18n.pick("开启「打开任务自动联动清单」", "Enable Task-to-List Auto Linkage").into()
+            },
+            subtitle: i18n.pick("打开任务详情时是否自动切换左侧所属清单", "Auto-switch sidebar list when opening a task").into(),
+            shortcut: String::new(),
+            keywords: "link list sidebar 联动 清单 切换".into(),
+        },
+        CommandItem {
+            id: "act:toggle_iso_week".into(),
+            icon: Icon::Calendar,
+            title: i18n.pick("切换月历 ISO 周次列 (W01–W53)", "Toggle ISO Week Numbers (W01–W53)").into(),
+            subtitle: i18n.pick("在月视图左侧显示或隐藏周次编号", "Show/hide week numbers on month grid").into(),
+            shortcut: String::new(),
+            keywords: "iso week number calendar 周次 周数 日历".into(),
+        },
+        CommandItem {
+            id: "act:toggle_eye_care".into(),
+            icon: Icon::Sun,
+            title: i18n.pick("开关护眼与久坐休息提醒", "Toggle Eye-Care Break Reminder").into(),
+            subtitle: i18n.pick("按间隔柔和提醒远眺休息", "Periodic 20-20-20 eye-care break alerts").into(),
+            shortcut: String::new(),
+            keywords: "eye care break stretchly 护眼 休息 久坐".into(),
+        },
+        CommandItem {
             id: "act:reset_widgets".into(),
             icon: Icon::MapPin,
             title: i18n.pick("桌面插件一键归位到主屏", "Reset Desktop Widgets to Primary Screen").into(),
@@ -444,7 +496,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
         app.command_palette_open = false;
         app.command_palette_query.clear();
         if let Some(list_id) = id.strip_prefix("list:") {
-            app.sidebar_filter = SidebarFilter::List(list_id.to_string());
+            app.set_sidebar_filter(SidebarFilter::List(list_id.to_string()));
             app.active_tab = MainTab::List;
             return;
         }
@@ -452,8 +504,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             "act:new_task" => app.open_quick_add(false),
             "act:new_event" => app.open_quick_add(true),
             "act:sync" => {
-                app.trigger_sync();
-                app.trigger_ics_sync();
+                app.trigger_all_syncs();
             }
             "act:sync_panel" => app.show_sync_panel = !app.show_sync_panel,
             "act:toggle_sidebar" => {
@@ -514,6 +565,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             "view:focus" => app.active_tab = MainTab::Focus,
             "act:toggle_mini_pomo" => {
                 app.config.show_mini_pomodoro_widget = !app.config.show_mini_pomodoro_widget;
+                app.mini_pomodoro_style_applied = false;
                 app.save_config();
             }
             "act:check_update" => {
@@ -530,28 +582,56 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 app.save_config();
             }
             "act:export_backup" => app.export_backup_json(),
+            "act:export_weekly_md" => app.export_interop_file("weekly_md"),
+            "act:export_todo_txt" => app.export_interop_file("todo_txt"),
+            "act:sync_dav" => {
+                if app.config.dav.enabled {
+                    app.trigger_dav_sync();
+                } else {
+                    app.show_settings = true;
+                    app.settings_tab = crate::ui::SettingsTab::Account;
+                }
+            }
+            "act:toggle_task_list_link" => {
+                app.config.link_task_open_to_list = !app.config.link_task_open_to_list;
+                app.save_config();
+                app.set_banner(if app.config.link_task_open_to_list {
+                    i18n.pick("已开启：打开任务时自动联动到所属清单", "Enabled task-to-list linkage")
+                } else {
+                    i18n.pick("已关闭：打开任务保持当前视图不跳清单", "Disabled task-to-list linkage")
+                });
+            }
+            "act:toggle_iso_week" => {
+                app.config.show_iso_week_numbers = !app.config.show_iso_week_numbers;
+                app.save_config();
+            }
+            "act:toggle_eye_care" => {
+                app.config.eye_care_enabled = !app.config.eye_care_enabled;
+                app.eye_care_since = std::time::Instant::now();
+                app.save_config();
+            }
             "act:reset_widgets" => {
                 app.reset_widget_position(ctx);
                 app.reset_quadrant_widget_position(ctx);
             }
             "nav:today" => {
-                app.sidebar_filter = SidebarFilter::Today;
+                app.set_sidebar_filter(SidebarFilter::Today);
                 app.active_tab = MainTab::List;
             }
             "nav:tomorrow" => {
-                app.sidebar_filter = SidebarFilter::Tomorrow;
+                app.set_sidebar_filter(SidebarFilter::Tomorrow);
                 app.active_tab = MainTab::List;
             }
             "nav:overdue" => {
-                app.sidebar_filter = SidebarFilter::Overdue;
+                app.set_sidebar_filter(SidebarFilter::Overdue);
                 app.active_tab = MainTab::List;
             }
             "nav:all" => {
-                app.sidebar_filter = SidebarFilter::AllTasks;
+                app.set_sidebar_filter(SidebarFilter::AllTasks);
                 app.active_tab = MainTab::List;
             }
             "nav:archive" => {
-                app.sidebar_filter = SidebarFilter::Archive;
+                app.set_sidebar_filter(SidebarFilter::Archive);
                 app.active_tab = MainTab::List;
             }
             "act:settings" => app.show_settings = true,

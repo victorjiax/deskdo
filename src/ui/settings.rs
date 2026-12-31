@@ -425,7 +425,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             } else if has_builtin && app.config.google_client_id.trim().is_empty() && !has_tokens {
                 ui.label(
                     RichText::new(i18n.pick("点击上方按钮即可直接网页授权", "Ready to connect"))
-                        .size(11.0)
+                        .size(12.0)
                         .color(p.muted),
                 );
             }
@@ -733,9 +733,111 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     } else {
                         format!("✓ {} subscribed events", app.cache.ics_events.len())
                     })
-                    .size(11.0)
+                    .size(12.0)
                     .color(p.success),
                 );
+            }
+        },
+    );
+
+    ui.add_space(10.0);
+
+    section_card(
+        ui,
+        p,
+        i18n.pick(
+            "WebDAV / CalDAV 双向同步（坚果云 / Nextcloud / 自建）",
+            "WebDAV / CalDAV Two-Way Sync (Nextcloud / OwnCloud / Custom)",
+        ),
+        |ui| {
+            if toggle_switch_row(
+                ui,
+                &mut app.config.dav.enabled,
+                i18n.pick("启用 WebDAV / CalDAV 双向同步（关闭时不占内存）", "Enable WebDAV / CalDAV sync"),
+                p,
+            ) {
+                app.save_config();
+            }
+
+            if app.config.dav.enabled {
+                setting_row(ui, i18n.pick("协议模式", "Protocol"), p, |ui| {
+                    let is_caldav = app.config.dav.mode.eq_ignore_ascii_case("caldav");
+                    if pill_chip(ui, "WebDAV (任务+日程+习惯)", !is_caldav, p).clicked() && is_caldav {
+                        app.config.dav.mode = "webdav".to_string();
+                        app.save_config();
+                    }
+                    if pill_chip(ui, "CalDAV (日历)", is_caldav, p).clicked() && !is_caldav {
+                        app.config.dav.mode = "caldav".to_string();
+                        app.save_config();
+                    }
+                });
+                setting_row(ui, i18n.pick("服务器地址", "Server URL"), p, |ui| {
+                    let hint = if app.config.dav.mode.eq_ignore_ascii_case("caldav") {
+                        "https://cloud.example.com/remote.php/dav/calendars/user/personal/"
+                    } else {
+                        "https://dav.jianguoyun.com/dav/DeskDo/"
+                    };
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut app.config.dav.server_url)
+                                .desired_width(276.0)
+                                .hint_text(soft_hint(hint, 12.0, p)),
+                        )
+                        .changed()
+                    {
+                        app.save_config();
+                    }
+                });
+                setting_row(ui, i18n.pick("账号 / 密码", "Credentials"), p, |ui| {
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut app.config.dav.username)
+                                .desired_width(126.0)
+                                .hint_text(soft_hint(i18n.pick("用户名/邮箱", "Username"), 11.5, p)),
+                        )
+                        .changed()
+                    {
+                        app.save_config();
+                    }
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut app.config.dav.password)
+                                .password(true)
+                                .desired_width(136.0)
+                                .hint_text(soft_hint(i18n.pick("应用专用密码", "App Password"), 11.5, p)),
+                        )
+                        .changed()
+                    {
+                        app.save_config();
+                    }
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if accent_button(
+                        ui,
+                        Some(Icon::Sync),
+                        if app.dav_syncing {
+                            i18n.pick("正在同步...", "Syncing...")
+                        } else {
+                            i18n.pick("立即双向同步", "Sync DAV Now")
+                        },
+                        p,
+                    )
+                    .clicked()
+                        && !app.dav_syncing
+                    {
+                        app.save_config();
+                        app.trigger_dav_sync();
+                    }
+                    if let Some((msg, is_err)) = &app.dav_last_status {
+                        ui.label(
+                            RichText::new(msg)
+                                .size(12.0)
+                                .color(if *is_err { p.danger } else { p.success }),
+                        );
+                    }
+                });
             }
         },
     );
@@ -1251,10 +1353,32 @@ fn render_appearance_tab(
 
             if toggle_switch_row(
                 ui,
+                &mut app.config.show_iso_week_numbers,
+                i18n.pick("月历左侧显示 ISO 周次列 (W01–W53)", "Show ISO week numbers (W01–W53) in Month Grid"),
+                p,
+            ) {
+                app.save_config();
+            }
+
+            if toggle_switch_row(
+                ui,
+                &mut app.config.link_task_open_to_list,
+                i18n.pick(
+                    "打开任务时自动联动到所属清单（关闭则保持当前视图）",
+                    "Auto-switch sidebar to parent list when opening a task",
+                ),
+                p,
+            ) {
+                app.save_config();
+            }
+
+            if toggle_switch_row(
+                ui,
                 &mut app.config.show_mini_pomodoro_widget,
                 i18n.pick("显示悬浮迷你番茄专注条（始终置顶）", "Show floating Mini Pomodoro Bar (always on top)"),
                 p,
             ) {
+                app.mini_pomodoro_style_applied = false;
                 app.save_config();
             }
 
@@ -1839,6 +1963,48 @@ fn render_widgets_tab(app: &mut DeskDoApp, ctx: &egui::Context, ui: &mut egui::U
             });
         },
     );
+
+    ui.add_space(10.0);
+
+    section_card(
+        ui,
+        p,
+        i18n.pick("护眼与久坐休息提醒", "Eye-Care & Posture Break"),
+        |ui| {
+            if toggle_switch_row(
+                ui,
+                &mut app.config.eye_care_enabled,
+                i18n.pick(
+                    "开启 20-20-20 护眼与久坐提醒（顶部柔光横幅，0 额外窗口）",
+                    "Enable 20-20-20 eye-care & posture break alerts (0 extra windows)",
+                ),
+                p,
+            ) {
+                app.eye_care_since = std::time::Instant::now();
+                app.eye_care_prompt_open = false;
+                app.save_config();
+            }
+
+            if app.config.eye_care_enabled {
+                setting_row(ui, i18n.pick("提醒间隔", "Interval"), p, |ui| {
+                    for mins in [20u32, 30, 45, 60] {
+                        let active = app.config.eye_care_interval_mins == mins;
+                        if pill_chip(ui, &format!("{mins}m"), active, p).clicked() {
+                            app.config.eye_care_interval_mins = mins;
+                            app.eye_care_since = std::time::Instant::now();
+                            app.save_config();
+                        }
+                    }
+                    if surface_button(ui, None, i18n.pick("立即测试", "Test Now"), true, p)
+                        .clicked()
+                    {
+                        app.eye_care_prompt_open = true;
+                        app.eye_care_paused_day = None;
+                    }
+                });
+            }
+        },
+    );
 }
 
 fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
@@ -2096,7 +2262,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                             ui.set_width(ui.available_width());
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(preview).size(11.0).color(p.text_secondary),
+                                    RichText::new(preview).size(12.0).color(p.text_secondary),
                                 )
                                 .wrap(),
                             );
@@ -2168,7 +2334,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         "支持任意前缀镜像（如 https://gh-proxy.com/）或 {url} 模板；失败时自动切换备用镜像并回退直连 GitHub。",
                         "Supports any prefix mirror or {url} template; auto-fails over across backup mirrors and direct GitHub.",
                     ))
-                    .size(11.0)
+                    .size(12.0)
                     .color(p.muted),
                 );
             }
@@ -2217,7 +2383,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             ui.add(
                 egui::Label::new(
                     RichText::new(app.store.data_dir().display().to_string())
-                        .size(11.0)
+                        .size(12.0)
                         .color(p.muted),
                 )
                 .wrap(),
@@ -2259,6 +2425,282 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     app.clear_completed_tasks();
                 }
             });
+        },
+    );
+
+    ui.add_space(10.0);
+
+    section_card(
+        ui,
+        p,
+        i18n.pick(
+            "开放格式导入 / 导出（todo.txt / CSV / .ics）",
+            "Standard Format Interop (todo.txt / CSV / .ics)",
+        ),
+        |ui| {
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if surface_button(
+                    ui,
+                    Some(Icon::Download),
+                    i18n.pick("导出 todo.txt", "Export todo.txt"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    app.export_interop_file("todo_txt");
+                }
+                if surface_button(
+                    ui,
+                    Some(Icon::Download),
+                    i18n.pick("导出工时 CSV", "Export CSV"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    app.export_interop_file("csv");
+                }
+                if surface_button(
+                    ui,
+                    Some(Icon::Download),
+                    i18n.pick("导出日历 .ics", "Export .ics"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    app.export_interop_file("ics");
+                }
+                if surface_button(
+                    ui,
+                    Some(Icon::Download),
+                    i18n.pick("导出周报 MD", "Export Weekly MD"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    app.export_interop_file("weekly_md");
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.interop_import_path)
+                        .desired_width(250.0)
+                        .hint_text(soft_hint(
+                            i18n.pick("选择或粘贴 .txt / .csv / .ics 路径", "Path to .txt / .csv / .ics"),
+                            12.0,
+                            p,
+                        )),
+                );
+                if surface_button(
+                    ui,
+                    Some(Icon::List),
+                    i18n.pick("浏览", "Browse"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    if let Some(path) = crate::platform::pick_open_file_path(
+                        i18n.pick("选择要导入的任务或日程文件", "Select file to import"),
+                        "DeskDo Import (*.txt;*.csv;*.ics)",
+                        "*.txt;*.csv;*.ics",
+                    ) {
+                        app.interop_import_path = path.to_string_lossy().to_string();
+                    }
+                }
+                if accent_button(ui, Some(Icon::Plus), i18n.pick("导入", "Import"), p).clicked() {
+                    let trimmed = app.interop_import_path.trim().trim_matches('"');
+                    if trimmed.is_empty() {
+                        app.set_banner(
+                            i18n.pick("请先选择或填写要导入的文件路径", "Please select a file path first")
+                                .to_string(),
+                        );
+                    } else {
+                        let path = std::path::PathBuf::from(trimmed);
+                        let ext = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let fmt = match ext.as_str() {
+                            "csv" => "csv",
+                            "ics" => "ics",
+                            _ => "todo_txt",
+                        };
+                        app.import_interop_file(fmt, &path);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if surface_button(
+                    ui,
+                    Some(Icon::Plus),
+                    i18n.pick("浏览导入 todo.txt", "Pick todo.txt"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    if let Some(path) = crate::platform::pick_open_file_path(
+                        i18n.pick("选择 todo.txt 文件", "Select todo.txt"),
+                        "todo.txt (*.txt)",
+                        "*.txt",
+                    ) {
+                        app.interop_import_path = path.to_string_lossy().to_string();
+                        app.import_interop_file("todo_txt", &path);
+                    }
+                }
+                if surface_button(
+                    ui,
+                    Some(Icon::Plus),
+                    i18n.pick("浏览导入 CSV", "Pick CSV"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    if let Some(path) = crate::platform::pick_open_file_path(
+                        i18n.pick("选择 CSV 任务文件", "Select CSV"),
+                        "CSV (*.csv)",
+                        "*.csv",
+                    ) {
+                        app.interop_import_path = path.to_string_lossy().to_string();
+                        app.import_interop_file("csv", &path);
+                    }
+                }
+                if surface_button(
+                    ui,
+                    Some(Icon::Plus),
+                    i18n.pick("浏览导入 .ics", "Pick .ics"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    if let Some(path) = crate::platform::pick_open_file_path(
+                        i18n.pick("选择 iCalendar (.ics) 文件", "Select .ics"),
+                        "iCalendar (*.ics)",
+                        "*.ics",
+                    ) {
+                        app.interop_import_path = path.to_string_lossy().to_string();
+                        app.import_interop_file("ics", &path);
+                    }
+                }
+            });
+        },
+    );
+
+    ui.add_space(10.0);
+
+    section_card(
+        ui,
+        p,
+        i18n.pick(
+            "本机 REST API & AI MCP 服务（仅限 127.0.0.1）",
+            "Localhost REST API & AI MCP Server (127.0.0.1 only)",
+        ),
+        |ui| {
+            if toggle_switch_row(
+                ui,
+                &mut app.config.local_api.enabled,
+                i18n.pick(
+                    "启用本机 REST + MCP 服务（默认关闭，关闭时 0 线程 / 0 KB 内存）",
+                    "Enable Local REST + MCP Server (0 threads / 0 KB RAM when off)",
+                ),
+                p,
+            ) {
+                app.save_config();
+                app.sync_local_api_lifecycle();
+            }
+
+            if app.config.local_api.enabled {
+                setting_row(ui, i18n.pick("端口 / 令牌", "Port / Token"), p, |ui| {
+                    let mut port_val = app.config.local_api.port;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut port_val)
+                                .range(1024..=65535)
+                                .speed(1.0),
+                        )
+                        .changed()
+                    {
+                        app.config.local_api.port = port_val;
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.config.local_api.auth_token)
+                            .desired_width(155.0)
+                            .hint_text(soft_hint(
+                                i18n.pick("可选 Bearer Token", "Optional Bearer Token"),
+                                12.0,
+                                p,
+                            )),
+                    );
+                    if accent_button(ui, Some(Icon::Check), i18n.pick("应用", "Apply"), p).clicked()
+                    {
+                        app.save_config();
+                        app.sync_local_api_lifecycle();
+                    }
+                });
+
+                let endpoint = format!("http://127.0.0.1:{}", app.config.local_api.port);
+                if let Some(ref err) = app.local_api_error {
+                    ui.label(RichText::new(err).size(12.0).color(p.danger));
+                } else if app.local_api_server.is_some() {
+                    ui.label(
+                        RichText::new(if is_zh {
+                            format!("✓ 已监听 {endpoint}  ·  REST: /api/v1/today  ·  MCP: /mcp")
+                        } else {
+                            format!("✓ Listening on {endpoint}  ·  REST: /api/v1/today  ·  MCP: /mcp")
+                        })
+                        .size(12.0)
+                        .color(p.success),
+                    );
+                }
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if surface_button(
+                        ui,
+                        Some(Icon::Copy),
+                        i18n.pick("复制 MCP 配置 JSON", "Copy MCP JSON"),
+                        true,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        let mcp_json = serde_json::json!({
+                            "mcpServers": {
+                                "deskdo": {
+                                    "url": format!("{endpoint}/mcp"),
+                                    "headers": if app.config.local_api.auth_token.trim().is_empty() {
+                                        serde_json::json!({})
+                                    } else {
+                                        serde_json::json!({
+                                            "Authorization": format!("Bearer {}", app.config.local_api.auth_token.trim())
+                                        })
+                                    }
+                                }
+                            }
+                        });
+                        if let Ok(pretty) = serde_json::to_string_pretty(&mcp_json) {
+                            ui.ctx().copy_text(pretty);
+                            app.set_banner(
+                                i18n.pick("已复制 MCP JSON 配置到剪贴板", "Copied MCP JSON config")
+                                    .to_string(),
+                            );
+                        }
+                    }
+                });
+            }
         },
     );
 
@@ -2440,7 +2882,7 @@ fn setting_row(
             egui::FontId::proportional(12.0),
             p.text_secondary,
         );
-        let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x.max(76.0), 28.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(Vec2::new(g.size().x.max(82.0), 28.0), Sense::hover());
         ui.painter().galley(
             Pos2::new(r.left(), r.center().y - g.size().y * 0.5),
             g,
@@ -2456,16 +2898,30 @@ fn section_card(
     title: &str,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
-    egui::Frame::NONE
+    let resp = egui::Frame::NONE
         .fill(p.card_bg)
         .stroke(Stroke::new(1.0_f32, p.hairline))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(13.5).strong().color(p.text));
+            ui.label(
+                RichText::new(title)
+                    .font(crate::theme::semibold_font(14.0))
+                    .color(p.text),
+            );
             ui.add_space(7.0);
             ui.spacing_mut().item_spacing.y = 6.0;
             add_contents(ui);
-        });
+        })
+        .response;
+    // Win11 Fluent subtle 1px top-edge highlight rim
+    let r = resp.rect;
+    ui.painter().line_segment(
+        [
+            Pos2::new(r.left() + 12.0, r.top() + 0.5),
+            Pos2::new(r.right() - 12.0, r.top() + 0.5),
+        ],
+        Stroke::new(1.0_f32, p.glass_rim),
+    );
 }

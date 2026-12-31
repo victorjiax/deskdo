@@ -212,3 +212,12 @@ pub fn is_main_window_cloaked() -> bool {
 }
 
 pub fn play_notification_chime() {}
+
+pub fn pick_open_file_path(
+    _title: &str,
+    _filter_label: &str,
+    _filter_pattern: &str,
+) -> Option<std::path::PathBuf> {
+    None
+}
+
