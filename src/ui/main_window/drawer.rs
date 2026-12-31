@@ -594,61 +594,36 @@ pub(super) fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, 
                     if connected { p.success } else { p.muted },
                 );
                 let footer_lbl = if connected {
-                    i18n.pick("已启用 Google Tasks 自动同步", "Auto-sync enabled with Google Tasks")
+                    i18n.pick(
+                        "切换或关闭自动保存 · 已启用 Google 同步",
+                        "Auto-saves on close/switch · Google Sync active",
+                    )
                 } else {
-                    i18n.pick("本地离线模式（变更即时保存本地）", "Local offline mode (saved locally)")
+                    i18n.pick(
+                        "切换或关闭自动保存到本地",
+                        "Auto-saves locally on close/switch",
+                    )
                 };
                 ui.label(RichText::new(footer_lbl).size(12.0).color(p.muted));
             });
         });
 
     if save_clicked {
-        let parsed_date = if draft.due_text.trim().is_empty() {
-            None
-        } else {
-            NaiveDate::parse_from_str(draft.due_text.trim(), "%Y-%m-%d").ok()
-        };
-        let parsed_time = if draft.time_text.trim().is_empty() {
-            None
-        } else {
-            NaiveTime::parse_from_str(draft.time_text.trim(), "%H:%M").ok()
-        };
-        let notes = if draft.notes.trim().is_empty() {
-            None
-        } else {
-            Some(draft.notes.clone())
-        };
         let enqueue = platform::has_saved_tokens();
-        app.cache.update_task(
-            &draft.task_id,
-            draft.title.trim().to_string(),
-            notes,
-            parsed_date,
-            parsed_time,
-            draft.priority,
-            draft.quadrant,
-            enqueue,
-        );
-        app.cache
-            .set_task_recurrence(&draft.task_id, draft.recurrence, enqueue);
-        app.cache
-            .set_task_estimate(&draft.task_id, draft.estimate_minutes, enqueue);
-        let current_list = app
-            .cache
-            .tasks
-            .iter()
-            .find(|t| t.id == draft.task_id)
-            .map(|t| t.list_id.clone());
-        if current_list.as_deref() != Some(draft.list_id.as_str()) {
-            app.cache
-                .move_task_to_list(&draft.task_id, draft.list_id.clone(), enqueue);
+        if crate::ui::apply_task_draft_if_dirty(&mut app.cache, &draft, enqueue) {
+            app.save_cache();
+            app.trigger_all_syncs();
         }
-        app.save_cache();
-        app.trigger_all_syncs();
         keep_open = false;
     } else if delete_clicked {
         app.delete_task_with_undo(&draft.task_id, 8);
         keep_open = false;
+    } else if !keep_open {
+        let enqueue = platform::has_saved_tokens();
+        if crate::ui::apply_task_draft_if_dirty(&mut app.cache, &draft, enqueue) {
+            app.save_cache();
+            app.trigger_all_syncs();
+        }
     }
 
     if keep_open {
@@ -1109,54 +1084,38 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
                     delete_clicked = true;
                 }
             });
+            ui.add_space(10.0);
+            paint_hairline(ui, p.hairline);
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(i18n.pick(
+                    "切换日程或关闭抽屉时自动保存修改",
+                    "Changes auto-save when switching or closing",
+                ))
+                .size(12.0)
+                .color(p.muted),
+            );
         });
 
     if save_clicked {
-        let title = draft.summary.trim().to_string();
-        if !title.is_empty() {
-            let parsed_date = NaiveDate::parse_from_str(draft.date_text.trim(), "%Y-%m-%d")
-                .unwrap_or_else(|_| Local::now().date_naive());
-            let parsed_end_date = NaiveDate::parse_from_str(draft.end_date_text.trim(), "%Y-%m-%d")
-                .ok()
-                .map(|d| d.max(parsed_date))
-                .unwrap_or(parsed_date);
-            let parsed_start = if draft.all_day || draft.start_time_text.trim().is_empty() {
-                None
-            } else {
-                NaiveTime::parse_from_str(draft.start_time_text.trim(), "%H:%M").ok()
-            };
-            let parsed_end = if draft.all_day || draft.end_time_text.trim().is_empty() {
-                None
-            } else {
-                NaiveTime::parse_from_str(draft.end_time_text.trim(), "%H:%M").ok()
-            };
-            let desc = if draft.description.trim().is_empty() {
-                None
-            } else {
-                Some(draft.description.clone())
-            };
-            let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
-            app.cache.update_calendar_event_range(
-                &draft.event_id,
-                title,
-                desc,
-                parsed_date,
-                Some(parsed_end_date),
-                parsed_start,
-                parsed_end,
-                draft.all_day,
-                enqueue,
-            );
+        let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
+        if crate::ui::apply_event_draft_if_dirty(&mut app.cache, &draft, enqueue) {
             app.save_cache();
             app.trigger_all_syncs();
-            keep_open = false;
         }
+        keep_open = false;
     } else if delete_clicked {
         let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
         app.cache.delete_calendar_event(&draft.event_id, enqueue);
         app.save_cache();
         app.trigger_all_syncs();
         keep_open = false;
+    } else if !keep_open {
+        let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
+        if crate::ui::apply_event_draft_if_dirty(&mut app.cache, &draft, enqueue) {
+            app.save_cache();
+            app.trigger_all_syncs();
+        }
     }
 
     if keep_open {

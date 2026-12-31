@@ -1987,8 +1987,8 @@ fn render_unified_top_bar(
                                 )
                                 .clicked()
                             {
-                                if platform::has_saved_tokens() {
-                                    app.trigger_all_syncs();
+                                if platform::has_saved_tokens() || app.config.dav.enabled {
+                                    app.trigger_full_sync();
                                 } else if !app.config.ics_subscriptions.is_empty() {
                                     app.trigger_ics_sync();
                                 } else {
@@ -2683,7 +2683,7 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
                     .clicked()
                         && !busy
                     {
-                        app.trigger_all_syncs();
+                        app.trigger_full_sync();
                     }
                 } else if accent_button(
                     ui,

@@ -1063,14 +1063,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                         });
                                     });
                                 if ev_clicked || ev_frame.response.interact(Sense::click()).clicked() {
-                                    app.edit_draft = None;
-                                    if is_ics {
-                                        app.event_edit_draft = None;
-                                        app.readonly_event_detail = Some(ev.clone());
-                                    } else {
-                                        app.readonly_event_detail = None;
-                                        app.event_edit_draft = Some(EventEditDraft::from_event(&ev));
-                                    }
+                                    app.open_event_detail(&ev);
                                 }
                                 ui.add_space(5.0);
                             }
@@ -1571,14 +1564,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                         });
                                     });
                                 if clicked || wf.response.interact(Sense::click()).clicked() {
-                                    app.edit_draft = None;
-                                    if is_ics {
-                                        app.event_edit_draft = None;
-                                        app.readonly_event_detail = Some(ev.clone());
-                                    } else {
-                                        app.readonly_event_detail = None;
-                                        app.event_edit_draft = Some(EventEditDraft::from_event(&ev));
-                                    }
+                                    app.open_event_detail(&ev);
                                 }
                                 ui.add_space(4.0);
                             }
@@ -1789,7 +1775,6 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                             );
                             for ev in &all_day_events {
                                 let col = app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
-                                let is_ics = ev.id.starts_with("ics:") || ev.calendar_id.starts_with("ics:");
                                 let chip_lbl = if let Some(span) = ev.day_span_label(sel, i18n.is_zh()) {
                                     format!("{} · {span}", ev.summary)
                                 } else {
@@ -1808,14 +1793,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                 )
                                 .clicked()
                                 {
-                                    app.edit_draft = None;
-                                    if is_ics {
-                                        app.event_edit_draft = None;
-                                        app.readonly_event_detail = Some((*ev).clone());
-                                    } else {
-                                        app.readonly_event_detail = None;
-                                        app.event_edit_draft = Some(EventEditDraft::from_event(ev));
-                                    }
+                                    app.open_event_detail(ev);
                                 }
                             }
                         });
@@ -1945,7 +1923,6 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                             for (idx, s_min, e_min, lane) in placements {
                                 let ev = timed_events[idx];
                                 let col = app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
-                                let is_ics = ev.id.starts_with("ics:") || ev.calendar_id.starts_with("ics:");
                                 let top_y = canvas_rect.top() + (s_min as f32 / 60.0) * hour_h + 1.0;
                                 let h_px = (((e_min - s_min) as f32 / 60.0) * hour_h - 2.0).max(24.0);
                                 let lane_w = track_w / total_lanes as f32;
@@ -2043,14 +2020,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
 
                                 if ev_resp.clicked() && !clicked_any_event {
                                     clicked_any_event = true;
-                                    app.edit_draft = None;
-                                    if is_ics {
-                                        app.event_edit_draft = None;
-                                        app.readonly_event_detail = Some(ev.clone());
-                                    } else {
-                                        app.readonly_event_detail = None;
-                                        app.event_edit_draft = Some(EventEditDraft::from_event(ev));
-                                    }
+                                    app.open_event_detail(ev);
                                 }
                             }
 

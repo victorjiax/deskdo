@@ -41,7 +41,11 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
 
         let mut start_drag = false;
         let frame_bg = p.card_bg;
-        let accent = if app.pomodoro.is_break {
+        let completion_pending =
+            app.pomodoro_modal == crate::ui::PomodoroModalMode::CompleteSession;
+        let accent = if completion_pending {
+            p.success
+        } else if app.pomodoro.is_break {
             p.sky()
         } else {
             p.accent
@@ -52,9 +56,9 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                 egui::Frame::NONE
                     .fill(frame_bg)
                     .stroke(Stroke::new(
-                        1.2_f32,
-                        if app.pomodoro.running {
-                            Palette::with_alpha(accent, 0.70)
+                        if completion_pending { 1.6_f32 } else { 1.2_f32 },
+                        if completion_pending || app.pomodoro.running {
+                            Palette::with_alpha(accent, 0.78)
                         } else {
                             p.hairline
                         },
@@ -73,7 +77,7 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                 if bg_resp.drag_started_by(egui::PointerButton::Primary) {
                     start_drag = true;
                 }
-                if bg_resp.double_clicked() {
+                if (completion_pending && bg_resp.clicked()) || bg_resp.double_clicked() {
                     app.active_tab = MainTab::Focus;
                     app.show_and_focus_main(ctx);
                 }
@@ -88,8 +92,12 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                         app.pomodoro.focus_minutes
                     } * 60)
                         .max(1);
-                    let progress = 1.0
-                        - (app.pomodoro.remaining_secs as f32 / total_secs as f32).clamp(0.0, 1.0);
+                    let progress = if completion_pending {
+                        1.0
+                    } else {
+                        1.0 - (app.pomodoro.remaining_secs as f32 / total_secs as f32)
+                            .clamp(0.0, 1.0)
+                    };
                     let (ring_rect, ring_resp) =
                         ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
                     let c = ring_rect.center();
@@ -99,7 +107,8 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                         r,
                         Stroke::new(2.8_f32, Palette::with_alpha(p.hairline, 0.9)),
                     );
-                    let segs = ((progress * 36.0).round() as usize).max(usize::from(app.pomodoro.running));
+                    let segs = ((progress * 36.0).round() as usize)
+                        .max(usize::from(app.pomodoro.running || completion_pending));
                     if segs > 0 {
                         let pts: Vec<Pos2> = (0..=segs)
                             .map(|k| {
@@ -113,27 +122,40 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                     paint_icon(
                         ui.painter(),
                         Rect::from_center_size(c, Vec2::splat(11.0)),
-                        if app.pomodoro.running {
+                        if completion_pending {
+                            Icon::Check
+                        } else if app.pomodoro.running {
                             Icon::Pause
                         } else {
                             Icon::Play
                         },
-                        if ring_resp.hovered() { accent } else { p.text },
+                        if completion_pending || ring_resp.hovered() {
+                            accent
+                        } else {
+                            p.text
+                        },
                     );
                     if ring_resp.hovered() {
                         mctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if ring_resp
-                        .on_hover_text(if app.pomodoro.running {
+                        .on_hover_text(if completion_pending {
+                            i18n.pick("打开主窗口记录本次专注", "Open main window to log focus session")
+                        } else if app.pomodoro.running {
                             i18n.pick("暂停专注", "Pause")
                         } else {
                             i18n.pick("开始专注", "Start Focus")
                         })
                         .clicked()
                     {
-                        app.pomodoro.toggle();
-                        app.sync_tray_tooltip();
-                        ctx.request_repaint();
+                        if completion_pending {
+                            app.active_tab = MainTab::Focus;
+                            app.show_and_focus_main(ctx);
+                        } else {
+                            app.pomodoro.toggle();
+                            app.sync_tray_tooltip();
+                            ctx.request_repaint();
+                        }
                     }
 
                     // 2. Live countdown + active task title (naturally pixel-truncated for both CJK & English)
@@ -147,9 +169,15 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                                 RichText::new(app.pomodoro.formatted())
                                     .size(16.0)
                                     .strong()
-                                    .color(if app.pomodoro.running { accent } else { p.text }),
+                                    .color(if completion_pending || app.pomodoro.running {
+                                        accent
+                                    } else {
+                                        p.text
+                                    }),
                             );
-                            let phase = if app.pomodoro.is_break {
+                            let phase = if completion_pending {
+                                i18n.pick("完成", "Done")
+                            } else if app.pomodoro.is_break {
                                 i18n.pick("休息", "Break")
                             } else if app.pomodoro.running {
                                 i18n.pick("专注", "Focus")
@@ -172,14 +200,21 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                                 accent,
                             );
                         });
-                        let subtitle = app
-                            .pomodoro
-                            .task_title
-                            .as_deref()
-                            .unwrap_or_else(|| i18n.pick("双击打开专注视图", "Double-click for Focus"));
+                        let subtitle = if completion_pending {
+                            i18n.pick("已完成 · 点此记录", "Done · Click to log")
+                        } else {
+                            app.pomodoro
+                                .task_title
+                                .as_deref()
+                                .unwrap_or_else(|| i18n.pick("双击打开专注视图", "Double-click for Focus"))
+                        };
                         ui.add(
-                            egui::Label::new(RichText::new(subtitle).size(11.5).color(p.muted))
-                                .truncate(),
+                            egui::Label::new(
+                                RichText::new(subtitle)
+                                    .size(11.5)
+                                    .color(if completion_pending { accent } else { p.muted }),
+                            )
+                            .truncate(),
                         );
                     });
 
@@ -202,9 +237,13 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                             ui,
                             Icon::ExternalLink,
                             22.0,
-                            p.muted,
+                            if completion_pending { accent } else { p.muted },
                             p.card_hover,
-                            i18n.pick("打开专注工作台", "Open Focus View"),
+                            if completion_pending {
+                                i18n.pick("打开主窗口记录专注", "Open to Log Session")
+                            } else {
+                                i18n.pick("打开专注工作台", "Open Focus View")
+                            },
                         )
                         .clicked()
                         {

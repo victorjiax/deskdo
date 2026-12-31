@@ -200,9 +200,29 @@ fn release_info_from_api(api: GhReleaseApi, current_version: &str) -> ReleaseInf
     }
 }
 
+/// Builds a deduplicated ordered list of GitHub proxy mirrors to try when proxy acceleration is enabled.
+/// Returns an empty list when `preferred` is blank (respecting user opt-out of proxy mirrors).
+pub fn build_update_proxy_candidates(preferred: &str) -> Vec<String> {
+    let pref = preferred.trim();
+    if pref.is_empty() {
+        return Vec::new();
+    }
+    let norm = |s: &str| s.trim().trim_end_matches('/').to_ascii_lowercase();
+    let mut out = vec![pref.to_string()];
+    let mut seen = vec![norm(pref)];
+    for &fallback in FALLBACK_GITHUB_PROXIES {
+        let key = norm(fallback);
+        if !seen.contains(&key) {
+            seen.push(key);
+            out.push(fallback.to_string());
+        }
+    }
+    out
+}
+
 /// Checks GitHub Releases for the latest DeskDo version.
-/// Tries direct GitHub API first; if unreachable (e.g., restricted network) and a GitHub
-/// proxy prefix is configured, automatically falls back through the proxy.
+/// Tries direct GitHub API first (8s timeout); if unreachable (e.g., restricted network) and a GitHub
+/// proxy prefix is configured, automatically falls back across the configured proxy and built-in mirrors.
 pub async fn check_latest_release(
     http: &Client,
     github_proxy_url: &str,
@@ -215,7 +235,7 @@ pub async fn check_latest_release(
     match http
         .get(&api_url)
         .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(8))
         .send()
         .await
     {
@@ -227,15 +247,15 @@ pub async fn check_latest_release(
         Err(e) => errors.push(format!("GitHub API: {e}")),
     }
 
-    // 2. Fallback via configured GitHub proxy URL (if any)
-    let proxy = github_proxy_url.trim();
-    if !proxy.is_empty() {
+    // 2. Fallback across configured GitHub proxy URL + built-in mirrors (if enabled)
+    let latest_page = format!("https://github.com/{GITHUB_REPO}/releases/latest");
+    for proxy in build_update_proxy_candidates(github_proxy_url) {
         // 2a. Try proxied GitHub API (some custom Cloudflare workers support api.github.com)
-        let proxied_api = apply_github_proxy(&api_url, proxy);
+        let proxied_api = apply_github_proxy(&api_url, &proxy);
         if let Ok(resp) = http
             .get(&proxied_api)
             .header("Accept", "application/vnd.github+json")
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(8))
             .send()
             .await
         {
@@ -247,11 +267,10 @@ pub async fn check_latest_release(
         }
 
         // 2b. Try proxied github.com/releases/latest page/redirect to extract latest tag
-        let latest_page = format!("https://github.com/{GITHUB_REPO}/releases/latest");
-        let proxied_page = apply_github_proxy(&latest_page, proxy);
+        let proxied_page = apply_github_proxy(&latest_page, &proxy);
         match http
             .get(&proxied_page)
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(8))
             .send()
             .await
         {
@@ -275,10 +294,10 @@ pub async fn check_latest_release(
                         is_newer,
                     });
                 }
-                errors.push("Proxy page did not contain a valid release tag".to_string());
+                errors.push(format!("Proxy {proxy}: no release tag"));
             }
-            Ok(resp) => errors.push(format!("Proxy page HTTP {}", resp.status().as_u16())),
-            Err(e) => errors.push(format!("Proxy page: {e}")),
+            Ok(resp) => errors.push(format!("Proxy {proxy} HTTP {}", resp.status().as_u16())),
+            Err(e) => errors.push(format!("Proxy {proxy}: {e}")),
         }
     }
 

@@ -51,6 +51,11 @@ const WM_APP_UPDATE_HOTKEYS: u32 = WM_APP + 14;
 const WM_APP_SET_CLOCK_HOOK: u32 = WM_APP + 15;
 const WM_APP_TOGGLE_FLYOUT: u32 = WM_APP + 16;
 const WM_APP_SYNC_TASKBAR_PILL: u32 = WM_APP + 17;
+const NIN_BALLOONUSERCLICK: u32 = 0x0405;
+const WM_DISPLAYCHANGE: u32 = 0x007E;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMRESUMESUSPEND: usize = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 
 const HOTKEY_QUICK_ADD: i32 = 1001;
 const HOTKEY_TOGGLE_MAIN: i32 = 1002;
@@ -1100,7 +1105,7 @@ unsafe extern "system" fn tray_wnd_proc(
                         emit_event(PlatformEvent::TrayOpenMain);
                     }
                 }
-                WM_LBUTTONDBLCLK => {
+                WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => {
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
                     let _ = restore_and_focus_main_window();
                     emit_event(PlatformEvent::TrayOpenMain);
@@ -1108,6 +1113,20 @@ unsafe extern "system" fn tray_wnd_proc(
                 WM_RBUTTONUP => show_tray_context_menu(hwnd),
                 _ => {}
             }
+            0
+        }
+        WM_POWERBROADCAST => {
+            if wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND {
+                tracing::info!("Windows power resume received — triggering rollover & sync");
+                emit_event(PlatformEvent::SystemPowerResumed);
+            }
+            1
+        }
+        WM_DISPLAYCHANGE => {
+            tracing::info!("Windows display change received — refreshing taskbar pill & clamping widgets");
+            super::taskbar_embed::mark_pill_dirty_on_display_change();
+            super::taskbar_embed::sync_embedded_pill_on_tray_thread();
+            emit_event(PlatformEvent::DisplayChanged);
             0
         }
         WM_COMMAND => {

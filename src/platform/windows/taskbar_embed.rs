@@ -88,6 +88,16 @@ pub fn store_latest_state(state: &EmbeddedTaskbarState) {
     }
 }
 
+/// Invalidates cached taskbar pill rect & paint buffer after a monitor/DPI change.
+pub fn mark_pill_dirty_on_display_change() {
+    if let Some(lock) = LAST_LAYOUT.get() {
+        if let Ok(mut g) = lock.lock() {
+            *g = (0, 0, 0, 0, 0);
+        }
+    }
+    PILL_PAINT_DIRTY.store(true, Ordering::Release);
+}
+
 fn current_state() -> Option<EmbeddedTaskbarState> {
     PILL_STATE.get().and_then(|m| m.lock().ok().map(|g| g.clone()))
 }

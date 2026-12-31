@@ -40,6 +40,7 @@ pub enum SettingsTab {
     Data,
 }
 
+#[derive(Clone)]
 pub struct TaskEditDraft {
     pub task_id: String,
     pub list_id: String,
@@ -53,6 +54,7 @@ pub struct TaskEditDraft {
     pub estimate_minutes: Option<u32>,
 }
 
+#[derive(Clone)]
 pub struct EventEditDraft {
     pub event_id: String,
     pub summary: String,
@@ -276,6 +278,12 @@ pub struct DeskDoApp {
     pub update_state: crate::updater::UpdateState,
     pub update_banner_dismissed: bool,
     pub last_auto_update_check: Option<Instant>,
+
+    // Debounced mutation sync, short-backoff retry, and 30s cached Win32 taskbar dark mode
+    pub pending_mutation_sync_at: Option<Instant>,
+    pub sync_retry_attempts: u32,
+    pub next_sync_retry_at: Option<Instant>,
+    pub cached_taskbar_dark: Option<(bool, Instant)>,
 
     // Offline interop import path input (todo.txt / CSV / .ics)
     pub interop_import_path: String,
@@ -555,6 +563,10 @@ impl DeskDoApp {
             update_state: crate::updater::UpdateState::Idle,
             update_banner_dismissed: false,
             last_auto_update_check: None,
+            pending_mutation_sync_at: None,
+            sync_retry_attempts: 0,
+            next_sync_retry_at: None,
+            cached_taskbar_dark: None,
             interop_import_path: String::new(),
         };
         if let Some(msg) = fallback_notice {
@@ -580,7 +592,7 @@ impl DeskDoApp {
 
         let (cid, _) = app.effective_google_credentials();
         if platform::has_saved_tokens() && !cid.is_empty() {
-            app.trigger_sync();
+            app.trigger_google_sync_now();
         }
         if !app.config.ics_subscriptions.is_empty() {
             app.trigger_ics_sync();
@@ -686,14 +698,101 @@ impl DeskDoApp {
         }
     }
 
-    /// Clean, guaranteed exit: flushes config & cache, immediately removes the Windows
-    /// system tray icon & hotkeys (zero ghost tray icon), and terminates the process cleanly.
+    /// Clean, guaranteed exit: auto-saves dirty drawers, flushes config & cache, removes the
+    /// Windows system tray icon & hotkeys (zero ghost tray icon), and exits cleanly.
     pub fn quit_cleanly(&mut self) -> ! {
         self.should_quit = true;
+        self.flush_active_drawers();
         self.save_config();
         self.save_cache();
         platform::cleanup_platform_services();
         std::process::exit(0);
+    }
+
+    /// Returns Windows taskbar dark-mode status cached for 30s (avoids per-frame registry reads).
+    pub fn cached_taskbar_dark_mode(&mut self) -> bool {
+        if let Some((val, at)) = self.cached_taskbar_dark {
+            if at.elapsed() < StdDuration::from_secs(30) {
+                return val;
+            }
+        }
+        let val = platform::detect_taskbar_dark_mode();
+        self.cached_taskbar_dark = Some((val, Instant::now()));
+        val
+    }
+
+    /// Re-clamps all desktop widgets & mini Pomodoro onto the current visible virtual desktop
+    /// after a monitor disconnect, resolution change, or DPI change.
+    pub fn clamp_widgets_to_visible_displays(&mut self, ctx: &egui::Context) {
+        let (wx, wy, ww, wh) =
+            platform::primary_work_area_logical().unwrap_or((0.0, 0.0, 1280.0, 760.0));
+        let primary_rect = (wx, wy, wx + ww, wy + wh);
+        let virtual_bounds = platform::virtual_desktop_bounds_logical();
+        let mut changed = false;
+
+        let new_wpos = platform::clamp_widget_pos_to_screen(
+            self.config.widget.pos,
+            self.config.widget.size,
+            virtual_bounds,
+            primary_rect,
+        );
+        if (new_wpos[0] - self.config.widget.pos[0]).abs() > 2.0
+            || (new_wpos[1] - self.config.widget.pos[1]).abs() > 2.0
+        {
+            self.config.widget.pos = new_wpos;
+            self.widget_boot_pos = new_wpos;
+            changed = true;
+            if self.config.widget.enabled {
+                ctx.send_viewport_cmd_to(
+                    egui::ViewportId::from_hash_of("deskdo_desktop_widget"),
+                    egui::ViewportCommand::OuterPosition(egui::Pos2::new(new_wpos[0], new_wpos[1])),
+                );
+            }
+        }
+
+        let new_qpos = platform::clamp_widget_pos_to_screen(
+            self.config.quadrant_widget.pos,
+            self.config.quadrant_widget.size,
+            virtual_bounds,
+            primary_rect,
+        );
+        if (new_qpos[0] - self.config.quadrant_widget.pos[0]).abs() > 2.0
+            || (new_qpos[1] - self.config.quadrant_widget.pos[1]).abs() > 2.0
+        {
+            self.config.quadrant_widget.pos = new_qpos;
+            self.quadrant_boot_pos = new_qpos;
+            changed = true;
+            if self.config.quadrant_widget.enabled {
+                ctx.send_viewport_cmd_to(
+                    egui::ViewportId::from_hash_of("deskdo_quadrant_widget"),
+                    egui::ViewportCommand::OuterPosition(egui::Pos2::new(new_qpos[0], new_qpos[1])),
+                );
+            }
+        }
+
+        let new_mpos = platform::clamp_widget_pos_to_screen(
+            self.config.mini_pomodoro_pos,
+            [262.0, 58.0],
+            virtual_bounds,
+            primary_rect,
+        );
+        if (new_mpos[0] - self.config.mini_pomodoro_pos[0]).abs() > 2.0
+            || (new_mpos[1] - self.config.mini_pomodoro_pos[1]).abs() > 2.0
+        {
+            self.config.mini_pomodoro_pos = new_mpos;
+            self.mini_pomodoro_boot_pos = new_mpos;
+            changed = true;
+            if self.config.show_mini_pomodoro_widget {
+                ctx.send_viewport_cmd_to(
+                    egui::ViewportId::from_hash_of("deskdo_mini_pomodoro_bar"),
+                    egui::ViewportCommand::OuterPosition(egui::Pos2::new(new_mpos[0], new_mpos[1])),
+                );
+            }
+        }
+
+        if changed {
+            self.save_config();
+        }
     }
 
     pub fn save_recovered_google_credentials(&mut self, id: String, secret: String) {
@@ -1078,40 +1177,53 @@ impl DeskDoApp {
         });
     }
 
-    pub fn trigger_sync(&mut self) {
-        if !platform::has_saved_tokens() {
-            return;
+    /// Immediately dispatches a Google Tasks/Calendar sync (+ WebDAV if enabled) WITHOUT
+    /// redundantly re-downloading read-only `.ics` feeds.
+    pub fn trigger_google_sync_now(&mut self) {
+        self.pending_mutation_sync_at = None;
+        self.next_sync_retry_at = None;
+        if platform::has_saved_tokens() {
+            if self.effective_google_credentials().0.is_empty()
+                && !self.try_auto_recover_google_credentials()
+            {
+                let msg = self
+                    .i18n()
+                    .pick(
+                        "检测到已登录令牌，但缺少 OAuth Client ID：请在「设置 → 账号与同步」导入或粘贴 client_secret.json。",
+                        "Saved Google token found, but OAuth Client ID is missing. Import or paste client_secret.json in Settings.",
+                    )
+                    .to_string();
+                self.sync_status = SyncStatus::Error(msg.clone());
+                self.set_banner(msg);
+                self.show_settings = true;
+                self.settings_tab = SettingsTab::Account;
+                self.show_oauth_wizard = true;
+                return;
+            }
+            let ctx = self.build_sync_context();
+            let today = Local::now().date_naive();
+            let min_d = (today - chrono::Duration::days(90))
+                .min(ctx.anchor_date - chrono::Duration::days(60));
+            let max_d = (today + chrono::Duration::days(365))
+                .max(ctx.anchor_date + chrono::Duration::days(120));
+            self.synced_date_window = Some((min_d, max_d));
+            let _ = self.sync_tx.send(SyncCommand::SyncNow(ctx));
         }
-        if self.effective_google_credentials().0.is_empty()
-            && !self.try_auto_recover_google_credentials()
-        {
-            let msg = self
-                .i18n()
-                .pick(
-                    "检测到已登录令牌，但缺少 OAuth Client ID：请在「设置 → 账号与同步」导入或粘贴 client_secret.json。",
-                    "Saved Google token found, but OAuth Client ID is missing. Import or paste client_secret.json in Settings.",
-                )
-                .to_string();
-            self.sync_status = SyncStatus::Error(msg.clone());
-            self.set_banner(msg);
-            self.show_settings = true;
-            self.settings_tab = SettingsTab::Account;
-            self.show_oauth_wizard = true;
-            return;
-        }
-        let ctx = self.build_sync_context();
-        let today = Local::now().date_naive();
-        let min_d = (today - chrono::Duration::days(90))
-            .min(ctx.anchor_date - chrono::Duration::days(60));
-        let max_d = (today + chrono::Duration::days(365))
-            .max(ctx.anchor_date + chrono::Duration::days(120));
-        self.synced_date_window = Some((min_d, max_d));
-        let _ = self.sync_tx.send(SyncCommand::SyncNow(ctx));
-        self.trigger_ics_sync();
         if self.config.dav.enabled {
             self.trigger_dav_sync();
         }
         self.last_auto_sync = Instant::now();
+    }
+
+    /// Schedules a coalesced (600ms debounce) cloud push after a client-side mutation
+    /// (add/edit/complete/delete). Never re-downloads read-only `.ics` feeds on every click!
+    pub fn trigger_sync(&mut self) {
+        if !platform::has_saved_tokens() && !self.config.dav.enabled {
+            return;
+        }
+        self.sync_retry_attempts = 0;
+        self.next_sync_retry_at = None;
+        self.pending_mutation_sync_at = Some(Instant::now() + StdDuration::from_millis(600));
     }
 
     /// Triggers a remote sync only when the user navigates near or beyond the currently cached
@@ -1129,7 +1241,7 @@ impl DeskDoApp {
         let safe_min = min_d + chrono::Duration::days(15);
         let safe_max = max_d - chrono::Duration::days(30);
         if target_date < safe_min || target_date > safe_max {
-            self.trigger_sync();
+            self.trigger_google_sync_now();
         }
     }
 
@@ -1152,15 +1264,19 @@ impl DeskDoApp {
         });
     }
 
-    /// Triggers Google Tasks/Calendar + subscribed ICS feeds + WebDAV/CalDAV together.
+    /// Schedules a debounced client-mutation sync (Google Tasks/Calendar + WebDAV/CalDAV, no redundant ICS pull).
     pub fn trigger_all_syncs(&mut self) {
-        if platform::has_saved_tokens() {
-            self.trigger_sync();
-        } else {
+        self.trigger_sync();
+    }
+
+    /// Immediately runs a complete refresh across Google Tasks/Calendar, subscribed `.ics` feeds, and WebDAV/CalDAV.
+    /// Used by manual Sync Now buttons, `Ctrl+R`, 30-min periodic sync, and system power resume.
+    pub fn trigger_full_sync(&mut self) {
+        self.sync_retry_attempts = 0;
+        self.next_sync_retry_at = None;
+        self.trigger_google_sync_now();
+        if !self.config.ics_subscriptions.is_empty() {
             self.trigger_ics_sync();
-            if self.config.dav.enabled {
-                self.trigger_dav_sync();
-            }
         }
     }
 
@@ -1471,9 +1587,35 @@ impl DeskDoApp {
         }
     }
 
-    /// Opens the right Task Detail Drawer for `task`, optionally syncing the left sidebar
-    /// to the task's parent list when `config.link_task_open_to_list` is enabled.
+    /// Auto-saves any unsaved changes in the active Task or Event Detail Drawer before switching
+    /// items, closing with `×`/`Esc`, or exiting the app — so edits are never silently lost.
+    pub fn flush_active_drawers(&mut self) {
+        let mut saved_any = false;
+        if let Some(draft) = self.edit_draft.clone() {
+            let enqueue = platform::has_saved_tokens();
+            if apply_task_draft_if_dirty(&mut self.cache, &draft, enqueue) {
+                saved_any = true;
+            }
+        }
+        if let Some(draft) = self.event_edit_draft.clone() {
+            let enqueue = platform::has_saved_tokens() && !self.config.calendar_read_only;
+            if apply_event_draft_if_dirty(&mut self.cache, &draft, enqueue) {
+                saved_any = true;
+            }
+        }
+        if saved_any {
+            self.save_cache();
+            self.trigger_all_syncs();
+        }
+    }
+
+    /// Opens the right Task Detail Drawer for `task`, auto-saving any dirty draft first and
+    /// optionally syncing the left sidebar to the task's parent list.
     pub fn open_task_detail(&mut self, task: &crate::model::TaskItem) {
+        if self.edit_draft.as_ref().is_some_and(|d| d.task_id == task.id) {
+            return;
+        }
+        self.flush_active_drawers();
         self.event_edit_draft = None;
         self.readonly_event_detail = None;
         self.edit_draft = Some(TaskEditDraft::from_task(task));
@@ -1481,6 +1623,27 @@ impl DeskDoApp {
         if self.config.link_task_open_to_list {
             let target = SidebarFilter::List(task.list_id.clone());
             self.set_sidebar_filter(target);
+        }
+    }
+
+    /// Opens the Event Detail Drawer (editable or read-only ICS), auto-saving any dirty draft first.
+    pub fn open_event_detail(&mut self, ev: &CalendarEvent) {
+        if self
+            .event_edit_draft
+            .as_ref()
+            .is_some_and(|d| d.event_id == ev.id)
+        {
+            return;
+        }
+        self.flush_active_drawers();
+        self.edit_draft = None;
+        let is_ics = ev.id.starts_with("ics:") || ev.calendar_id.starts_with("ics:");
+        if is_ics {
+            self.event_edit_draft = None;
+            self.readonly_event_detail = Some(ev.clone());
+        } else {
+            self.readonly_event_detail = None;
+            self.event_edit_draft = Some(EventEditDraft::from_event(ev));
         }
     }
 
@@ -1789,15 +1952,7 @@ impl DeskDoApp {
         self.main_calendar_month =
             NaiveDate::from_ymd_opt(ev.start_date.year(), ev.start_date.month(), 1)
                 .unwrap_or(ev.start_date);
-        self.edit_draft = None;
-        let is_ics = ev.id.starts_with("ics:") || ev.calendar_id.starts_with("ics:");
-        if is_ics {
-            self.event_edit_draft = None;
-            self.readonly_event_detail = Some(ev.clone());
-        } else {
-            self.readonly_event_detail = None;
-            self.event_edit_draft = Some(EventEditDraft::from_event(ev));
-        }
+        self.open_event_detail(ev);
         self.show_and_focus_main(ctx);
     }
 
@@ -1846,8 +2001,11 @@ impl DeskDoApp {
 
         let mut fired: Vec<(String, String, String)> = Vec::new();
 
-        for ev in &self.cache.events {
-            if ev.all_day || ev.start_date != today {
+        for ev in self.cache.all_events() {
+            if ev.all_day
+                || !ev.occurs_on(today)
+                || self.config.hidden_calendar_ids.contains(&ev.calendar_id)
+            {
                 continue;
             }
             let Some(st) = ev.start_time else { continue };
@@ -2069,8 +2227,18 @@ impl DeskDoApp {
                             ));
                         }
                     }
-                    if has_in_flight {
-                        self.trigger_sync();
+                    if self.cache.pending_ops.is_empty() {
+                        self.sync_retry_attempts = 0;
+                        self.next_sync_retry_at = None;
+                    } else if has_in_flight {
+                        self.sync_retry_attempts = 0;
+                        self.next_sync_retry_at = None;
+                        self.trigger_google_sync_now();
+                    } else if let Some(delay) =
+                        crate::google::sync::next_pending_op_retry_delay_secs(self.sync_retry_attempts)
+                    {
+                        self.sync_retry_attempts = self.sync_retry_attempts.saturating_add(1);
+                        self.next_sync_retry_at = Some(Instant::now() + StdDuration::from_secs(delay));
                     }
                 }
                 SyncEvent::IcsSynced { events, warning } => {
@@ -2228,10 +2396,28 @@ impl DeskDoApp {
                 SyncEvent::Offline(msg) => {
                     self.sync_status = SyncStatus::Offline(msg.clone());
                     self.set_banner(msg);
+                    if !self.cache.pending_ops.is_empty() {
+                        if let Some(delay) = crate::google::sync::next_pending_op_retry_delay_secs(
+                            self.sync_retry_attempts,
+                        ) {
+                            self.sync_retry_attempts = self.sync_retry_attempts.saturating_add(1);
+                            self.next_sync_retry_at =
+                                Some(Instant::now() + StdDuration::from_secs(delay));
+                        }
+                    }
                 }
                 SyncEvent::SyncFailed(msg) => {
                     self.sync_status = SyncStatus::Error(msg.clone());
                     self.set_banner(msg);
+                    if !self.cache.pending_ops.is_empty() {
+                        if let Some(delay) = crate::google::sync::next_pending_op_retry_delay_secs(
+                            self.sync_retry_attempts,
+                        ) {
+                            self.sync_retry_attempts = self.sync_retry_attempts.saturating_add(1);
+                            self.next_sync_retry_at =
+                                Some(Instant::now() + StdDuration::from_secs(delay));
+                        }
+                    }
                 }
             }
         }
@@ -2357,7 +2543,7 @@ impl DeskDoApp {
                     self.pomodoro.toggle();
                     self.sync_tray_tooltip();
                 }
-                PlatformEvent::TraySyncNow => self.trigger_all_syncs(),
+                PlatformEvent::TraySyncNow => self.trigger_full_sync(),
                 PlatformEvent::TrayQuit => {
                     tracing::info!("Clean quit requested from tray");
                     self.quit_cleanly();
@@ -2369,6 +2555,36 @@ impl DeskDoApp {
                     self.widget_style_applied = false;
                     self.quadrant_widget_style_applied = false;
                     self.mini_pomodoro_style_applied = false;
+                }
+                PlatformEvent::SystemPowerResumed => {
+                    tracing::info!("System resumed from sleep/hibernate — refreshing dates, weather & sync");
+                    self.cached_taskbar_dark = None;
+                    let cur_day = Local::now().date_naive();
+                    if cur_day != self.last_reminder_day {
+                        let prev_day = self.last_reminder_day;
+                        self.last_reminder_day = cur_day;
+                        self.notified_reminders.clear();
+                        self.advance_dates_on_day_rollover(prev_day, cur_day);
+                    }
+                    self.sync_tray_tooltip();
+                    if self.config.weather.enabled {
+                        self.trigger_weather_refresh();
+                    }
+                    if (platform::has_saved_tokens()
+                        && !self.effective_google_credentials().0.is_empty())
+                        || self.config.dav.enabled
+                        || !self.config.ics_subscriptions.is_empty()
+                    {
+                        self.trigger_full_sync();
+                    }
+                    ctx.request_repaint();
+                }
+                PlatformEvent::DisplayChanged => {
+                    tracing::info!("Display topology or DPI changed — re-clamping widgets & taskbar pill");
+                    self.cached_taskbar_dark = None;
+                    self.last_embedded_capsule_state = None;
+                    self.clamp_widgets_to_visible_displays(ctx);
+                    ctx.request_repaint();
                 }
             }
         }
@@ -2494,7 +2710,7 @@ impl DeskDoApp {
             self.active_tab = MainTab::Focus;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::R)) {
-            self.trigger_all_syncs();
+            self.trigger_full_sync();
         }
         if self.pending_undo.is_some()
             && !ctx.wants_keyboard_input()
@@ -2529,8 +2745,10 @@ impl DeskDoApp {
             } else if self.readonly_event_detail.is_some() {
                 self.readonly_event_detail = None;
             } else if self.event_edit_draft.is_some() {
+                self.flush_active_drawers();
                 self.event_edit_draft = None;
             } else if self.edit_draft.is_some() {
+                self.flush_active_drawers();
                 self.edit_draft = None;
             } else if self.batch_select_mode || !self.selected_task_ids.is_empty() {
                 self.batch_select_mode = false;
@@ -2630,6 +2848,163 @@ impl DeskDoApp {
         };
         self.set_banner(msg);
     }
+}
+
+/// Applies modified fields from `draft` to `cache` only when at least one field actually changed,
+/// returning `true` if `cache` was mutated (so simply inspecting & closing a task never triggers sync).
+pub fn apply_task_draft_if_dirty(
+    cache: &mut CachedData,
+    draft: &TaskEditDraft,
+    enqueue: bool,
+) -> bool {
+    let Some(existing) = cache
+        .tasks
+        .iter()
+        .find(|t| t.id == draft.task_id && !t.deleted)
+        .cloned()
+    else {
+        return false;
+    };
+    let title = draft.title.trim().to_string();
+    if title.is_empty() {
+        return false;
+    }
+    let parsed_date = if draft.due_text.trim().is_empty() {
+        None
+    } else {
+        NaiveDate::parse_from_str(draft.due_text.trim(), "%Y-%m-%d")
+            .ok()
+            .or(existing.due_date)
+    };
+    let parsed_time = if draft.time_text.trim().is_empty() {
+        None
+    } else {
+        NaiveTime::parse_from_str(draft.time_text.trim(), "%H:%M")
+            .ok()
+            .or(existing.reminder_time)
+    };
+    let existing_notes_clean =
+        crate::storage::strip_metadata_from_notes(existing.notes.as_deref()).unwrap_or_default();
+    let existing_notes_opt = if existing_notes_clean.trim().is_empty() {
+        None
+    } else {
+        Some(existing_notes_clean)
+    };
+    let draft_notes_opt = if draft.notes.trim().is_empty() {
+        None
+    } else {
+        Some(draft.notes.clone())
+    };
+
+    let core_dirty = title != existing.title
+        || draft_notes_opt != existing_notes_opt
+        || parsed_date != existing.due_date
+        || parsed_time != existing.reminder_time
+        || draft.priority != existing.priority
+        || draft.quadrant != existing.quadrant;
+    let rec_dirty = draft.recurrence != existing.recurrence;
+    let est_dirty = draft.estimate_minutes != existing.estimate_minutes;
+    let list_dirty = draft.list_id != existing.list_id
+        && cache.task_lists.iter().any(|l| l.id == draft.list_id);
+
+    if !(core_dirty || rec_dirty || est_dirty || list_dirty) {
+        return false;
+    }
+
+    if core_dirty {
+        cache.update_task(
+            &draft.task_id,
+            title,
+            draft_notes_opt,
+            parsed_date,
+            parsed_time,
+            draft.priority,
+            draft.quadrant,
+            enqueue,
+        );
+    }
+    if rec_dirty {
+        cache.set_task_recurrence(&draft.task_id, draft.recurrence, enqueue);
+    }
+    if est_dirty {
+        cache.set_task_estimate(&draft.task_id, draft.estimate_minutes, enqueue);
+    }
+    if list_dirty {
+        cache.move_task_to_list(&draft.task_id, draft.list_id.clone(), enqueue);
+    }
+    true
+}
+
+/// Applies modified fields from `draft` to `cache` only when at least one field actually changed,
+/// returning `true` if `cache` was mutated (never triggers spurious sync on read-only inspection).
+pub fn apply_event_draft_if_dirty(
+    cache: &mut CachedData,
+    draft: &EventEditDraft,
+    enqueue: bool,
+) -> bool {
+    let Some(existing) = cache.events.iter().find(|e| e.id == draft.event_id).cloned() else {
+        return false;
+    };
+    let title = draft.summary.trim().to_string();
+    if title.is_empty() {
+        return false;
+    }
+    let parsed_date = NaiveDate::parse_from_str(draft.date_text.trim(), "%Y-%m-%d")
+        .unwrap_or(existing.start_date);
+    let parsed_end_date = NaiveDate::parse_from_str(draft.end_date_text.trim(), "%Y-%m-%d")
+        .ok()
+        .map(|d| d.max(parsed_date))
+        .unwrap_or_else(|| existing.end_date.max(parsed_date));
+    let parsed_start = if draft.all_day || draft.start_time_text.trim().is_empty() {
+        None
+    } else {
+        NaiveTime::parse_from_str(draft.start_time_text.trim(), "%H:%M")
+            .ok()
+            .or(existing.start_time)
+    };
+    let parsed_end = if draft.all_day || draft.end_time_text.trim().is_empty() {
+        None
+    } else {
+        NaiveTime::parse_from_str(draft.end_time_text.trim(), "%H:%M")
+            .ok()
+            .or(existing.end_time)
+    };
+    let draft_desc = if draft.description.trim().is_empty() {
+        None
+    } else {
+        Some(draft.description.clone())
+    };
+    let existing_desc = existing
+        .description
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let existing_end_date = existing.end_date.max(existing.start_date);
+
+    let dirty = title != existing.summary
+        || draft_desc != existing_desc
+        || parsed_date != existing.start_date
+        || parsed_end_date != existing_end_date
+        || draft.all_day != existing.all_day
+        || (!draft.all_day
+            && (parsed_start != existing.start_time || parsed_end != existing.end_time));
+
+    if !dirty {
+        return false;
+    }
+
+    cache.update_calendar_event_range(
+        &draft.event_id,
+        title,
+        draft_desc,
+        parsed_date,
+        Some(parsed_end_date),
+        parsed_start,
+        parsed_end,
+        draft.all_day,
+        enqueue,
+    );
+    true
 }
 
 pub fn parse_egui_shortcut(spec: &str) -> Option<(egui::Modifiers, egui::Key)> {
@@ -2793,14 +3168,44 @@ impl eframe::App for DeskDoApp {
             }
         }
 
+        // 1. Flush 600ms debounced client-mutation sync (coalesces rapid clicks/checks into 1 push)
+        if let Some(due_at) = self.pending_mutation_sync_at {
+            let now = Instant::now();
+            if now >= due_at {
+                self.pending_mutation_sync_at = None;
+                self.trigger_google_sync_now();
+            } else {
+                ctx.request_repaint_after(due_at.saturating_duration_since(now));
+            }
+        }
+
+        // 2. Short-backoff automatic retry (30s -> 120s -> 300s) when offline ops failed to push
+        if let Some(retry_at) = self.next_sync_retry_at {
+            if self.cache.pending_ops.is_empty() || !platform::has_saved_tokens() {
+                self.next_sync_retry_at = None;
+                self.sync_retry_attempts = 0;
+            } else {
+                let now = Instant::now();
+                if now >= retry_at && self.sync_status != SyncStatus::Syncing {
+                    self.next_sync_retry_at = None;
+                    self.trigger_google_sync_now();
+                } else if now < retry_at {
+                    let rem = retry_at.saturating_duration_since(now);
+                    ctx.request_repaint_after(rem.min(StdDuration::from_secs(30)));
+                }
+            }
+        }
+
+        // 3. Periodic full sync (default 30m: Google Tasks/Calendar + subscribed ICS + WebDAV/CalDAV)
         if self.config.auto_sync_interval_secs >= 30
             && self.sync_status == SyncStatus::Idle
             && self.last_auto_sync.elapsed()
                 >= StdDuration::from_secs(self.config.auto_sync_interval_secs)
             && ((platform::has_saved_tokens() && !self.effective_google_credentials().0.is_empty())
-                || self.config.dav.enabled)
+                || self.config.dav.enabled
+                || !self.config.ics_subscriptions.is_empty())
         {
-            self.trigger_all_syncs();
+            self.trigger_full_sync();
             self.last_auto_sync = Instant::now();
         }
 
@@ -2961,6 +3366,7 @@ impl eframe::App for DeskDoApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_active_drawers();
         self.save_config();
         self.save_cache();
         platform::cleanup_platform_services();

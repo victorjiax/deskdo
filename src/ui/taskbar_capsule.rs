@@ -144,6 +144,8 @@ pub fn sync_embedded_taskbar_capsule(app: &mut DeskDoApp, ctx: &egui::Context, p
     }
 
     let rot_secs = cfg.rotate_secs.clamp(3, 60);
+    let dock_left = cfg.dock == TaskbarCapsuleDock::TaskbarLeft;
+    let offset_x = cfg.offset_x;
     if slides.len() > 1
         && app.capsule_last_rotate.elapsed() >= StdDuration::from_secs(rot_secs)
     {
@@ -152,8 +154,8 @@ pub fn sync_embedded_taskbar_capsule(app: &mut DeskDoApp, ctx: &egui::Context, p
     }
     let current = &slides[app.capsule_ticker_index % slides.len()];
 
-    // Match Windows taskbar theme (`SystemUsesLightTheme`) rather than app theme!
-    let taskbar_dark = platform::detect_taskbar_dark_mode();
+    // Match Windows taskbar theme (`SystemUsesLightTheme`) via 30s cache (zero per-frame registry reads!)
+    let taskbar_dark = app.cached_taskbar_dark_mode();
     let (bg_rgb, border_rgb, text_rgb) = if taskbar_dark {
         ((36, 40, 48), (64, 70, 82), (240, 244, 249))
     } else {
@@ -162,8 +164,8 @@ pub fn sync_embedded_taskbar_capsule(app: &mut DeskDoApp, ctx: &egui::Context, p
 
     let state = EmbeddedTaskbarState {
         enabled: true,
-        dock_left: cfg.dock == TaskbarCapsuleDock::TaskbarLeft,
-        offset_x: cfg.offset_x,
+        dock_left,
+        offset_x,
         is_dark: taskbar_dark,
         is_zh: i18n.is_zh(),
         dot_rgb: c32_rgb(current.dot_color),

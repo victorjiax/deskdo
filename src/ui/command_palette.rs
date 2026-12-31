@@ -321,6 +321,99 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
     }
 
     let q = app.command_palette_query.trim().to_lowercase();
+    if !q.is_empty() {
+        // Live search across active tasks (up to 12 matches, zero persistent RAM)
+        let mut task_hits = 0usize;
+        for t in &app.cache.tasks {
+            if !t.is_active() {
+                continue;
+            }
+            let list_name = app
+                .cache
+                .task_lists
+                .iter()
+                .find(|l| l.id == t.list_id)
+                .map(|l| l.title.as_str())
+                .unwrap_or("");
+            let notes_clean =
+                crate::storage::strip_metadata_from_notes(t.notes.as_deref()).unwrap_or_default();
+            let matches = t.title.to_lowercase().contains(&q)
+                || notes_clean.to_lowercase().contains(&q)
+                || list_name.to_lowercase().contains(&q);
+            if matches {
+                let mut meta_parts: Vec<String> = Vec::new();
+                meta_parts.push(i18n.pick("待办", "Task").to_string());
+                if !list_name.is_empty() {
+                    meta_parts.push(list_name.to_string());
+                }
+                if let Some(d) = t.due_date {
+                    meta_parts.push(d.format("%m-%d").to_string());
+                }
+                if let Some(tm) = t.reminder_time {
+                    meta_parts.push(tm.format("%H:%M").to_string());
+                }
+                items.push(CommandItem {
+                    id: format!("task:{}", t.id),
+                    icon: Icon::Check,
+                    title: t.title.clone(),
+                    subtitle: meta_parts.join(" · "),
+                    shortcut: t.quadrant.code().to_string(),
+                    keywords: format!("{} {}", t.title.to_lowercase(), notes_clean.to_lowercase()),
+                });
+                task_hits += 1;
+                if task_hits >= 12 {
+                    break;
+                }
+            }
+        }
+
+        // Live search across visible calendar events (Google + Outlook/ICS + CalDAV, up to 8 matches)
+        let mut event_hits = 0usize;
+        for ev in app.cache.all_events() {
+            if app.config.hidden_calendar_ids.contains(&ev.calendar_id) {
+                continue;
+            }
+            let desc = ev.description.as_deref().unwrap_or("");
+            let loc = ev.location.as_deref().unwrap_or("");
+            let matches = ev.summary.to_lowercase().contains(&q)
+                || desc.to_lowercase().contains(&q)
+                || loc.to_lowercase().contains(&q);
+            if matches {
+                let date_part = if ev.start_date == ev.end_date {
+                    ev.start_date.format("%Y-%m-%d").to_string()
+                } else {
+                    format!(
+                        "{} ~ {}",
+                        ev.start_date.format("%m-%d"),
+                        ev.end_date.format("%m-%d")
+                    )
+                };
+                items.push(CommandItem {
+                    id: format!("event:{}", ev.id),
+                    icon: Icon::Calendar,
+                    title: ev.summary.clone(),
+                    subtitle: format!(
+                        "{} · {} · {}",
+                        i18n.pick("日程", "Event"),
+                        date_part,
+                        ev.time_label()
+                    ),
+                    shortcut: String::new(),
+                    keywords: format!(
+                        "{} {} {}",
+                        ev.summary.to_lowercase(),
+                        desc.to_lowercase(),
+                        loc.to_lowercase()
+                    ),
+                });
+                event_hits += 1;
+                if event_hits >= 8 {
+                    break;
+                }
+            }
+        }
+    }
+
     let filtered: Vec<&CommandItem> = items
         .iter()
         .filter(|it| {
@@ -390,8 +483,8 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                                         .font(egui::FontId::proportional(13.5))
                                         .hint_text(crate::ui::components::soft_hint(
                                             i18n.pick(
-                                                "输入命令或清单名，↑↓ 选择，Enter 执行...",
-                                                "Type a command or list name, ↑↓ Enter...",
+                                                "搜索命令、任务、日程或清单，↑↓ 选择，Enter 跳转...",
+                                                "Search commands, tasks, events or lists, ↑↓ Enter...",
                                             ),
                                             13.0,
                                             p,
@@ -412,7 +505,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         .show(ui, |ui| {
                             if filtered.is_empty() {
                                 ui.label(
-                                    RichText::new(i18n.pick("没有匹配的命令", "No matching commands"))
+                                    RichText::new(i18n.pick("没有匹配的命令、任务或日程", "No matching commands, tasks, or events"))
                                         .size(12.5)
                                         .color(p.muted),
                                 );
@@ -500,11 +593,22 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             app.active_tab = MainTab::List;
             return;
         }
+        if let Some(task_id) = id.strip_prefix("task:") {
+            app.open_task_in_main(ctx, task_id);
+            return;
+        }
+        if let Some(event_id) = id.strip_prefix("event:") {
+            let found_ev = app.cache.all_events().find(|e| e.id == event_id).cloned();
+            if let Some(ev) = found_ev {
+                app.open_event_in_main(ctx, &ev);
+            }
+            return;
+        }
         match id.as_str() {
             "act:new_task" => app.open_quick_add(false),
             "act:new_event" => app.open_quick_add(true),
             "act:sync" => {
-                app.trigger_all_syncs();
+                app.trigger_full_sync();
             }
             "act:sync_panel" => app.show_sync_panel = !app.show_sync_panel,
             "act:toggle_sidebar" => {

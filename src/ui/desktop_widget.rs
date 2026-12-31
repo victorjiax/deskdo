@@ -244,7 +244,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         }
                     });
                     if ui.button(i18n.sync_now()).clicked() {
-                        app.trigger_all_syncs();
+                        app.trigger_full_sync();
                         ui.close();
                     }
                 });

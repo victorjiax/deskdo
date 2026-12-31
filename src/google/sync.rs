@@ -158,6 +158,17 @@ fn build_http_client(proxy: Option<&str>) -> Client {
     builder.build().expect("failed to build reqwest client")
 }
 
+/// Short-backoff retry schedule (in seconds) when local `pending_ops` fail to push due to a transient
+/// network error: 30s -> 2m -> 5m, then returns `None` to fall back to the periodic 30-min sync.
+pub fn next_pending_op_retry_delay_secs(attempt: u32) -> Option<u64> {
+    match attempt {
+        0 => Some(30),
+        1 => Some(120),
+        2 => Some(300),
+        _ => None,
+    }
+}
+
 /// Spawns the background Tokio sync worker and returns the command sender + event receiver.
 pub fn spawn_sync_worker(
     repaint_cb: std::sync::Arc<dyn Fn() + Send + Sync>,
@@ -201,8 +212,13 @@ pub fn spawn_sync_worker(
                     repaint_cb();
                 };
 
+                let mut pending_cmds: std::collections::VecDeque<SyncCommand> =
+                    std::collections::VecDeque::new();
+
                 loop {
-                    let next_cmd = if http_slot.is_some() {
+                    let next_cmd = if let Some(c) = pending_cmds.pop_front() {
+                        c
+                    } else if http_slot.is_some() {
                         match tokio::time::timeout(
                             std::time::Duration::from_secs(120),
                             cmd_rx.recv(),
@@ -284,8 +300,24 @@ pub fn spawn_sync_worker(
                             http_slot = None;
                             emit(SyncEvent::SignedOut);
                         }
-                        SyncCommand::SyncNow(ctx) => {
-                            tracing::info!("Sync worker: SyncNow requested (pending_ops={})", ctx.pending_ops.len());
+                        SyncCommand::SyncNow(mut ctx) => {
+                            // Coalesce any stacked SyncNow commands into the latest snapshot while
+                            // preserving non-SyncNow commands in order (prevents rapid-click API storms).
+                            let mut coalesced = 0usize;
+                            while let Ok(extra) = cmd_rx.try_recv() {
+                                match extra {
+                                    SyncCommand::SyncNow(newer) => {
+                                        ctx = newer;
+                                        coalesced += 1;
+                                    }
+                                    other => pending_cmds.push_back(other),
+                                }
+                            }
+                            tracing::info!(
+                                "Sync worker: SyncNow requested (pending_ops={}, coalesced={})",
+                                ctx.pending_ops.len(),
+                                coalesced
+                            );
                             let tokens = match platform::load_oauth_tokens() {
                                 Ok(Some(t)) => t,
                                 Ok(None) => {
@@ -875,89 +907,149 @@ async fn perform_full_sync(
         }
     }
 
-    // 2. Pull Google Tasks lists & tasks (tolerate partial failure so Calendar can still sync)
-    let mut warnings: Vec<String> = Vec::new();
-    let mut tasks_ok = false;
-    let mut task_lists = Vec::new();
-    let mut all_tasks = Vec::new();
+    // 2 & 3. Pull Google Tasks lists & Google Calendars CONCURRENTLY on the single-thread Tokio runtime
+    //        (0 extra OS threads, ~2-3x faster sync when an account has multiple lists and calendars).
+    let access_token = std::sync::Arc::new(tokens.access_token.clone());
+    let local_priorities = std::sync::Arc::new(ctx.local_priorities.clone());
+    let local_quadrants = std::sync::Arc::new(ctx.local_quadrants.clone());
+    let local_reminder_times = std::sync::Arc::new(ctx.local_reminder_times.clone());
+    let local_pinned_ids = std::sync::Arc::new(ctx.local_pinned_ids.clone());
+    let local_estimates = std::sync::Arc::new(ctx.local_estimates.clone());
+    let local_focused_minutes = std::sync::Arc::new(ctx.local_focused_minutes.clone());
 
-    match tasks_api.list_task_lists().await {
-        Ok(lists) => {
-            tasks_ok = true;
-            for list in &lists {
-                match tasks_api
-                    .list_tasks(
-                        &list.id,
-                        &ctx.local_priorities,
-                        &ctx.local_quadrants,
-                        &ctx.local_reminder_times,
-                        &ctx.local_pinned_ids,
-                        &ctx.local_estimates,
-                        &ctx.local_focused_minutes,
-                    )
-                    .await
-                {
-                    Ok(mut items) => all_tasks.append(&mut items),
-                    Err(e) => {
-                        warnings.push(friendly_google_error(
-                            &format!("Google Tasks 清单「{}」", list.title),
-                            &e.to_string(),
-                        ));
+    let tasks_handle = {
+        let http_t = http.clone();
+        let tok_t = std::sync::Arc::clone(&access_token);
+        tokio::spawn(async move {
+            let mut t_warnings: Vec<String> = Vec::new();
+            let mut t_ok = false;
+            let mut t_lists = Vec::new();
+            let mut t_items = Vec::new();
+            let tasks_client = GoogleTasksClient::new(&http_t, &tok_t);
+            match tasks_client.list_task_lists().await {
+                Ok(lists) => {
+                    t_ok = true;
+                    let mut handles = Vec::with_capacity(lists.len());
+                    for list in &lists {
+                        let http_c = http_t.clone();
+                        let tok_c = std::sync::Arc::clone(&tok_t);
+                        let list_id = list.id.clone();
+                        let list_title = list.title.clone();
+                        let prios = std::sync::Arc::clone(&local_priorities);
+                        let quads = std::sync::Arc::clone(&local_quadrants);
+                        let rems = std::sync::Arc::clone(&local_reminder_times);
+                        let pins = std::sync::Arc::clone(&local_pinned_ids);
+                        let ests = std::sync::Arc::clone(&local_estimates);
+                        let fmins = std::sync::Arc::clone(&local_focused_minutes);
+                        handles.push(tokio::spawn(async move {
+                            let api = GoogleTasksClient::new(&http_c, &tok_c);
+                            let res = api
+                                .list_tasks(&list_id, &prios, &quads, &rems, &pins, &ests, &fmins)
+                                .await
+                                .map_err(|e| e.to_string());
+                            (list_title, res)
+                        }));
                     }
+                    for h in handles {
+                        match h.await {
+                            Ok((_, Ok(mut items))) => t_items.append(&mut items),
+                            Ok((title, Err(e))) => {
+                                t_warnings.push(friendly_google_error(
+                                    &format!("Google Tasks 清单「{title}」"),
+                                    &e,
+                                ));
+                            }
+                            Err(e) => tracing::warn!("Task list fetch join error: {e}"),
+                        }
+                    }
+                    t_lists = lists;
+                }
+                Err(e) => {
+                    t_warnings.push(friendly_google_error("Google Tasks API", &e.to_string()));
                 }
             }
-            task_lists = lists;
-        }
-        Err(e) => {
-            warnings.push(friendly_google_error("Google Tasks API", &e.to_string()));
-        }
-    }
+            (t_ok, t_lists, t_items, t_warnings)
+        })
+    };
 
-    // 3. Pull Google Calendars & events covering at least -90d..+365d from today AND anchor_date
-    let mut cal_ok = false;
-    let mut calendars = Vec::new();
-    let mut all_events = Vec::new();
-    let mut account_email = None;
+    let cal_handle = {
+        let http_cal = http.clone();
+        let tok_cal = std::sync::Arc::clone(&access_token);
+        let hidden_cals = ctx.hidden_calendar_ids.clone();
+        let anchor_date = ctx.anchor_date;
+        tokio::spawn(async move {
+            let mut c_warnings: Vec<String> = Vec::new();
+            let mut c_ok = false;
+            let mut c_cals = Vec::new();
+            let mut c_events = Vec::new();
+            let mut c_email = None;
+            let cal_client = GoogleCalendarClient::new(&http_cal, &tok_cal);
+            match cal_client.list_calendars().await {
+                Ok(cals) => {
+                    c_ok = true;
+                    c_email = cals.iter().find(|c| c.primary).map(|c| c.id.clone());
 
-    match cal_api.list_calendars().await {
-        Ok(cals) => {
-            cal_ok = true;
-            account_email = cals.iter().find(|c| c.primary).map(|c| c.id.clone());
+                    let today_dt = chrono::Local::now()
+                        .date_naive()
+                        .and_hms_opt(0, 0, 0)
+                        .unwrap()
+                        .and_utc();
+                    let anchor_dt = anchor_date
+                        .and_hms_opt(0, 0, 0)
+                        .unwrap()
+                        .and_utc();
+                    let time_min = (today_dt - Duration::days(90)).min(anchor_dt - Duration::days(60));
+                    let time_max = (today_dt + Duration::days(365)).max(anchor_dt + Duration::days(120));
 
-            let today_dt = chrono::Local::now()
-                .date_naive()
-                .and_hms_opt(0, 0, 0)
-                .unwrap()
-                .and_utc();
-            let anchor_dt = ctx
-                .anchor_date
-                .and_hms_opt(0, 0, 0)
-                .unwrap()
-                .and_utc();
-            let time_min = (today_dt - Duration::days(90)).min(anchor_dt - Duration::days(60));
-            let time_max = (today_dt + Duration::days(365)).max(anchor_dt + Duration::days(120));
-
-            for cal in &cals {
-                if ctx.hidden_calendar_ids.contains(&cal.id) {
-                    continue;
+                    let mut handles = Vec::new();
+                    for cal in &cals {
+                        if hidden_cals.contains(&cal.id) {
+                            continue;
+                        }
+                        let http_c = http_cal.clone();
+                        let tok_c = std::sync::Arc::clone(&tok_cal);
+                        let cal_c = cal.clone();
+                        handles.push(tokio::spawn(async move {
+                            let api = GoogleCalendarClient::new(&http_c, &tok_c);
+                            let res = api
+                                .list_events(&cal_c, time_min, time_max)
+                                .await
+                                .map_err(|e| e.to_string());
+                            (cal_c.summary, res)
+                        }));
+                    }
+                    for h in handles {
+                        match h.await {
+                            Ok((_, Ok(mut evs))) => c_events.append(&mut evs),
+                            Ok((summary, Err(e))) => {
+                                tracing::warn!("Skipping calendar {summary}: {e}");
+                            }
+                            Err(e) => tracing::warn!("Calendar fetch join error: {e}"),
+                        }
+                    }
+                    c_events.sort_by(|a, b| {
+                        a.start_date
+                            .cmp(&b.start_date)
+                            .then_with(|| a.all_day.cmp(&b.all_day).reverse())
+                            .then_with(|| a.start_time.cmp(&b.start_time))
+                    });
+                    c_cals = cals;
                 }
-                match cal_api.list_events(cal, time_min, time_max).await {
-                    Ok(mut evs) => all_events.append(&mut evs),
-                    Err(e) => tracing::warn!("Skipping calendar {}: {e}", cal.summary),
+                Err(e) => {
+                    c_warnings.push(friendly_google_error("Google Calendar API", &e.to_string()));
                 }
             }
-            all_events.sort_by(|a, b| {
-                a.start_date
-                    .cmp(&b.start_date)
-                    .then_with(|| a.all_day.cmp(&b.all_day).reverse())
-                    .then_with(|| a.start_time.cmp(&b.start_time))
-            });
-            calendars = cals;
-        }
-        Err(e) => {
-            warnings.push(friendly_google_error("Google Calendar API", &e.to_string()));
-        }
-    }
+            (c_ok, c_cals, c_events, c_email, c_warnings)
+        })
+    };
+
+    let (tasks_ok, task_lists, all_tasks, mut warnings) = tasks_handle
+        .await
+        .unwrap_or_else(|e| (false, Vec::new(), Vec::new(), vec![e.to_string()]));
+    let (cal_ok, calendars, all_events, account_email, cal_warnings) = cal_handle
+        .await
+        .unwrap_or_else(|e| (false, Vec::new(), Vec::new(), None, vec![e.to_string()]));
+    warnings.extend(cal_warnings);
 
     // Only fail the entire sync if BOTH Tasks and Calendar failed!
     if !tasks_ok && !cal_ok {

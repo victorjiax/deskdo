@@ -44,6 +44,8 @@ pub enum PlatformEvent {
     TaskbarCapsuleToggleDock,
     TaskbarCapsuleHide,
     EnforceHiddenMain,
+    SystemPowerResumed,
+    DisplayChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

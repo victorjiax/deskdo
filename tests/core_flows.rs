@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.7.3
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.3");
+    // 1. Version incremented cleanly to 0.7.4
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.4");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -2022,6 +2022,116 @@ fn e2e_v073_sync_interval_migration_midnight_clamp_and_theme_contrast() {
     assert!(light.emerald().g() < dark.emerald().g());
     assert_eq!(light.sky(), paper.sky());
     assert_eq!(light.amber(), paper.amber());
+}
+
+#[test]
+fn e2e_v074_sync_retry_backoff_proxy_candidates_and_drawer_autosave() {
+    use deskdo::google::sync::next_pending_op_retry_delay_secs;
+    use deskdo::model::{CachedData, TaskList, TaskPriority, TaskQuadrant, TaskRecurrence};
+    use deskdo::ui::{
+        apply_event_draft_if_dirty, apply_task_draft_if_dirty, EventEditDraft, TaskEditDraft,
+    };
+    use deskdo::updater::{build_update_proxy_candidates, DEFAULT_GITHUB_PROXY};
+
+    // 1. Short-backoff automatic retry schedule for failed pending_ops: 30s -> 120s -> 300s -> stop
+    assert_eq!(next_pending_op_retry_delay_secs(0), Some(30));
+    assert_eq!(next_pending_op_retry_delay_secs(1), Some(120));
+    assert_eq!(next_pending_op_retry_delay_secs(2), Some(300));
+    assert_eq!(next_pending_op_retry_delay_secs(3), None);
+    assert_eq!(next_pending_op_retry_delay_secs(10), None);
+
+    // 2. Update check multi-proxy failover candidates (custom -> fallback mirrors, deduped)
+    let custom = build_update_proxy_candidates("https://custom.gh.example/");
+    assert_eq!(custom.first().map(String::as_str), Some("https://custom.gh.example/"));
+    assert!(custom.iter().any(|p| p == DEFAULT_GITHUB_PROXY));
+    assert!(custom.len() >= 3);
+
+    let default_list = build_update_proxy_candidates(DEFAULT_GITHUB_PROXY);
+    assert_eq!(default_list.first().map(String::as_str), Some(DEFAULT_GITHUB_PROXY));
+    assert_eq!(
+        default_list.iter().filter(|p| p.as_str() == DEFAULT_GITHUB_PROXY).count(),
+        1,
+        "default proxy must not be duplicated"
+    );
+    assert!(build_update_proxy_candidates("").is_empty());
+
+    // 3. Task Detail Drawer auto-save dirty check: clean inspection MUST NOT mutate or enqueue sync
+    let mut cache = CachedData::new_local_empty();
+    cache.task_lists.push(TaskList {
+        id: "list-work".into(),
+        title: "工作".into(),
+        updated: None,
+        is_local_only: false,
+    });
+    let default_list_id = cache.task_lists[0].id.clone();
+    let d1 = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    let t = cache.add_task_in_quadrant(
+        default_list_id.clone(),
+        "整理季度路线图".into(),
+        Some("原始备注".into()),
+        Some(d1),
+        NaiveTime::from_hms_opt(10, 0, 0),
+        TaskPriority::Medium,
+        TaskQuadrant::Q2NotUrgentImportant,
+        None,
+        false,
+    );
+    let clean_draft = TaskEditDraft::from_task(&t);
+    assert!(
+        !apply_task_draft_if_dirty(&mut cache, &clean_draft, true),
+        "closing untouched Task Drawer must not trigger mutation or sync"
+    );
+    assert!(cache.pending_ops.is_empty());
+
+    // Modifying task fields + moving list + recurrence + estimate auto-saves cleanly
+    let mut dirty_draft = clean_draft;
+    dirty_draft.title = "整理 Q1 产品路线图".into();
+    dirty_draft.notes = "补充风险项".into();
+    dirty_draft.due_text = "invalid-partial-date".into(); // must preserve original valid d1!
+    dirty_draft.priority = TaskPriority::High;
+    dirty_draft.recurrence = TaskRecurrence::Weekly;
+    dirty_draft.estimate_minutes = Some(45);
+    dirty_draft.list_id = "list-work".into();
+    assert!(apply_task_draft_if_dirty(&mut cache, &dirty_draft, true));
+    let updated = cache.tasks.iter().find(|x| x.id == t.id).unwrap();
+    assert_eq!(updated.title, "整理 Q1 产品路线图");
+    assert_eq!(updated.due_date, Some(d1), "invalid partial text must not wipe existing date");
+    assert_eq!(updated.priority, TaskPriority::High);
+    assert_eq!(updated.recurrence, TaskRecurrence::Weekly);
+    assert_eq!(updated.estimate_minutes, Some(45));
+    assert_eq!(updated.list_id, "list-work");
+    assert!(!cache.pending_ops.is_empty());
+
+    // 4. Event Detail Drawer auto-save dirty check (both all-day & timed)
+    cache.pending_ops.clear();
+    let ev_all_day = cache.add_calendar_event(
+        "local_calendar".into(),
+        "元旦假期".into(),
+        None,
+        d1,
+        None,
+        None,
+        true,
+        false,
+    );
+    let clean_ev_draft = EventEditDraft::from_event(&ev_all_day);
+    assert!(
+        !apply_event_draft_if_dirty(&mut cache, &clean_ev_draft, true),
+        "closing untouched all-day Event Drawer must not trigger mutation"
+    );
+    assert!(cache.pending_ops.is_empty());
+
+    let mut dirty_ev_draft = clean_ev_draft;
+    dirty_ev_draft.summary = "元旦三天假期".into();
+    dirty_ev_draft.end_date_text = "2027-01-02".into();
+    assert!(apply_event_draft_if_dirty(&mut cache, &dirty_ev_draft, true));
+    let updated_ev = cache.events.iter().find(|e| e.id == ev_all_day.id).unwrap();
+    assert_eq!(updated_ev.summary, "元旦三天假期");
+    assert_eq!(
+        updated_ev.end_date,
+        NaiveDate::from_ymd_opt(2027, 1, 2).unwrap()
+    );
+    assert!(!cache.pending_ops.is_empty());
 }
 
 
