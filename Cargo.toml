@@ -1,6 +1,6 @@
 [package]
 name = "deskdo"
-version = "0.4.7"
+version = "0.4.8"
 edition = "2021"
 authors = ["DeskDo Contributors"]
 license = "MIT"
@@ -10,13 +10,13 @@ keywords = ["google-calendar", "google-tasks", "windows", "widget", "egui"]
 categories = ["gui", "os::windows-apis"]
 
 [dependencies]
-# Pure-Rust GUI without default_fonts bloat (uses ultra-light subsetted Noto Sans SC + vector icons)
-eframe = { version = "0.31", default-features = false, features = ["glow", "x11", "wayland"] }
+# Pure-Rust GUI without default_fonts bloat (uses OS-mapped system fonts / lightweight fallback + vector icons)
+eframe = { version = "0.31", default-features = false, features = ["glow"] }
 egui = { version = "0.31", default-features = false }
 
-# Lightweight single-thread async runtime & Pure-Rust HTTP/TLS (rustls, lazily initialized)
+# Lightweight single-thread async runtime & Pure-Rust HTTP/TLS (native root certs, lazily initialized)
 tokio = { version = "1", features = ["rt", "time", "net", "sync", "io-util"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 
 # Serialization, time, URLs, OAuth PKCE crypto
 serde = { version = "1", features = ["derive"] }
@@ -28,16 +28,20 @@ base64 = "0.22"
 rand = "0.8"
 uuid = { version = "1", features = ["v4", "serde"] }
 
-# OS helpers & logging
+# OS helpers & lightweight logging (no env-filter regex bloat)
 directories = "6"
 open = "5"
 thiserror = "2"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+
+[target.'cfg(unix)'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["x11", "wayland"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
@@ -52,7 +56,8 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
+panic = "abort"
 strip = true

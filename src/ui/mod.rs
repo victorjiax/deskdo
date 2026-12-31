@@ -733,6 +733,189 @@ impl DeskDoApp {
         }
     }
 
+    /// Moves the Desktop Calendar Widget back to a visible default spot on the primary monitor.
+    pub fn reset_widget_position(&mut self, ctx: &egui::Context) {
+        let (wx, wy, ww, wh) =
+            platform::primary_work_area_logical().unwrap_or((0.0, 0.0, 1280.0, 760.0));
+        let size = self.config.widget.size;
+        let pos = [
+            (wx + ww - size[0] - 24.0).max(wx + 16.0),
+            (wy + 32.0).min((wy + wh - size[1]).max(wy + 16.0)),
+        ];
+        self.config.widget.pos = pos;
+        self.widget_boot_pos = pos;
+        self.save_config();
+        let vid = egui::ViewportId::from_hash_of("deskdo_desktop_widget");
+        ctx.send_viewport_cmd_to(
+            vid,
+            egui::ViewportCommand::OuterPosition(egui::Pos2::new(pos[0], pos[1])),
+        );
+        self.set_banner(
+            self.i18n()
+                .pick("桌面日历插件已归位至主屏可见区域", "Calendar widget reset to primary monitor")
+                .to_string(),
+        );
+    }
+
+    /// Moves the Four-Quadrant Desktop Widget back to a visible default spot on the primary monitor.
+    pub fn reset_quadrant_widget_position(&mut self, ctx: &egui::Context) {
+        let (wx, wy, ww, wh) =
+            platform::primary_work_area_logical().unwrap_or((0.0, 0.0, 1280.0, 760.0));
+        let size = self.config.quadrant_widget.size;
+        let pos = [
+            (wx + ww - size[0] - 396.0).max(wx + 16.0),
+            (wy + 32.0).min((wy + wh - size[1]).max(wy + 16.0)),
+        ];
+        self.config.quadrant_widget.pos = pos;
+        self.quadrant_boot_pos = pos;
+        self.save_config();
+        let vid = egui::ViewportId::from_hash_of("deskdo_quadrant_widget");
+        ctx.send_viewport_cmd_to(
+            vid,
+            egui::ViewportCommand::OuterPosition(egui::Pos2::new(pos[0], pos[1])),
+        );
+        self.set_banner(
+            self.i18n()
+                .pick("四象限插件已归位至主屏可见区域", "Quadrant widget reset to primary monitor")
+                .to_string(),
+        );
+    }
+
+    /// Exports a full local JSON snapshot (config + tasks/events/lists/pomodoro) into `<data_dir>/backups/`.
+    pub fn export_backup_json(&mut self) {
+        let backup_dir = self.store.data_dir().join("backups");
+        if let Err(e) = std::fs::create_dir_all(&backup_dir) {
+            self.set_banner(format!("创建备份目录失败：{e}"));
+            return;
+        }
+        let stamp = Local::now().format("%Y%m%d_%H%M%S");
+        let path = backup_dir.join(format!("deskdo_backup_{stamp}.json"));
+        let payload = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "exported_at": Utc::now().to_rfc3339(),
+            "config": &self.config,
+            "cache": &self.cache,
+        });
+        match serde_json::to_vec_pretty(&payload)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
+        {
+            Ok(()) => {
+                let msg = if self.i18n().is_zh() {
+                    format!("已导出备份快照：{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("backup.json"))
+                } else {
+                    format!("Backup exported: {}", path.display())
+                };
+                self.set_banner(msg);
+                let _ = open::that(&backup_dir);
+            }
+            Err(e) => self.set_banner(format!("导出备份失败：{e}")),
+        }
+    }
+
+    /// Restores the most recent JSON snapshot from `<data_dir>/backups/`.
+    pub fn restore_latest_backup(&mut self) {
+        let backup_dir = self.store.data_dir().join("backups");
+        let Ok(entries) = std::fs::read_dir(&backup_dir) else {
+            self.set_banner(
+                self.i18n()
+                    .pick("未找到本地备份快照，请先点击「备份快照」", "No backups found yet")
+                    .to_string(),
+            );
+            return;
+        };
+        let mut files: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            })
+            .collect();
+        files.sort();
+        let Some(latest) = files.pop() else {
+            self.set_banner(
+                self.i18n()
+                    .pick("备份目录为空，暂无可恢复快照", "Backup folder is empty")
+                    .to_string(),
+            );
+            return;
+        };
+        let res: Result<(AppConfig, CachedData), String> = std::fs::read_to_string(&latest)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string()))
+            .and_then(|val| {
+                let mut cfg: AppConfig = serde_json::from_value(
+                    val.get("config").cloned().ok_or("missing config field")?,
+                )
+                .map_err(|e| e.to_string())?;
+                cfg.sanitize();
+                let cache: CachedData = serde_json::from_value(
+                    val.get("cache").cloned().ok_or("missing cache field")?,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok((cfg, cache))
+            });
+        match res {
+            Ok((cfg, cache)) => {
+                self.config = cfg;
+                self.cache = cache;
+                self.applied_main_theme = None;
+                self.applied_widget_theme = None;
+                self.applied_quadrant_theme = None;
+                self.save_config();
+                self.save_cache();
+                let name = latest
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("backup.json");
+                let msg = if self.i18n().is_zh() {
+                    format!("已从 {name} 恢复配置与任务数据")
+                } else {
+                    format!("Restored snapshot from {name}")
+                };
+                self.set_banner(msg);
+            }
+            Err(e) => self.set_banner(format!("恢复备份失败：{e}")),
+        }
+    }
+
+    /// Removes all completed tasks locally (and enqueues cloud deletion when signed in).
+    pub fn clear_completed_tasks(&mut self) {
+        let completed_ids: Vec<String> = self
+            .cache
+            .tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Completed)
+            .map(|t| t.id.clone())
+            .collect();
+        if completed_ids.is_empty() {
+            self.set_banner(
+                self.i18n()
+                    .pick("当前没有已完成的任务可清理", "No completed tasks to clear")
+                    .to_string(),
+            );
+            return;
+        }
+        let count = completed_ids.len();
+        let sync_remote = platform::has_saved_tokens();
+        for id in completed_ids {
+            self.cache.delete_task(&id, sync_remote);
+        }
+        self.save_cache();
+        self.sync_tray_tooltip();
+        if sync_remote {
+            self.trigger_sync();
+        }
+        let msg = if self.i18n().is_zh() {
+            format!("已清理 {count} 项已完成任务")
+        } else {
+            format!("Cleared {count} completed tasks")
+        };
+        self.set_banner(msg);
+    }
+
     pub fn build_sync_context(&self) -> SyncRequestContext {
         let (client_id, client_secret) = self.effective_google_credentials();
         SyncRequestContext {
@@ -1891,14 +2074,23 @@ impl eframe::App for DeskDoApp {
 }
 
 pub fn install_lightweight_fonts(ctx: &egui::Context, use_full_system_font: bool) {
+    use std::borrow::Cow;
+
     let mut fonts = egui::FontDefinitions::empty();
     let mut family: Vec<String> = Vec::new();
+
+    let to_font_data = |bytes: Cow<'static, [u8]>| -> Arc<egui::FontData> {
+        match bytes {
+            Cow::Borrowed(slice) => Arc::new(egui::FontData::from_static(slice)),
+            Cow::Owned(vec) => Arc::new(egui::FontData::from_owned(vec)),
+        }
+    };
 
     let win_fonts_dir = std::env::var("WINDIR")
         .map(|w| format!(r"{w}\Fonts"))
         .unwrap_or_else(|_| r"C:\Windows\Fonts".to_string());
 
-    let load_system_cjk = |prefer_yahei: bool| -> Option<(String, Vec<u8>)> {
+    let load_system_cjk = |prefer_yahei: bool| -> Option<(String, Cow<'static, [u8]>)> {
         let mut candidates: Vec<String> = if prefer_yahei {
             vec![
                 format!(r"{win_fonts_dir}\msyh.ttc"),
@@ -1919,53 +2111,50 @@ pub fn install_lightweight_fonts(ctx: &egui::Context, use_full_system_font: bool
         };
         candidates.push("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".to_string());
         for path in candidates {
-            if let Ok(bytes) = std::fs::read(&path) {
-                if !bytes.is_empty() {
-                    return Some((path, bytes));
-                }
+            if let Some(bytes) = platform::load_font_bytes_shared(&path) {
+                return Some((path, bytes));
             }
         }
         None
     };
 
     if use_full_system_font {
-        // Prioritize crisp native TrueType Segoe UI (Latin/digits) + Microsoft YaHei (full CJK)
+        // Prioritize OS-mapped Segoe UI (Latin/digits) + Microsoft YaHei (full CJK) with 0 KB private heap RAM
         let segoe_path = format!(r"{win_fonts_dir}\segoeui.ttf");
-        if let Ok(bytes) = std::fs::read(&segoe_path) {
-            if !bytes.is_empty() {
-                fonts.font_data.insert(
-                    "segoe_ui".to_owned(),
-                    Arc::new(egui::FontData::from_owned(bytes)),
-                );
-                family.push("segoe_ui".to_owned());
-            }
+        if let Some(bytes) = platform::load_font_bytes_shared(&segoe_path) {
+            fonts
+                .font_data
+                .insert("segoe_ui".to_owned(), to_font_data(bytes));
+            family.push("segoe_ui".to_owned());
         }
+        let mut has_full_cjk = false;
         if let Some((path, bytes)) = load_system_cjk(true) {
-            tracing::info!("Loaded primary system CJK font: {path}");
-            fonts.font_data.insert(
-                "system_cjk_full".to_owned(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
+            tracing::info!("Mapped primary system CJK font: {path}");
+            fonts
+                .font_data
+                .insert("system_cjk_full".to_owned(), to_font_data(bytes));
             family.push("system_cjk_full".to_owned());
+            has_full_cjk = true;
         }
-        fonts.font_data.insert(
-            "noto_sc_subset".to_owned(),
-            Arc::new(egui::FontData::from_static(NOTO_SC_SUBSET)),
-        );
-        family.push("noto_sc_subset".to_owned());
+        if !has_full_cjk {
+            fonts.font_data.insert(
+                "noto_sc_subset".to_owned(),
+                Arc::new(egui::FontData::from_static(NOTO_SC_SUBSET)),
+            );
+            family.push("noto_sc_subset".to_owned());
+        }
     } else {
-        // Primary embedded lightweight font + full system CJK fallback so rare characters (e.g. 深圳) never render as '?'
+        // Primary embedded lightweight font + OS-mapped full system CJK fallback for rare glyphs
         fonts.font_data.insert(
             "noto_sc_subset".to_owned(),
             Arc::new(egui::FontData::from_static(NOTO_SC_SUBSET)),
         );
         family.push("noto_sc_subset".to_owned());
         if let Some((path, bytes)) = load_system_cjk(false) {
-            tracing::info!("Loaded fallback system CJK font: {path}");
-            fonts.font_data.insert(
-                "system_cjk_fallback".to_owned(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
+            tracing::info!("Mapped fallback system CJK font: {path}");
+            fonts
+                .font_data
+                .insert("system_cjk_fallback".to_owned(), to_font_data(bytes));
             family.push("system_cjk_fallback".to_owned());
         }
     }

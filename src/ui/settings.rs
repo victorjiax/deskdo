@@ -11,8 +11,8 @@ use crate::model::SyncStatus;
 use crate::platform;
 use crate::theme::{parse_hex_color, Palette};
 use crate::ui::components::{
-    accent_button, calendar_color_picker_dot, compact_chip_button, pill_selector,
-    pill_toggle_switch, sidebar_row, soft_hint, surface_button, toggle_switch_row,
+    accent_button, calendar_color_picker_dot, compact_chip_button, modern_slider, pill_chip,
+    pill_selector, pill_toggle_switch, sidebar_row, soft_hint, surface_button, toggle_switch_row,
     CALENDAR_SOURCE_SWATCHES,
 };
 use crate::ui::icons::{paint_icon, Icon};
@@ -168,7 +168,7 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                         SettingsTab::Appearance => {
                                             render_appearance_tab(app, ctx, ui, p)
                                         }
-                                        SettingsTab::Widgets => render_widgets_tab(app, ui, p),
+                                        SettingsTab::Widgets => render_widgets_tab(app, ctx, ui, p),
                                         SettingsTab::Data => render_data_tab(app, ui, p),
                                     }
                                 });
@@ -224,14 +224,15 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         app.connect_google_one_click();
                     }
 
-                    if surface_button(
-                        ui,
-                        None,
-                        i18n.pick("导入凭据 JSON", "Import JSON"),
-                        !busy,
-                        p,
-                    )
-                    .clicked()
+                    if !has_builtin
+                        && surface_button(
+                            ui,
+                            None,
+                            i18n.pick("导入凭据 JSON", "Import JSON"),
+                            !busy,
+                            p,
+                        )
+                        .clicked()
                     {
                         if let Some((id, secret, path)) =
                             auto_detect_credentials_in_downloads(Some(app.store.data_dir()))
@@ -511,20 +512,14 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             });
 
             setting_row(ui, i18n.pick("同步间隔", "Sync Interval"), p, |ui| {
-                let mut mins = (app.config.auto_sync_interval_secs / 60).clamp(1, 30);
-                if ui
-                    .add(
-                        egui::Slider::new(&mut mins, 1..=30).custom_formatter(|v, _| {
-                            if i18n.is_zh() {
-                                format!("{:.0} 分钟", v)
-                            } else {
-                                format!("{:.0} min", v)
-                            }
-                        }),
-                    )
-                    .changed()
-                {
-                    app.config.auto_sync_interval_secs = mins * 60;
+                let mut mins_f = ((app.config.auto_sync_interval_secs / 60).clamp(1, 30)) as f32;
+                let lbl = if i18n.is_zh() {
+                    format!("{:.0} 分钟", mins_f)
+                } else {
+                    format!("{:.0} min", mins_f)
+                };
+                if modern_slider(ui, &mut mins_f, 1.0..=30.0, Some(1.0), 200.0, &lbl, p) {
+                    app.config.auto_sync_interval_secs = (mins_f.round() as u64).clamp(1, 30) * 60;
                     app.save_config();
                 }
             });
@@ -1098,12 +1093,14 @@ fn render_appearance_tab(
         p,
         i18n.pick("透明度与缩放", "Opacity & Zoom"),
         |ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 120.0).clamp(180.0, 340.0);
+            let slider_w = (ui.available_width() - 120.0).clamp(180.0, 320.0);
 
             setting_row(ui, i18n.pick("主窗口", "Main Window"), p, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     for (lbl, val) in [("100%", 1.0_f32), ("85%", 0.85_f32), ("65%", 0.65_f32)] {
-                        if ui.small_button(lbl).clicked() {
+                        let active = (app.config.main_window_opacity - val).abs() < 0.015;
+                        if pill_chip(ui, lbl, active, p).clicked() {
                             app.config.main_window_opacity = val;
                             app.applied_main_opacity = None;
                             app.save_config();
@@ -1111,24 +1108,26 @@ fn render_appearance_tab(
                     }
                 });
             });
-            if ui
-                .add(
-                    egui::Slider::new(
-                        &mut app.config.main_window_opacity,
-                        crate::config::MAIN_WINDOW_OPACITY_MIN..=1.0,
-                    )
-                    .custom_formatter(|v, _| format_opacity_pct(v, is_zh)),
-                )
-                .changed()
-            {
+            let main_lbl = format_opacity_pct(app.config.main_window_opacity as f64, is_zh);
+            if modern_slider(
+                ui,
+                &mut app.config.main_window_opacity,
+                crate::config::MAIN_WINDOW_OPACITY_MIN..=1.0,
+                Some(0.01),
+                slider_w,
+                &main_lbl,
+                p,
+            ) {
                 app.applied_main_opacity = None;
                 app.save_config();
             }
 
             setting_row(ui, i18n.pick("桌面日历", "Calendar Widget"), p, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     for (lbl, val) in [("100%", 1.0_f32), ("75%", 0.75_f32), ("45%", 0.45_f32)] {
-                        if ui.small_button(lbl).clicked() {
+                        let active = (app.config.widget.opacity - val).abs() < 0.015;
+                        if pill_chip(ui, lbl, active, p).clicked() {
                             app.config.widget.opacity = val;
                             app.widget_style_applied = false;
                             app.save_config();
@@ -1136,24 +1135,26 @@ fn render_appearance_tab(
                     }
                 });
             });
-            if ui
-                .add(
-                    egui::Slider::new(
-                        &mut app.config.widget.opacity,
-                        crate::config::WIDGET_OPACITY_MIN..=1.0,
-                    )
-                    .custom_formatter(|v, _| format_opacity_pct(v, is_zh)),
-                )
-                .changed()
-            {
+            let cal_lbl = format_opacity_pct(app.config.widget.opacity as f64, is_zh);
+            if modern_slider(
+                ui,
+                &mut app.config.widget.opacity,
+                crate::config::WIDGET_OPACITY_MIN..=1.0,
+                Some(0.01),
+                slider_w,
+                &cal_lbl,
+                p,
+            ) {
                 app.widget_style_applied = false;
                 app.save_config();
             }
 
             setting_row(ui, i18n.pick("桌面四象限", "Quadrant Widget"), p, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     for (lbl, val) in [("100%", 1.0_f32), ("75%", 0.75_f32), ("45%", 0.45_f32)] {
-                        if ui.small_button(lbl).clicked() {
+                        let active = (app.config.quadrant_widget.opacity - val).abs() < 0.015;
+                        if pill_chip(ui, lbl, active, p).clicked() {
                             app.config.quadrant_widget.opacity = val;
                             app.quadrant_widget_style_applied = false;
                             app.save_config();
@@ -1161,37 +1162,40 @@ fn render_appearance_tab(
                     }
                 });
             });
-            if ui
-                .add(
-                    egui::Slider::new(
-                        &mut app.config.quadrant_widget.opacity,
-                        crate::config::WIDGET_OPACITY_MIN..=1.0,
-                    )
-                    .custom_formatter(|v, _| format_opacity_pct(v, is_zh)),
-                )
-                .changed()
-            {
+            let quad_lbl = format_opacity_pct(app.config.quadrant_widget.opacity as f64, is_zh);
+            if modern_slider(
+                ui,
+                &mut app.config.quadrant_widget.opacity,
+                crate::config::WIDGET_OPACITY_MIN..=1.0,
+                Some(0.01),
+                slider_w,
+                &quad_lbl,
+                p,
+            ) {
                 app.quadrant_widget_style_applied = false;
                 app.save_config();
             }
 
             setting_row(ui, i18n.pick("界面缩放", "UI Scale"), p, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("100%").clicked() {
+                    let active = (app.config.ui_zoom - 1.0).abs() < 0.01;
+                    if pill_chip(ui, "100%", active, p).clicked() {
                         app.config.ui_zoom = 1.0;
                         app.applied_ui_zoom = None;
                         app.save_config();
                     }
                 });
             });
-            if ui
-                .add(
-                    egui::Slider::new(&mut app.config.ui_zoom, 0.85..=1.30)
-                        .step_by(0.05)
-                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                )
-                .changed()
-            {
+            let zoom_lbl = format!("{:.0}%", app.config.ui_zoom * 100.0);
+            if modern_slider(
+                ui,
+                &mut app.config.ui_zoom,
+                0.85..=1.30,
+                Some(0.05),
+                slider_w,
+                &zoom_lbl,
+                p,
+            ) {
                 app.applied_ui_zoom = None;
                 app.save_config();
             }
@@ -1415,7 +1419,7 @@ fn render_appearance_tab(
     );
 }
 
-fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
+fn render_widgets_tab(app: &mut DeskDoApp, ctx: &egui::Context, ui: &mut egui::Ui, p: Palette) {
     let i18n = app.i18n();
     let is_zh = i18n.is_zh();
 
@@ -1666,30 +1670,47 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 app.save_config();
             }
 
+            let w_slider_w = (ui.available_width() - 180.0).clamp(140.0, 240.0);
             setting_row(ui, i18n.pick("不透明度", "Opacity"), p, |ui| {
-                if ui
-                    .add(
-                        egui::Slider::new(
-                            &mut app.config.widget.opacity,
-                            crate::config::WIDGET_OPACITY_MIN..=1.0,
-                        )
-                        .custom_formatter(|v, _| format_opacity_pct(v, is_zh)),
-                    )
-                    .changed()
-                {
+                let lbl = format_opacity_pct(app.config.widget.opacity as f64, is_zh);
+                if modern_slider(
+                    ui,
+                    &mut app.config.widget.opacity,
+                    crate::config::WIDGET_OPACITY_MIN..=1.0,
+                    Some(0.01),
+                    w_slider_w,
+                    &lbl,
+                    p,
+                ) {
                     app.widget_style_applied = false;
                     app.save_config();
                 }
             });
             setting_row(ui, i18n.pick("字体缩放", "Font Scale"), p, |ui| {
-                if ui
-                    .add(
-                        egui::Slider::new(&mut app.config.widget.font_scale, 0.85..=1.35)
-                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                    )
-                    .changed()
-                {
+                let lbl = format!("{:.0}%", app.config.widget.font_scale * 100.0);
+                if modern_slider(
+                    ui,
+                    &mut app.config.widget.font_scale,
+                    0.85..=1.35,
+                    Some(0.05),
+                    w_slider_w,
+                    &lbl,
+                    p,
+                ) {
                     app.save_config();
+                }
+            });
+            setting_row(ui, i18n.pick("窗口位置", "Position"), p, |ui| {
+                if surface_button(
+                    ui,
+                    Some(Icon::MapPin),
+                    i18n.pick("归位到主屏", "Reset to Primary"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    app.reset_widget_position(ctx);
                 }
             });
         },
@@ -1745,30 +1766,47 @@ fn render_widgets_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             ) {
                 app.save_config();
             }
+            let q_slider_w = (ui.available_width() - 180.0).clamp(140.0, 240.0);
             setting_row(ui, i18n.pick("不透明度", "Opacity"), p, |ui| {
-                if ui
-                    .add(
-                        egui::Slider::new(
-                            &mut app.config.quadrant_widget.opacity,
-                            crate::config::WIDGET_OPACITY_MIN..=1.0,
-                        )
-                        .custom_formatter(|v, _| format_opacity_pct(v, is_zh)),
-                    )
-                    .changed()
-                {
+                let lbl = format_opacity_pct(app.config.quadrant_widget.opacity as f64, is_zh);
+                if modern_slider(
+                    ui,
+                    &mut app.config.quadrant_widget.opacity,
+                    crate::config::WIDGET_OPACITY_MIN..=1.0,
+                    Some(0.01),
+                    q_slider_w,
+                    &lbl,
+                    p,
+                ) {
                     app.quadrant_widget_style_applied = false;
                     app.save_config();
                 }
             });
             setting_row(ui, i18n.pick("字体缩放", "Font Scale"), p, |ui| {
-                if ui
-                    .add(
-                        egui::Slider::new(&mut app.config.quadrant_widget.font_scale, 0.85..=1.35)
-                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                    )
-                    .changed()
-                {
+                let lbl = format!("{:.0}%", app.config.quadrant_widget.font_scale * 100.0);
+                if modern_slider(
+                    ui,
+                    &mut app.config.quadrant_widget.font_scale,
+                    0.85..=1.35,
+                    Some(0.05),
+                    q_slider_w,
+                    &lbl,
+                    p,
+                ) {
                     app.save_config();
+                }
+            });
+            setting_row(ui, i18n.pick("窗口位置", "Position"), p, |ui| {
+                if surface_button(
+                    ui,
+                    Some(Icon::MapPin),
+                    i18n.pick("归位到主屏", "Reset to Primary"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    app.reset_quadrant_widget_position(ctx);
                 }
             });
         },
@@ -1933,7 +1971,9 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             ui.spacing_mut().interact_size.y = 28.0;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if let crate::updater::UpdateState::ReadyToRestart { info, .. } = &state_snapshot {
+                if let crate::updater::UpdateState::ReadyToRestart { info, staged_path } =
+                    &state_snapshot
+                {
                     let restart_label = if is_zh {
                         format!("重启更新至 {}", info.tag_name)
                     } else {
@@ -1941,6 +1981,20 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     };
                     if accent_button(ui, Some(Icon::Sync), &restart_label, p).clicked() {
                         app.restart_to_apply_update();
+                    }
+                    if !crate::updater::is_exe_dir_writable()
+                        && surface_button(
+                            ui,
+                            Some(Icon::ExternalLink),
+                            i18n.pick("打开下载目录", "Open Folder"),
+                            true,
+                            p,
+                        )
+                        .clicked()
+                    {
+                        if let Some(dir) = staged_path.parent() {
+                            let _ = open::that(dir);
+                        }
                     }
                 } else if let crate::updater::UpdateState::Available(info) = &state_snapshot {
                     let dl_label = if is_zh {
@@ -2056,28 +2110,12 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     if edit.changed() {
                         app.save_config();
                     }
-                    if compact_chip_button(
+                    if pill_chip(
                         ui,
-                        None,
                         "gh-proxy.com",
-                        24.0,
-                        11.0,
-                        if app.config.update.github_proxy_url.trim()
-                            == crate::updater::DEFAULT_GITHUB_PROXY
-                        {
-                            p.accent_soft
-                        } else {
-                            p.bg
-                        },
-                        p.card_hover,
-                        if app.config.update.github_proxy_url.trim()
-                            == crate::updater::DEFAULT_GITHUB_PROXY
-                        {
-                            p.accent
-                        } else {
-                            p.text_secondary
-                        },
-                        Stroke::new(1.0_f32, p.border),
+                        app.config.update.github_proxy_url.trim()
+                            == crate::updater::DEFAULT_GITHUB_PROXY,
+                        p,
                     )
                     .clicked()
                     {
@@ -2085,24 +2123,11 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                             crate::updater::DEFAULT_GITHUB_PROXY.to_string();
                         app.save_config();
                     }
-                    if compact_chip_button(
+                    if pill_chip(
                         ui,
-                        None,
                         "ghfast.top",
-                        24.0,
-                        11.0,
-                        if app.config.update.github_proxy_url.trim() == "https://ghfast.top/" {
-                            p.accent_soft
-                        } else {
-                            p.bg
-                        },
-                        p.card_hover,
-                        if app.config.update.github_proxy_url.trim() == "https://ghfast.top/" {
-                            p.accent
-                        } else {
-                            p.text_secondary
-                        },
-                        Stroke::new(1.0_f32, p.border),
+                        app.config.update.github_proxy_url.trim() == "https://ghfast.top/",
+                        p,
                     )
                     .clicked()
                     {
@@ -2112,8 +2137,8 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 });
                 ui.label(
                     RichText::new(i18n.pick(
-                        "支持任意前缀镜像（如 https://gh-proxy.com/）或含 {url} 占位符；代理失败时自动回退直连 GitHub。",
-                        "Supports any prefix mirror (e.g. https://gh-proxy.com/) or {url} template; falls back to direct GitHub on failure.",
+                        "支持任意前缀镜像（如 https://gh-proxy.com/）或 {url} 模板；失败时自动切换备用镜像并回退直连 GitHub。",
+                        "Supports any prefix mirror or {url} template; auto-fails over across backup mirrors and direct GitHub.",
                     ))
                     .size(11.0)
                     .color(p.muted),
@@ -2127,7 +2152,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
     section_card(
         ui,
         p,
-        i18n.pick("数据目录", "Data Directory"),
+        i18n.pick("数据目录与备份", "Data Directory & Backup"),
         |ui| {
             ui.spacing_mut().interact_size.y = 28.0;
             ui.horizontal_wrapped(|ui| {
@@ -2169,6 +2194,43 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 )
                 .wrap(),
             );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if surface_button(
+                    ui,
+                    Some(Icon::Download),
+                    i18n.pick("备份快照", "Export Backup"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    app.export_backup_json();
+                }
+                if surface_button(
+                    ui,
+                    Some(Icon::Sync),
+                    i18n.pick("恢复最近备份", "Restore Latest"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    app.restore_latest_backup();
+                }
+                if surface_button(
+                    ui,
+                    Some(Icon::Trash),
+                    i18n.pick("清理已完成任务", "Clear Completed"),
+                    true,
+                    p,
+                )
+                .clicked()
+                {
+                    app.clear_completed_tasks();
+                }
+            });
         },
     );
 

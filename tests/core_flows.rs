@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.4.7
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.7");
+    // 1. Version incremented cleanly to 0.4.8
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.8");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -989,6 +989,34 @@ fn e2e_v047_github_updater_proxy_validation_and_atomic_swap() {
     let reloaded = store.load_config();
     assert_eq!(reloaded.update.github_proxy_url, "https://custom.proxy.example/");
     assert!(!reloaded.update.auto_check_on_startup);
+
+    // 7. v0.4.8 Multi-mirror failover ordering: custom proxy -> backup mirrors -> direct GitHub
+    let failover = deskdo::updater::build_download_candidates(raw_dl, "https://custom.proxy.example/");
+    assert_eq!(failover.len(), 4);
+    assert_eq!(failover[0], (format!("https://custom.proxy.example/{raw_dl}"), true));
+    assert_eq!(failover[1], (format!("https://gh-proxy.com/{raw_dl}"), true));
+    assert_eq!(failover[2], (format!("https://ghfast.top/{raw_dl}"), true));
+    assert_eq!(failover[3], (raw_dl.to_string(), false));
+
+    let default_failover = deskdo::updater::build_download_candidates(raw_dl, DEFAULT_GITHUB_PROXY);
+    assert_eq!(default_failover.len(), 3, "should not duplicate default mirror");
+    assert_eq!(default_failover[0], (format!("https://gh-proxy.com/{raw_dl}"), true));
+    assert_eq!(default_failover[1], (format!("https://ghfast.top/{raw_dl}"), true));
+    assert_eq!(default_failover[2], (raw_dl.to_string(), false));
+
+    let direct_only = deskdo::updater::build_download_candidates(raw_dl, "");
+    assert_eq!(direct_only, vec![(raw_dl.to_string(), false)]);
+
+    // 8. v0.4.8 Shared font loader reads existing font files and returns None for missing paths
+    let fake_font = dir.join("test_font.ttf");
+    std::fs::write(&fake_font, b"OTTOtestfontdata").unwrap();
+    let loaded = deskdo::platform::load_font_bytes_shared(fake_font.to_str().unwrap())
+        .expect("font file should load");
+    assert_eq!(&loaded[..4], b"OTTO");
+    assert!(deskdo::platform::load_font_bytes_shared(
+        dir.join("missing_font.ttf").to_str().unwrap()
+    )
+    .is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -5,7 +5,7 @@ use crate::theme::Palette;
 use crate::ui::components::{
     circular_checkbox, compact_chip_button, date_picker_popup_button, discrete_font_size,
     drive_widget_drag, handle_borderless_window_resize, icon_button,
-    paint_widget_snap_edge_highlights, render_widget_resize_move_hud, soft_badge,
+    paint_widget_snap_edge_highlights, pill_chip, render_widget_resize_move_hud, soft_badge,
     time_picker_popup_button,
 };
 use crate::ui::icon::app_icon_data;
@@ -1021,13 +1021,13 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                         .size(discrete_font_size(11.0 * scale))
                                                         .color(p.text),
                                                     );
-                                                    if ui
-                                                        .small_button(
-                                                            RichText::new(i18n.pick("撤销", "Undo"))
-                                                                .color(p.accent)
-                                                                .strong(),
-                                                        )
-                                                        .clicked()
+                                                    if pill_chip(
+                                                        ui,
+                                                        i18n.pick("撤销", "Undo"),
+                                                        true,
+                                                        p,
+                                                    )
+                                                    .clicked()
                                                     {
                                                         app.apply_undo();
                                                     }

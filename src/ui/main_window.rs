@@ -8,8 +8,8 @@ use crate::theme::Palette;
 use crate::ui::components::{
     accent_button, calendar_color_picker_dot, circular_checkbox, compact_accent_button,
     compact_chip_button, date_picker_popup_button, empty_state_card, icon_button, list_dot_color,
-    pill_toggle_switch, section_group_header, segmented_tabs, sidebar_list_row_resp,
-    sidebar_rail_item, sidebar_row, soft_badge, soft_hint, surface_button,
+    pill_chip, pill_chip_colored, pill_toggle_switch, section_group_header, segmented_tabs,
+    sidebar_list_row_resp, sidebar_rail_item, sidebar_row, soft_badge, soft_hint, surface_button,
     time_picker_popup_button, toggle_switch_row,
 };
 use crate::ui::icons::{paint_icon, Icon};
@@ -211,11 +211,13 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                         app.config.sidebar_collapsed = false;
                                         app.save_config();
                                     }
+                                    let settings_badge =
+                                        usize::from(app.update_state.has_actionable_update());
                                     if sidebar_rail_item(
                                         ui,
                                         Some(Icon::Settings),
                                         None,
-                                        0,
+                                        settings_badge,
                                         app.show_settings,
                                         p.text_secondary,
                                         p.accent,
@@ -447,7 +449,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                         app.config.sidebar_collapsed = true;
                                         app.save_config();
                                     }
-                                    if icon_button(
+                                    let settings_resp = icon_button(
                                         ui,
                                         Icon::Settings,
                                         28.0,
@@ -462,9 +464,23 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             p.card_hover
                                         },
                                         &format!("{} (Ctrl+,)", i18n.settings()),
-                                    )
-                                    .clicked()
-                                    {
+                                    );
+                                    if app.update_state.has_actionable_update() {
+                                        let dot_col = if matches!(
+                                            app.update_state,
+                                            crate::updater::UpdateState::ReadyToRestart { .. }
+                                        ) {
+                                            p.success
+                                        } else {
+                                            p.accent
+                                        };
+                                        let dot_pos = Pos2::new(
+                                            settings_resp.rect.right() - 5.0,
+                                            settings_resp.rect.top() + 5.0,
+                                        );
+                                        ui.painter().circle_filled(dot_pos, 3.2, dot_col);
+                                    }
+                                    if settings_resp.clicked() {
                                         app.show_settings = !app.show_settings;
                                     }
                                     let cal_w_col = if app.config.widget.enabled {
@@ -1011,14 +1027,25 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                 {
                                     app.show_settings = true;
                                 }
-                                if ui
-                                    .small_button(i18n.pick("复制错误详情", "Copy Error"))
-                                    .clicked()
+                                if pill_chip(
+                                    ui,
+                                    i18n.pick("复制错误详情", "Copy Error"),
+                                    false,
+                                    p,
+                                )
+                                .clicked()
                                 {
                                     ui.ctx().copy_text(err_msg.clone());
                                     app.set_banner(i18n.pick("已复制错误详情", "Error copied"));
                                 }
-                                if ui.small_button(i18n.pick("关闭提示", "Dismiss")).clicked() {
+                                if pill_chip(
+                                    ui,
+                                    i18n.pick("关闭提示", "Dismiss"),
+                                    false,
+                                    p,
+                                )
+                                .clicked()
+                                {
                                     app.sync_status = SyncStatus::Idle;
                                 }
                             });
@@ -3038,10 +3065,7 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
                         } else {
                             format!("{mins}m")
                         };
-                        if ui
-                            .selectable_label(app.pomodoro.focus_minutes == mins, lbl)
-                            .clicked()
-                        {
+                        if pill_chip(ui, &lbl, app.pomodoro.focus_minutes == mins, p).clicked() {
                             app.pomodoro.focus_minutes = mins;
                             if !app.pomodoro.running && !app.pomodoro.is_break {
                                 app.pomodoro.remaining_secs = mins * 60;
@@ -3083,10 +3107,7 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                     let all_sel = app.pomodoro_picker_list_filter.is_none();
-                    if ui
-                        .selectable_label(all_sel, i18n.pick("全部清单", "All Lists"))
-                        .clicked()
-                    {
+                    if pill_chip(ui, i18n.pick("全部清单", "All Lists"), all_sel, p).clicked() {
                         app.pomodoro_picker_list_filter = None;
                     }
                     let lists = app.cache.task_lists.clone();
@@ -3094,8 +3115,7 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
                         let sel = app.pomodoro_picker_list_filter.as_deref()
                             == Some(list.id.as_str());
                         let dot_col = list_dot_color(idx, p);
-                        let resp = ui.selectable_label(sel, RichText::new(&list.title).color(if sel { p.text } else { dot_col }));
-                        if resp.clicked() {
+                        if pill_chip_colored(ui, &list.title, sel, Some(dot_col), p).clicked() {
                             app.pomodoro_picker_list_filter = Some(list.id.clone());
                         }
                     }
@@ -6789,10 +6809,9 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
                     .color(p.muted),
             );
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                 for rec in TaskRecurrence::ALL.iter().copied() {
-                    if ui
-                        .selectable_label(draft.recurrence == rec, rec.label(i18n.is_zh()))
-                        .clicked()
+                    if pill_chip(ui, rec.label(i18n.is_zh()), draft.recurrence == rec, p).clicked()
                     {
                         draft.recurrence = rec;
                     }
@@ -6806,8 +6825,11 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
                     .color(p.muted),
             );
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                 for q in TaskQuadrant::ALL.iter().copied() {
-                    if ui.selectable_label(draft.quadrant == q, q.code()).clicked() {
+                    let qcol = quadrant_color(q, p);
+                    if pill_chip_colored(ui, q.code(), draft.quadrant == q, Some(qcol), p).clicked()
+                    {
                         draft.quadrant = q;
                     }
                 }
@@ -6816,10 +6838,17 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
             ui.add_space(8.0);
             ui.label(RichText::new(i18n.pick("优先级", "Priority")).size(11.5).color(p.muted));
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                 for prio in TaskPriority::ALL.iter().copied() {
-                    if ui
-                        .selectable_label(draft.priority == prio, i18n.priority_label(prio))
-                        .clicked()
+                    let pcol = priority_color(prio, p);
+                    if pill_chip_colored(
+                        ui,
+                        i18n.priority_label(prio),
+                        draft.priority == prio,
+                        Some(pcol),
+                        p,
+                    )
+                    .clicked()
                     {
                         draft.priority = prio;
                     }

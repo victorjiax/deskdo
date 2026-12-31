@@ -122,11 +122,26 @@ pub fn init_logging(data_dir: &Path) -> PathBuf {
         inner: Arc::clone(&state),
     };
 
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("deskdo=info,warn"));
+    let max_level = std::env::var("RUST_LOG")
+        .ok()
+        .map(|v| v.to_ascii_lowercase())
+        .map(|v| {
+            if v.contains("trace") {
+                tracing::level_filters::LevelFilter::TRACE
+            } else if v.contains("debug") {
+                tracing::level_filters::LevelFilter::DEBUG
+            } else if v.contains("error") {
+                tracing::level_filters::LevelFilter::ERROR
+            } else if v.contains("warn") {
+                tracing::level_filters::LevelFilter::WARN
+            } else {
+                tracing::level_filters::LevelFilter::INFO
+            }
+        })
+        .unwrap_or(tracing::level_filters::LevelFilter::INFO);
 
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(env_filter)
+        .with_max_level(max_level)
         .with_ansi(false)
         .with_thread_names(true)
         .with_target(true)

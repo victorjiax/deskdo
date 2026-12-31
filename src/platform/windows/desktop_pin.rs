@@ -532,3 +532,76 @@ pub fn trim_process_working_set() {
         );
     }
 }
+
+/// Maps a system TrueType/OpenType font file read-only via Windows file mapping so large CJK
+/// fonts (`msyh.ttc` ~20 MB) live in shared OS file cache pages instead of consuming private heap RAM.
+/// Memoizes by path so toggling font settings never creates duplicate mappings.
+pub fn load_font_bytes_shared(path: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, GetFileSizeEx, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, MapViewOfFile, FILE_MAP_READ, PAGE_READONLY,
+    };
+
+    static CACHE: OnceLock<Mutex<HashMap<String, &'static [u8]>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(&slice) = guard.get(path) {
+            return Some(std::borrow::Cow::Borrowed(slice));
+        }
+    }
+
+    unsafe {
+        let wide = to_wide_null(path);
+        let file = CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        if file == INVALID_HANDLE_VALUE || file.is_null() {
+            return None;
+        }
+
+        let mut size_i64: i64 = 0;
+        let ok_size = GetFileSizeEx(file, &mut size_i64) != 0;
+        if !ok_size || size_i64 <= 0 || size_i64 > 64 * 1024 * 1024 {
+            let _ = CloseHandle(file);
+            return None;
+        }
+        let len = size_i64 as usize;
+
+        let mapping = CreateFileMappingW(
+            file,
+            std::ptr::null(),
+            PAGE_READONLY,
+            0,
+            0,
+            std::ptr::null(),
+        );
+        let _ = CloseHandle(file);
+        if mapping.is_null() {
+            return None;
+        }
+
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        let _ = CloseHandle(mapping);
+        if view.Value.is_null() {
+            return None;
+        }
+
+        let slice: &'static [u8] = std::slice::from_raw_parts(view.Value as *const u8, len);
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(path.to_string(), slice);
+        }
+        Some(std::borrow::Cow::Borrowed(slice))
+    }
+}

@@ -4,7 +4,7 @@ use crate::platform::{QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW_TITLE};
 use crate::theme::Palette;
 use crate::ui::components::{
     circular_checkbox, discrete_font_size, drive_widget_drag, handle_borderless_window_resize,
-    icon_button, paint_widget_snap_edge_highlights, render_widget_resize_move_hud,
+    icon_button, paint_widget_snap_edge_highlights, pill_chip, render_widget_resize_move_hud,
 };
 use crate::ui::icon::app_icon_data;
 use crate::ui::icons::Icon;
@@ -366,13 +366,13 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                             .size(discrete_font_size(11.0 * scale))
                                             .color(p.text),
                                         );
-                                        if ui
-                                            .small_button(
-                                                RichText::new(i18n.pick("撤销", "Undo"))
-                                                    .color(p.accent)
-                                                    .strong(),
-                                            )
-                                            .clicked()
+                                        if pill_chip(
+                                            ui,
+                                            i18n.pick("撤销", "Undo"),
+                                            true,
+                                            p,
+                                        )
+                                        .clicked()
                                         {
                                             app.apply_undo();
                                         }
@@ -771,13 +771,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                             (2u8, i18n.pick("无日期", "No date")),
                                         ] {
                                             let active = app.quadrant_widget_due_mode == mode;
-                                            if ui
-                                                .selectable_label(
-                                                    active,
-                                                    RichText::new(lbl).size(11.0),
-                                                )
-                                                .clicked()
-                                            {
+                                            if pill_chip(ui, lbl, active, p).clicked() {
                                                 app.quadrant_widget_due_mode = mode;
                                             }
                                         }

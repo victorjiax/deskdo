@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 pub const GITHUB_REPO: &str = "victorjiax/deskdo";
 pub const DEFAULT_GITHUB_PROXY: &str = "https://gh-proxy.com/";
+pub const FALLBACK_GITHUB_PROXIES: &[&str] = &["https://gh-proxy.com/", "https://ghfast.top/"];
 pub const RELEASE_ASSET_NAME: &str = "deskdo.exe";
 const MIN_VALID_EXE_BYTES: u64 = 512 * 1024; // 512 KB sanity floor (rejects HTML error pages)
 
@@ -334,15 +335,49 @@ pub fn validate_downloaded_binary(
     Ok(())
 }
 
-/// Determines the preferred directory for staging downloaded updates:
-/// prefers the current executable's directory (for atomic same-volume rename),
-/// falling back to `fallback_dir/updates` if the exe directory is read-only.
-pub fn resolve_staging_dir(fallback_dir: &Path) -> PathBuf {
+/// Returns `true` when the directory containing the currently running `deskdo.exe` is writable
+/// (i.e. in-place atomic self-update will succeed without admin privileges).
+pub fn is_exe_dir_writable() -> bool {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             let probe = parent.join(".deskdo_write_probe");
             if std::fs::write(&probe, b"ok").is_ok() {
                 let _ = std::fs::remove_file(&probe);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Builds ordered download URL candidates:
+/// 1. User's configured `github_proxy_url` (when non-empty)
+/// 2. Any distinct backup mirror from `FALLBACK_GITHUB_PROXIES` (when proxy mode is active)
+/// 3. Direct GitHub URL as final automatic fallback
+pub fn build_download_candidates(download_url: &str, github_proxy_url: &str) -> Vec<(String, bool)> {
+    let mut candidates: Vec<(String, bool)> = Vec::new();
+    let trimmed = github_proxy_url.trim();
+    if !trimmed.is_empty() {
+        let primary = apply_github_proxy(download_url, trimmed);
+        candidates.push((primary.clone(), true));
+        for &mirror in FALLBACK_GITHUB_PROXIES {
+            let alt = apply_github_proxy(download_url, mirror);
+            if alt != primary && !candidates.iter().any(|(u, _)| u == &alt) {
+                candidates.push((alt, true));
+            }
+        }
+    }
+    candidates.push((download_url.to_string(), false));
+    candidates
+}
+
+/// Determines the preferred directory for staging downloaded updates:
+/// prefers the current executable's directory (for atomic same-volume rename),
+/// falling back to `fallback_dir/updates` if the exe directory is read-only.
+pub fn resolve_staging_dir(fallback_dir: &Path) -> PathBuf {
+    if is_exe_dir_writable() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
                 return parent.to_path_buf();
             }
         }
@@ -353,7 +388,7 @@ pub fn resolve_staging_dir(fallback_dir: &Path) -> PathBuf {
 }
 
 /// Streams the latest `deskdo.exe` release asset into `staging_dir`, preferring `github_proxy_url`
-/// when configured and automatically falling back to direct GitHub if the proxy fails.
+/// when configured, failing over across backup mirrors, and falling back to direct GitHub.
 pub async fn download_release_binary<F>(
     http: &Client,
     info: &ReleaseInfo,
@@ -379,14 +414,7 @@ where
     let part_path = staging_dir.join(format!("deskdo_update_{safe_tag}.exe.part"));
     let final_path = staging_dir.join(format!("deskdo_update_{safe_tag}.new.exe"));
 
-    let mut candidates: Vec<(String, bool)> = Vec::new();
-    if !github_proxy_url.trim().is_empty() {
-        candidates.push((
-            apply_github_proxy(&info.download_url, github_proxy_url),
-            true,
-        ));
-    }
-    candidates.push((info.download_url.clone(), false));
+    let candidates = build_download_candidates(&info.download_url, github_proxy_url);
 
     let mut errors: Vec<String> = Vec::new();
     for (url, via_proxy) in candidates {

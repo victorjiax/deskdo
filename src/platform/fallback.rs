@@ -197,3 +197,10 @@ pub fn detect_system_proxy() -> Option<String> {
     }
     None
 }
+
+pub fn load_font_bytes_shared(path: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+    std::fs::read(path)
+        .ok()
+        .filter(|b| !b.is_empty())
+        .map(std::borrow::Cow::Owned)
+}

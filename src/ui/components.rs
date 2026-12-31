@@ -1860,5 +1860,143 @@ pub fn time_picker_popup_button(
     changed
 }
 
+/// Crisp 24px rounded capsule chip button (replaces boxy `ui.small_button` & `ui.selectable_label`).
+pub fn pill_chip(ui: &mut egui::Ui, label: &str, selected: bool, p: Palette) -> Response {
+    pill_chip_colored(ui, label, selected, None, p)
+}
+
+/// Crisp 24px rounded capsule chip button with optional custom foreground color when unselected.
+pub fn pill_chip_colored(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    custom_fg: Option<Color32>,
+    p: Palette,
+) -> Response {
+    let fill = if selected { p.accent_soft } else { p.card_bg };
+    let hover = if selected {
+        Palette::with_alpha(p.accent, 0.24)
+    } else {
+        p.card_hover
+    };
+    let fg = if selected {
+        p.accent
+    } else {
+        custom_fg.unwrap_or(p.text_secondary)
+    };
+    let stroke = Stroke::new(
+        1.0_f32,
+        if selected {
+            Palette::with_alpha(p.accent, 0.72)
+        } else {
+            p.border
+        },
+    );
+    compact_chip_button(ui, None, label, 24.0, 11.5, fill, hover, fg, stroke)
+}
+
+/// Sleek modern slider: 4px rounded track, accent progress fill, crisp white circular thumb with
+/// subtle hover ring, and a right-aligned value label pill.
+pub fn modern_slider(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: Option<f32>,
+    width: f32,
+    value_label: &str,
+    p: Palette,
+) -> bool {
+    let min = *range.start();
+    let max = *range.end();
+    let span = (max - min).max(f32::EPSILON);
+    let mut changed = false;
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let track_w = width.max(100.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(track_w, 24.0), Sense::click_and_drag());
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        let knob_r = 7.0_f32;
+        let left_x = rect.left() + knob_r;
+        let right_x = rect.right() - knob_r;
+        let usable_w = (right_x - left_x).max(1.0);
+
+        if resp.clicked() || resp.dragged() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let t = ((pos.x - left_x) / usable_w).clamp(0.0, 1.0);
+                let mut next = min + t * span;
+                if let Some(s) = step {
+                    if s > 0.0 {
+                        next = ((next - min) / s).round() * s + min;
+                    }
+                }
+                next = next.clamp(min, max);
+                if (next - *value).abs() > 1e-4 {
+                    *value = next;
+                    changed = true;
+                }
+            }
+        }
+
+        let t = ((*value - min) / span).clamp(0.0, 1.0);
+        let cy = rect.center().y;
+        let knob_x = left_x + t * usable_w;
+
+        // Track background
+        let track_rect = Rect::from_min_max(
+            Pos2::new(left_x, cy - 2.0),
+            Pos2::new(right_x, cy + 2.0),
+        );
+        ui.painter().rect_filled(
+            track_rect,
+            CornerRadius::same(2),
+            Palette::with_alpha(p.border, if p.is_dark { 0.85 } else { 0.70 }),
+        );
+
+        // Active accent fill
+        let active_rect = Rect::from_min_max(
+            Pos2::new(left_x, cy - 2.0),
+            Pos2::new(knob_x, cy + 2.0),
+        );
+        ui.painter()
+            .rect_filled(active_rect, CornerRadius::same(2), p.accent);
+
+        // Soft hover/drag halo
+        if resp.hovered() || resp.dragged() {
+            ui.painter().circle_filled(
+                Pos2::new(knob_x, cy),
+                knob_r + 3.5,
+                Palette::with_alpha(p.accent, 0.18),
+            );
+        }
+
+        // Crisp circular thumb
+        let thumb_fill = if p.is_dark {
+            Color32::from_rgb(245, 248, 252)
+        } else {
+            Color32::WHITE
+        };
+        ui.painter()
+            .circle_filled(Pos2::new(knob_x, cy), knob_r, thumb_fill);
+        ui.painter().circle_stroke(
+            Pos2::new(knob_x, cy),
+            knob_r,
+            Stroke::new(1.6_f32, p.accent),
+        );
+
+        // Clean readout text
+        ui.label(
+            RichText::new(value_label)
+                .size(11.5)
+                .color(p.text_secondary),
+        );
+    });
+
+    changed
+}
+
 
 
