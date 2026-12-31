@@ -96,11 +96,14 @@ pub fn apply_github_proxy(raw_url: &str, proxy_prefix: &str) -> String {
     format!("{trimmed}/{raw_url}")
 }
 
-/// Extracts a 64-hex SHA256 digest from release notes if present (e.g. `SHA256: <hex>`).
+/// Extracts a 64-hex SHA-256 digest from release notes if present (e.g. `SHA256:`, `SHA-256`, `SHA 256`).
 pub fn extract_sha256_from_notes(body: &str) -> Option<String> {
     let lower = body.to_ascii_lowercase();
-    let idx = lower.find("sha256")?;
-    let tail = &body[idx + 6..];
+    let tail_start = ["sha-256", "sha256", "sha 256"]
+        .iter()
+        .filter_map(|pat| lower.find(pat).map(|idx| idx + pat.len()))
+        .min()?;
+    let tail = &body[tail_start..];
     for token in tail.split(|c: char| !c.is_ascii_hexdigit()) {
         if token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()) {
             return Some(token.to_ascii_lowercase());

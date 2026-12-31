@@ -22,6 +22,8 @@ pub struct WebDavSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct DavSyncOutcome {
+    pub is_caldav: bool,
+    pub merged_snapshot: Option<WebDavSnapshot>,
     pub merged_task_lists: Option<Vec<TaskList>>,
     pub merged_tasks: Option<Vec<TaskItem>>,
     pub merged_events: Option<Vec<CalendarEvent>>,
@@ -201,6 +203,7 @@ pub async fn sync_dav(
     let pass = cfg.password.trim();
     let is_caldav = cfg.mode.eq_ignore_ascii_case("caldav");
     let mut parts = Vec::new();
+    let mut merged_snapshot = None;
     let mut merged_task_lists = None;
     let mut merged_tasks = None;
     let mut merged_events = None;
@@ -216,7 +219,22 @@ pub async fn sync_dav(
             get_req = get_req.basic_auth(user, Some(pass));
         }
         let remote_snap: Option<WebDavSnapshot> = match get_req.send().await {
-            Ok(resp) if resp.status().is_success() => resp.json::<WebDavSnapshot>().await.ok(),
+            Ok(resp) if resp.status().is_success() => {
+                let raw_text = resp
+                    .text()
+                    .await
+                    .map_err(|e| format!("WebDAV 读取远端响应失败：{e}"))?;
+                if raw_text.trim().is_empty() {
+                    None
+                } else {
+                    let parsed = serde_json::from_str::<WebDavSnapshot>(&raw_text).map_err(|e| {
+                        format!(
+                            "WebDAV 远端快照解析失败（已中止上传以防覆盖云端数据）：{e}"
+                        )
+                    })?;
+                    Some(parsed)
+                }
+            }
             Ok(resp) if resp.status().as_u16() == 404 => None,
             Ok(resp) => {
                 return Err(format!("WebDAV GET 失败 (HTTP {})", resp.status().as_u16()));
@@ -262,13 +280,30 @@ pub async fn sync_dav(
             merged.tasks.iter().filter(|t| !t.deleted).count(),
             merged.habits.len()
         ));
+        merged_snapshot = Some(merged.clone());
         merged_task_lists = Some(merged.task_lists);
         merged_tasks = Some(merged.tasks);
         merged_events = Some(merged.events);
         merged_habits = Some(merged.habits);
         merged_deleted_event_ids = Some(merged.deleted_event_ids);
     } else {
-        // 2. CalDAV REPORT pull + PUT push for local calendar events
+        // 2. CalDAV REPORT pull + PUT push for local calendar events + DELETE for tombstones
+        let base_slash = server_url.trim_end_matches('/');
+
+        // Propagate local deletions of previously pushed `local-ev-*` events to CalDAV
+        for deleted_id in local_cache
+            .deleted_event_ids
+            .keys()
+            .filter(|id| id.starts_with("local-ev-"))
+        {
+            let del_url = format!("{base_slash}/{deleted_id}.ics");
+            let mut del_req = http.delete(&del_url);
+            if !user.is_empty() {
+                del_req = del_req.basic_auth(user, Some(pass));
+            }
+            let _ = del_req.send().await;
+        }
+
         let report_method =
             Method::from_bytes(b"REPORT").map_err(|e| format!("Invalid REPORT method: {e}"))?;
         let report_body = r#"<?xml version="1.0" encoding="utf-8" ?>
@@ -307,12 +342,30 @@ pub async fn sync_dav(
         } else {
             "#8B5CF6"
         };
+        let local_ev_ids: std::collections::HashSet<&str> = local_cache
+            .events
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        let local_ev_sigs: std::collections::HashSet<(&str, chrono::NaiveDate, Option<chrono::NaiveTime>)> =
+            local_cache
+                .events
+                .iter()
+                .filter(|e| e.id.starts_with("local-ev-"))
+                .map(|e| (e.summary.as_str(), e.start_date, e.start_time))
+                .collect();
         for ics_block in extract_caldav_ics_blocks(&xml) {
-            let parsed = crate::model::ics::parse_ics_events(&ics_block, "caldav:remote", color);
-            caldav_events.extend(parsed);
+            for ev in crate::model::ics::parse_ics_events(&ics_block, "caldav:remote", color) {
+                // Avoid showing duplicates of `local-ev-*` events already rendered from `cache.events`
+                let is_dup_local = local_ev_ids.contains(ev.id.as_str())
+                    || local_ev_sigs.contains(&(ev.summary.as_str(), ev.start_date, ev.start_time))
+                    || local_cache.deleted_event_ids.contains_key(&ev.id);
+                if !is_dup_local {
+                    caldav_events.push(ev);
+                }
+            }
         }
 
-        let base_slash = server_url.trim_end_matches('/');
         let mut pushed = 0usize;
         for ev in local_cache
             .events
@@ -342,6 +395,8 @@ pub async fn sync_dav(
     }
 
     Ok(DavSyncOutcome {
+        is_caldav,
+        merged_snapshot,
         merged_task_lists,
         merged_tasks,
         merged_events,

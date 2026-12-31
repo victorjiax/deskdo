@@ -55,7 +55,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                     )
                     .clicked()
                     {
-                        match app.calendar_mode {
+                        let target_date = match app.calendar_mode {
                             CalendarLayoutMode::Week => {
                                 app.main_selected_date -= Duration::days(7);
                                 app.main_calendar_month = NaiveDate::from_ymd_opt(
@@ -64,6 +64,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                     1,
                                 )
                                 .unwrap_or(month);
+                                app.main_selected_date
                             }
                             CalendarLayoutMode::Day => {
                                 app.main_selected_date -= Duration::days(1);
@@ -73,12 +74,14 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                     1,
                                 )
                                 .unwrap_or(month);
+                                app.main_selected_date
                             }
                             CalendarLayoutMode::Month => {
                                 app.main_calendar_month = shift_month(month, -1);
+                                app.main_calendar_month
                             }
-                        }
-                        app.trigger_sync();
+                        };
+                        app.trigger_sync_if_date_outside_window(target_date);
                     }
                     if compact_chip_button(
                         ui,
@@ -107,7 +110,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                     )
                     .clicked()
                     {
-                        match app.calendar_mode {
+                        let target_date = match app.calendar_mode {
                             CalendarLayoutMode::Week => {
                                 app.main_selected_date += Duration::days(7);
                                 app.main_calendar_month = NaiveDate::from_ymd_opt(
@@ -116,6 +119,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                     1,
                                 )
                                 .unwrap_or(month);
+                                app.main_selected_date
                             }
                             CalendarLayoutMode::Day => {
                                 app.main_selected_date += Duration::days(1);
@@ -125,12 +129,14 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                     1,
                                 )
                                 .unwrap_or(month);
+                                app.main_selected_date
                             }
                             CalendarLayoutMode::Month => {
                                 app.main_calendar_month = shift_month(month, 1);
+                                app.main_calendar_month
                             }
-                        }
-                        app.trigger_sync();
+                        };
+                        app.trigger_sync_if_date_outside_window(target_date);
                     }
                 });
             });
@@ -148,7 +154,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                 app.main_selected_date = d;
                 app.main_calendar_month =
                     NaiveDate::from_ymd_opt(d.year(), d.month(), 1).unwrap_or(d);
-                app.trigger_sync();
+                app.trigger_sync_if_date_outside_window(d);
             }
         }
 

@@ -487,11 +487,12 @@ pub fn import_events_ics(cache: &mut CachedData, ics_text: &str, enqueue_sync: b
         if duplicate {
             continue;
         }
-        cache.add_calendar_event(
+        cache.add_calendar_event_range(
             cal_id.clone(),
             ev.summary,
             ev.description,
             ev.start_date,
+            Some(ev.end_date),
             ev.start_time,
             ev.end_time,
             ev.all_day,

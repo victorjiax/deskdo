@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.7.0
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.0");
+    // 1. Version incremented cleanly to 0.7.1
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.1");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -1728,6 +1728,135 @@ fn e2e_v070_security_clamping_tombstones_backup_postpone_and_mcp() {
         other => panic!("unexpected command: {other:?}"),
     }
 }
+
+#[test]
+fn e2e_v071_sync_migration_sha256_hotkeys_and_multiday_events() {
+    use chrono::{Duration, Local};
+    use deskdo::interop::{export_events_ics, import_events_ics};
+    use deskdo::model::{CachedData, PendingOp, TaskPriority};
+    use deskdo::platform::{
+        global_hotkey_status, HOTKEY_STATUS_CONFLICT, HOTKEY_STATUS_INVALID, HOTKEY_STATUS_OK,
+    };
+    use deskdo::updater::extract_sha256_from_notes;
+
+    let today = Local::now().date_naive();
+
+    // 1. P0.3: extract_sha256_from_notes handles SHA-256 (hyphenated), SHA256:, and SHA 256
+    let hex = "f196ff055209faa53f9fd92c37d69e263cadf0bef1a90e7ef3ac6fc50ff27d69";
+    assert_eq!(
+        extract_sha256_from_notes(&format!("### 校验信息 (SHA-256)\n```text\n{hex}  deskdo.exe\n```"))
+            .as_deref(),
+        Some(hex)
+    );
+    assert_eq!(
+        extract_sha256_from_notes(&format!("SHA 256: {hex}")).as_deref(),
+        Some(hex)
+    );
+    assert_eq!(
+        extract_sha256_from_notes(&format!("SHA256: {hex}")).as_deref(),
+        Some(hex)
+    );
+
+    // 2. P0.1: Offline local-only items migrate cleanly into pending_ops before Google sign-in
+    let mut cache = CachedData::new_local_empty();
+    let custom_list = cache.add_task_list("离线项目".into(), false);
+    let parent = cache.add_task(
+        custom_list.id.clone(),
+        "离线父任务".into(),
+        None,
+        Some(today),
+        None,
+        TaskPriority::High,
+        None,
+        false,
+    );
+    let child = cache.add_task(
+        custom_list.id.clone(),
+        "离线子任务".into(),
+        None,
+        Some(today),
+        None,
+        TaskPriority::Medium,
+        Some(parent.id.clone()),
+        false,
+    );
+    let trip_end = today + Duration::days(2);
+    let trip = cache.add_calendar_event_range(
+        "local_calendar".into(),
+        "上海出差 3 天".into(),
+        Some("客户拜访".into()),
+        today,
+        Some(trip_end),
+        None,
+        None,
+        true,
+        false,
+    );
+    assert!(cache.pending_ops.is_empty());
+    assert_eq!(cache.enqueue_unsynced_local_items_for_google(true), 4);
+    // Re-running must be idempotent (0 duplicates queued)
+    assert_eq!(cache.enqueue_unsynced_local_items_for_google(true), 0);
+    // Verify parent task is queued before subtask and multi-day event preserves end_date
+    let parent_idx = cache
+        .pending_ops
+        .iter()
+        .position(|r| matches!(&r.op, PendingOp::CreateTask { local_id, .. } if local_id == &parent.id))
+        .expect("parent CreateTask queued");
+    let child_idx = cache
+        .pending_ops
+        .iter()
+        .position(|r| matches!(&r.op, PendingOp::CreateTask { local_id, .. } if local_id == &child.id))
+        .expect("child CreateTask queued");
+    assert!(parent_idx < child_idx, "parent must be created before subtask");
+    assert!(cache.pending_ops.iter().any(|r| matches!(
+        &r.op,
+        PendingOp::CreateCalendarEvent { local_id, end_date, .. }
+            if local_id == &trip.id && *end_date == Some(trip_end)
+    )));
+
+    // 3. Feature B: Multi-day calendar event spans all days, updates end_date, and roundtrips via ICS
+    assert!(trip.occurs_on(today));
+    assert!(trip.occurs_on(today + Duration::days(1)));
+    assert!(trip.occurs_on(trip_end));
+    assert!(!trip.occurs_on(today + Duration::days(3)));
+
+    let extended_end = today + Duration::days(4);
+    assert!(cache.update_calendar_event_range(
+        &trip.id,
+        "上海出差 5 天".into(),
+        Some("延长两天".into()),
+        today,
+        Some(extended_end),
+        None,
+        None,
+        true,
+        true,
+    ));
+    let updated_trip = cache.events.iter().find(|e| e.id == trip.id).unwrap();
+    assert_eq!(updated_trip.end_date, extended_end);
+    assert!(updated_trip.occurs_on(today + Duration::days(4)));
+    assert!(cache.pending_ops.iter().any(|r| matches!(
+        &r.op,
+        PendingOp::UpdateCalendarEvent { event_id, end_date, .. }
+            if event_id == &trip.id && *end_date == Some(extended_end)
+    )));
+
+    let ics = export_events_ics(&cache);
+    let mut imported_cache = CachedData::new_local_empty();
+    assert_eq!(import_events_ics(&mut imported_cache, &ics, false), 1);
+    let reimported = &imported_cache.events[0];
+    assert_eq!(reimported.start_date, today);
+    assert_eq!(reimported.end_date, extended_end);
+    assert!(reimported.all_day);
+
+    // 4. Feature A: Global hotkey status API & constants are well-formed
+    let (qa, tm, fl) = global_hotkey_status();
+    assert!(qa <= HOTKEY_STATUS_INVALID);
+    assert!(tm <= HOTKEY_STATUS_INVALID);
+    assert!(fl <= HOTKEY_STATUS_INVALID);
+    assert_ne!(HOTKEY_STATUS_OK, HOTKEY_STATUS_CONFLICT);
+}
+
 
 
 

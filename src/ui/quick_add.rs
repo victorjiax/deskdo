@@ -419,13 +419,60 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     i18n.is_zh(),
                     p,
                 );
-                if !app.quick_add.create_as_event && app.quick_add.manual_date.is_some()
+                if app.quick_add.create_as_event {
+                    let start_d = effective_date.unwrap_or(today);
+                    ui.label(
+                        RichText::new(i18n.pick("至", "to"))
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                    let mut end_d = app
+                        .quick_add
+                        .manual_end_date
+                        .map(|d| d.max(start_d))
+                        .or(Some(start_d));
+                    if crate::ui::components::date_picker_popup_button(
+                        ui,
+                        "quick_add_end_date",
+                        &mut end_d,
+                        false,
+                        i18n.is_zh(),
+                        p,
+                    ) {
+                        app.quick_add.manual_end_date =
+                            end_d.map(|d| d.max(start_d)).filter(|&d| d > start_d);
+                    }
+                    if let Some(ed) = app.quick_add.manual_end_date.filter(|&d| d > start_d) {
+                        let days = (ed - start_d).num_days() + 1;
+                        let lbl = if i18n.is_zh() {
+                            format!("共{days}天")
+                        } else {
+                            format!("{days}d")
+                        };
+                        ui.label(RichText::new(lbl).size(12.0).color(p.accent));
+                        if crate::ui::components::compact_chip_button(
+                            ui,
+                            None,
+                            i18n.pick("单日", "1d"),
+                            24.0,
+                            12.0,
+                            p.card_bg,
+                            p.card_hover,
+                            p.muted,
+                            Stroke::new(1.0_f32, p.hairline),
+                        )
+                        .clicked()
+                        {
+                            app.quick_add.manual_end_date = None;
+                        }
+                    }
+                } else if app.quick_add.manual_date.is_some()
                     && crate::ui::components::compact_chip_button(
                         ui,
                         None,
                         i18n.pick("无日期", "Clear"),
                         24.0,
-                        11.5,
+                        12.0,
                         p.card_bg,
                         p.card_hover,
                         p.muted,
@@ -698,12 +745,14 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         .or_else(|| app.cache.calendars.first().map(|c| c.id.clone()))
                         .unwrap_or_else(|| "primary".to_string());
                     let date = effective_date.unwrap_or(today);
+                    let end_date = app.quick_add.manual_end_date.map(|d| d.max(date));
                     let all_day = effective_time.is_none();
-                    app.cache.add_calendar_event(
+                    app.cache.add_calendar_event_range(
                         cal_id,
                         parsed.clean_title,
                         notes,
                         date,
+                        end_date,
                         effective_time,
                         None,
                         all_day,
@@ -733,6 +782,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 app.quick_add.input.clear();
                 app.quick_add.notes.clear();
                 app.quick_add.manual_date = None;
+                app.quick_add.manual_end_date = None;
                 app.quick_add.manual_time = None;
                 app.quick_add.manual_priority = None;
                 app.quick_add.manual_quadrant = None;

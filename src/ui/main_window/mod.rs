@@ -88,6 +88,9 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
 
     let (sync_short_label, sync_dot_color) = compute_sync_summary(app, p);
 
+    let shell_fill = main_shell_bg(app, p);
+    let island_fill = main_island_bg(app, p);
+
     // ── Left Sidebar (Floating 20px Rounded Glass Island: Expanded OR Compact Count Rail) ──
     if app.config.sidebar_collapsed {
         egui::SidePanel::left("deskdo_sidebar_rail")
@@ -96,7 +99,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
-                    .fill(p.bg)
+                    .fill(shell_fill)
                     .inner_margin(Margin {
                         left: 10,
                         right: 2,
@@ -106,7 +109,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             )
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(p.sidebar_bg)
+                    .fill(island_fill)
                     .stroke(Stroke::new(1.0_f32, p.glass_rim))
                     .corner_radius(CornerRadius::same(20))
                     .inner_margin(Margin::ZERO)
@@ -382,7 +385,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
-                    .fill(p.bg)
+                    .fill(shell_fill)
                     .inner_margin(Margin {
                         left: 10,
                         right: 2,
@@ -392,7 +395,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             )
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(p.sidebar_bg)
+                    .fill(island_fill)
                     .stroke(Stroke::new(1.0_f32, p.glass_rim))
                     .corner_radius(CornerRadius::same(20))
                     .inner_margin(Margin::ZERO)
@@ -883,7 +886,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
-                    .fill(p.bg)
+                    .fill(shell_fill)
                     .inner_margin(Margin {
                         left: 2,
                         right: 10,
@@ -893,7 +896,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             )
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(p.sidebar_bg)
+                    .fill(island_fill)
                     .stroke(Stroke::new(1.0_f32, p.glass_rim))
                     .corner_radius(CornerRadius::same(18))
                     .inner_margin(Margin::same(16))
@@ -929,7 +932,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
     egui::CentralPanel::default()
         .frame(
             egui::Frame::NONE
-                .fill(p.bg)
+                .fill(shell_fill)
                 .inner_margin(Margin {
                     left: 16,
                     right: 16,
@@ -1639,6 +1642,36 @@ fn handle_main_window_borderless_resize(ctx: &egui::Context) {
 /// Single unified frameless top bar with balanced 3-zone geometry:
 /// Left (Brand), True Center (5-Tab Workspace Switcher), Right (Weather / Focus / + Add / ··· / — □ ✕).
 /// All right-side controls share an exact 26px height and vertical center axis.
+fn main_shell_bg(app: &DeskDoApp, p: Palette) -> Color32 {
+    if !app.dwm_backdrop_active {
+        return p.bg;
+    }
+    match app.config.window_backdrop {
+        crate::config::WindowBackdrop::Solid => p.bg,
+        crate::config::WindowBackdrop::Mica => {
+            Palette::with_alpha(p.bg, if p.is_dark { 0.72 } else { 0.78 })
+        }
+        crate::config::WindowBackdrop::Acrylic => {
+            Palette::with_alpha(p.bg, if p.is_dark { 0.58 } else { 0.66 })
+        }
+    }
+}
+
+fn main_island_bg(app: &DeskDoApp, p: Palette) -> Color32 {
+    if !app.dwm_backdrop_active {
+        return p.sidebar_bg;
+    }
+    match app.config.window_backdrop {
+        crate::config::WindowBackdrop::Solid => p.sidebar_bg,
+        crate::config::WindowBackdrop::Mica => {
+            Palette::with_alpha(p.sidebar_bg, if p.is_dark { 0.84 } else { 0.86 })
+        }
+        crate::config::WindowBackdrop::Acrylic => {
+            Palette::with_alpha(p.sidebar_bg, if p.is_dark { 0.76 } else { 0.80 })
+        }
+    }
+}
+
 fn render_unified_top_bar(
     app: &mut DeskDoApp,
     ctx: &egui::Context,
@@ -1653,7 +1686,7 @@ fn render_unified_top_bar(
         .show_separator_line(false)
         .frame(
             egui::Frame::NONE
-                .fill(p.bg)
+                .fill(main_shell_bg(app, p))
                 .inner_margin(Margin {
                     left: 12,
                     right: 10,

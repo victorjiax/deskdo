@@ -682,9 +682,13 @@ pub fn virtual_desktop_bounds_logical() -> Option<(f32, f32, f32, f32)> {
 }
 
 /// Applies native Windows 11 22H2+ DWM system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE = 38`)
-/// to the main DeskDo window (0 KB heap RAM; silently no-ops on Windows 10 / older builds).
+/// with `DwmExtendFrameIntoClientArea` so Mica / Acrylic shows cleanly through the frameless
+/// OpenGL surface (0 KB heap RAM; returns `false` on Windows 10 so UI keeps opaque Solid fill).
 /// `mode`: `0` = Standard solid, `1` = Mica (`DWMSBT_MAINWINDOW`), `2` = Acrylic (`DWMSBT_TRANSIENTWINDOW`).
 pub fn apply_main_window_backdrop(mode: u8, is_dark: bool) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
+    use windows_sys::Win32::UI::Controls::MARGINS;
+
     if super::tray::is_main_window_cloaked() {
         return false;
     }
@@ -713,7 +717,33 @@ pub fn apply_main_window_backdrop(mode: u8, is_dark: bool) -> bool {
             (&backdrop as *const i32).cast(),
             std::mem::size_of::<i32>() as u32,
         );
-        hr == 0
+        let active = mode != 0 && hr == 0;
+        let margins = if active {
+            MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            }
+        } else {
+            MARGINS {
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 0,
+                cyBottomHeight: 0,
+            }
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let _ = SetWindowPos(
+            hwnd,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        active
     }
 }
 

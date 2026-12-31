@@ -190,6 +190,11 @@ use self::windows as imp;
 #[cfg(not(windows))]
 use self::fallback as imp;
 
+pub const HOTKEY_STATUS_DISABLED: u8 = 0;
+pub const HOTKEY_STATUS_OK: u8 = 1;
+pub const HOTKEY_STATUS_CONFLICT: u8 = 2;
+pub const HOTKEY_STATUS_INVALID: u8 = 3;
+
 pub use self::imp::{
     acquire_single_instance_or_activate, apply_desktop_widget_window_style,
     apply_flyout_window_style, apply_main_window_backdrop, apply_main_window_chrome,
@@ -197,9 +202,9 @@ pub use self::imp::{
     begin_widget_drag_anchor, cleanup_platform_services, delete_dav_password,
     detect_system_accent_color, detect_system_dark_mode, detect_system_proxy,
     detect_taskbar_dark_mode, ensure_autostart_command_current,
-    ensure_widget_survives_show_desktop, hide_main_window_to_tray, init_high_dpi,
-    is_autostart_enabled, is_main_window_cloaked, is_main_window_visible, load_dav_password,
-    load_font_bytes_shared, match_widget_height_to_peer, pick_open_file_path,
+    ensure_widget_survives_show_desktop, global_hotkey_status, hide_main_window_to_tray,
+    init_high_dpi, is_autostart_enabled, is_main_window_cloaked, is_main_window_visible,
+    load_dav_password, load_font_bytes_shared, match_widget_height_to_peer, pick_open_file_path,
     play_notification_chime, primary_work_area_logical, restore_and_focus_main_window,
     save_dav_password, send_desktop_notification, set_autostart_enabled,
     set_quadrant_pin_watchdog, set_taskbar_clock_intercept, set_tray_click_opens_flyout,

@@ -163,6 +163,10 @@ pub fn update_tray_tooltip(_tip: &str) {}
 
 pub fn update_global_hotkeys(_quick_add: &str, _toggle_main: &str, _toggle_flyout: &str) {}
 
+pub fn global_hotkey_status() -> (u8, u8, u8) {
+    (1, 1, 1)
+}
+
 pub fn detect_system_dark_mode() -> bool {
     true
 }

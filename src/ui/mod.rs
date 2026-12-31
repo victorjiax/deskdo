@@ -58,6 +58,7 @@ pub struct EventEditDraft {
     pub summary: String,
     pub description: String,
     pub date_text: String,
+    pub end_date_text: String,
     pub start_time_text: String,
     pub end_time_text: String,
     pub all_day: bool,
@@ -80,6 +81,7 @@ pub struct QuickAddState {
     pub selected_list_id: Option<String>,
     pub selected_calendar_id: Option<String>,
     pub manual_date: Option<NaiveDate>,
+    pub manual_end_date: Option<NaiveDate>,
     pub manual_time: Option<NaiveTime>,
     pub manual_priority: Option<TaskPriority>,
     pub manual_quadrant: Option<TaskQuadrant>,
@@ -243,12 +245,16 @@ pub struct DeskDoApp {
     pub applied_quadrant_theme:
         Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
     pub applied_main_opacity: Option<f32>,
+    pub dwm_backdrop_active: bool,
     pub applied_ui_zoom: Option<f32>,
     pub initial_ram_trimmed: bool,
     pub frame_count: u32,
     pub hide_grace_until: Option<Instant>,
     pub minimized_cloak_applied: bool,
     pub should_quit: bool,
+    /// Last synced calendar date window `(min_date, max_date)` so calendar browsing within
+    /// cached dates never spams redundant full remote syncs.
+    pub synced_date_window: Option<(NaiveDate, NaiveDate)>,
 
     // WebDAV / CalDAV sync status (M1)
     pub dav_syncing: bool,
@@ -259,6 +265,7 @@ pub struct DeskDoApp {
     pub local_api_rx: Option<std::sync::mpsc::Receiver<crate::local_api::LocalApiCommand>>,
     pub local_api_error: Option<String>,
     pub last_local_api_snap_at: Instant,
+    pub local_api_dirty: std::sync::atomic::AtomicBool,
 
     // In-app GitHub self-updater state (0 extra threads / 0 idle RAM)
     pub data_dir_override: Option<std::path::PathBuf>,
@@ -514,6 +521,7 @@ impl DeskDoApp {
             applied_widget_theme: None,
             applied_quadrant_theme: None,
             applied_main_opacity: None,
+            dwm_backdrop_active: false,
             applied_ui_zoom: None,
             initial_ram_trimmed: false,
             frame_count: 0,
@@ -524,12 +532,14 @@ impl DeskDoApp {
             },
             minimized_cloak_applied: !start_minimized,
             should_quit: false,
+            synced_date_window: None,
             dav_syncing: false,
             dav_last_status: None,
             local_api_server: None,
             local_api_rx: None,
             local_api_error: None,
             last_local_api_snap_at: Instant::now(),
+            local_api_dirty: std::sync::atomic::AtomicBool::new(true),
             data_dir_override,
             update_state: crate::updater::UpdateState::Idle,
             update_banner_dismissed: false,
@@ -661,6 +671,8 @@ impl DeskDoApp {
     }
 
     pub fn save_cache(&self) {
+        self.local_api_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
         if let Err(e) = self.store.save_cache(&self.cache) {
             tracing::error!("Failed to save cache: {e}");
         }
@@ -1033,6 +1045,13 @@ impl DeskDoApp {
     }
 
     pub fn trigger_sign_in(&mut self) {
+        let migrated = self
+            .cache
+            .enqueue_unsynced_local_items_for_google(!self.config.calendar_read_only);
+        if migrated > 0 {
+            tracing::info!("Queued {migrated} local offline item(s) for upload after Google sign-in");
+            self.save_cache();
+        }
         let msg = self
             .i18n()
             .pick(
@@ -1046,7 +1065,9 @@ impl DeskDoApp {
     }
 
     pub fn trigger_sign_out(&mut self) {
-        let _ = self.sync_tx.send(SyncCommand::SignOut);
+        let _ = self.sync_tx.send(SyncCommand::SignOut {
+            proxy_url: self.config.proxy_url.clone(),
+        });
     }
 
     pub fn trigger_sync(&mut self) {
@@ -1071,12 +1092,37 @@ impl DeskDoApp {
             return;
         }
         let ctx = self.build_sync_context();
+        let today = Local::now().date_naive();
+        let min_d = (today - chrono::Duration::days(90))
+            .min(ctx.anchor_date - chrono::Duration::days(60));
+        let max_d = (today + chrono::Duration::days(365))
+            .max(ctx.anchor_date + chrono::Duration::days(120));
+        self.synced_date_window = Some((min_d, max_d));
         let _ = self.sync_tx.send(SyncCommand::SyncNow(ctx));
         self.trigger_ics_sync();
         if self.config.dav.enabled {
             self.trigger_dav_sync();
         }
         self.last_auto_sync = Instant::now();
+    }
+
+    /// Triggers a remote sync only when the user navigates near or beyond the currently cached
+    /// Google Calendar date range (`-90d..+365d` with a 15-day safety buffer), avoiding wasteful
+    /// full syncs on every single Prev/Next day or month click.
+    pub fn trigger_sync_if_date_outside_window(&mut self, target_date: NaiveDate) {
+        if !platform::has_saved_tokens() {
+            return;
+        }
+        let today = Local::now().date_naive();
+        let (min_d, max_d) = self.synced_date_window.unwrap_or((
+            today - chrono::Duration::days(90),
+            today + chrono::Duration::days(365),
+        ));
+        let safe_min = min_d + chrono::Duration::days(15);
+        let safe_max = max_d - chrono::Duration::days(30);
+        if target_date < safe_min || target_date > safe_max {
+            self.trigger_sync();
+        }
     }
 
     pub fn trigger_ics_sync(&self) {
@@ -1539,6 +1585,7 @@ impl DeskDoApp {
         self.quick_add.open = true;
         self.quick_add.focus_requested = true;
         self.quick_add.create_as_event = as_event;
+        self.quick_add.manual_end_date = None;
         if self.quick_add.selected_list_id.is_none() {
             self.quick_add.selected_list_id = self.cache.task_lists.first().map(|l| l.id.clone());
         }
@@ -1815,7 +1862,8 @@ impl DeskDoApp {
                     let n_tasks = snap.tasks.len();
                     let n_events = snap.events.len();
 
-                    // Preserve any new offline ops & local items created while this sync was in flight!
+                    // Preserve any new offline ops created while this sync was in flight
+                    // AND any transiently failed ops still in `snap.remaining_pending_ops`!
                     let in_flight_ops: Vec<_> = self
                         .cache
                         .pending_ops
@@ -1825,27 +1873,59 @@ impl DeskDoApp {
                         .collect();
                     let has_in_flight = !in_flight_ops.is_empty();
 
-                    let mut in_flight_local_tasks = Vec::new();
-                    let mut in_flight_local_events = Vec::new();
-                    let mut in_flight_local_lists = Vec::new();
-                    for rec in &in_flight_ops {
+                    let mut preserved_local_tasks = Vec::new();
+                    let mut preserved_local_events = Vec::new();
+                    let mut preserved_local_lists = Vec::new();
+                    for rec in in_flight_ops.iter().chain(snap.remaining_pending_ops.iter()) {
                         match &rec.op {
                             crate::model::PendingOp::CreateTask { local_id, .. } => {
                                 if let Some(t) = self.cache.tasks.iter().find(|t| &t.id == local_id) {
-                                    in_flight_local_tasks.push(t.clone());
+                                    if !preserved_local_tasks
+                                        .iter()
+                                        .any(|x: &crate::model::TaskItem| x.id == t.id)
+                                    {
+                                        preserved_local_tasks.push(t.clone());
+                                    }
                                 }
                             }
                             crate::model::PendingOp::CreateCalendarEvent { local_id, .. } => {
-                                if let Some(e) = self.cache.events.iter().find(|e| &e.id == local_id) {
-                                    in_flight_local_events.push(e.clone());
+                                if let Some(e) =
+                                    self.cache.events.iter().find(|e| &e.id == local_id)
+                                {
+                                    if !preserved_local_events
+                                        .iter()
+                                        .any(|x: &crate::model::CalendarEvent| x.id == e.id)
+                                    {
+                                        preserved_local_events.push(e.clone());
+                                    }
                                 }
                             }
                             crate::model::PendingOp::CreateList { local_id, .. } => {
-                                if let Some(l) = self.cache.task_lists.iter().find(|l| &l.id == local_id) {
-                                    in_flight_local_lists.push(l.clone());
+                                if let Some(l) =
+                                    self.cache.task_lists.iter().find(|l| &l.id == local_id)
+                                {
+                                    if !preserved_local_lists
+                                        .iter()
+                                        .any(|x: &crate::model::TaskList| x.id == l.id)
+                                    {
+                                        preserved_local_lists.push(l.clone());
+                                    }
                                 }
                             }
                             _ => {}
+                        }
+                    }
+                    // When Google Calendar is in read-only mode, preserve user-created local events
+                    if self.config.calendar_read_only && !was_demo {
+                        for e in self
+                            .cache
+                            .events
+                            .iter()
+                            .filter(|e| e.id.starts_with("local-ev-") && !crate::storage::is_demo_id(&e.id))
+                        {
+                            if !preserved_local_events.iter().any(|x| x.id == e.id) {
+                                preserved_local_events.push(e.clone());
+                            }
                         }
                     }
 
@@ -1854,13 +1934,13 @@ impl DeskDoApp {
                     }
                     if snap.tasks_ok {
                         self.cache.task_lists = snap.task_lists;
-                        for l in in_flight_local_lists {
+                        for l in preserved_local_lists {
                             if !self.cache.task_lists.iter().any(|x| x.id == l.id) {
                                 self.cache.task_lists.push(l);
                             }
                         }
                         self.cache.tasks = snap.tasks;
-                        for t in in_flight_local_tasks {
+                        for t in preserved_local_tasks {
                             if !self.cache.tasks.iter().any(|x| x.id == t.id) {
                                 self.cache.tasks.push(t);
                             }
@@ -1869,7 +1949,7 @@ impl DeskDoApp {
                     if snap.cal_ok {
                         self.cache.calendars = snap.calendars;
                         self.cache.events = snap.events;
-                        for e in in_flight_local_events {
+                        for e in preserved_local_events {
                             if !self.cache.events.iter().any(|x| x.id == e.id) {
                                 self.cache.events.push(e);
                             }
@@ -1919,7 +1999,11 @@ impl DeskDoApp {
                 }
                 SyncEvent::IcsSynced { events, warning } => {
                     let count = events.len();
-                    self.cache.ics_events = events;
+                    // Preserve CalDAV-sourced events stored alongside ICS subscription feeds!
+                    self.cache
+                        .ics_events
+                        .retain(|e| e.calendar_id.starts_with("caldav:"));
+                    self.cache.ics_events.extend(events);
                     self.save_cache();
                     if let Some(warn) = warning {
                         self.set_banner(format!("ICS 订阅部分刷新失败：{warn}"));
@@ -1929,22 +2013,35 @@ impl DeskDoApp {
                 }
                 SyncEvent::DavSyncSucceeded(outcome) => {
                     self.dav_syncing = false;
-                    if let Some(lists) = outcome.merged_task_lists {
-                        self.cache.task_lists = lists;
+                    if let Some(remote_merged) = outcome.merged_snapshot {
+                        // Re-merge against the live `self.cache` so edits/completions made while
+                        // WebDAV GET+PUT was in flight are NEVER silently clobbered!
+                        let live_merged =
+                            crate::dav::merge_webdav_snapshot(&self.cache, &remote_merged);
+                        self.cache.task_lists = live_merged.task_lists;
+                        self.cache.tasks = live_merged.tasks;
+                        self.cache.events = live_merged.events;
+                        self.cache.habits = live_merged.habits;
+                        self.cache.deleted_event_ids = live_merged.deleted_event_ids;
+                    } else {
+                        if let Some(lists) = outcome.merged_task_lists {
+                            self.cache.task_lists = lists;
+                        }
+                        if let Some(tasks) = outcome.merged_tasks {
+                            self.cache.tasks = tasks;
+                        }
+                        if let Some(events) = outcome.merged_events {
+                            self.cache.events = events;
+                        }
+                        if let Some(habits) = outcome.merged_habits {
+                            self.cache.habits = habits;
+                        }
+                        if let Some(tombstones) = outcome.merged_deleted_event_ids {
+                            self.cache.deleted_event_ids = tombstones;
+                        }
                     }
-                    if let Some(tasks) = outcome.merged_tasks {
-                        self.cache.tasks = tasks;
-                    }
-                    if let Some(events) = outcome.merged_events {
-                        self.cache.events = events;
-                    }
-                    if let Some(habits) = outcome.merged_habits {
-                        self.cache.habits = habits;
-                    }
-                    if let Some(tombstones) = outcome.merged_deleted_event_ids {
-                        self.cache.deleted_event_ids = tombstones;
-                    }
-                    if !outcome.caldav_events.is_empty() {
+                    if outcome.is_caldav {
+                        // Always replace previous CalDAV events even when remote became empty!
                         self.cache
                             .ics_events
                             .retain(|e| !e.calendar_id.starts_with("caldav:"));
@@ -2071,6 +2168,7 @@ impl DeskDoApp {
         self.minimized_cloak_applied = true;
         self.hide_grace_until = None;
         self.applied_main_opacity = None;
+        self.applied_main_theme = None;
         if cfg!(windows) {
             let _ = platform::restore_and_focus_main_window();
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -2483,6 +2581,10 @@ impl eframe::App for DeskDoApp {
 
         if self.local_api_server.is_some()
             && self.last_local_api_snap_at.elapsed() >= StdDuration::from_secs(2)
+            && (self
+                .local_api_dirty
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+                || self.pomodoro.running)
         {
             self.push_local_api_snapshot();
         }
@@ -2669,7 +2771,7 @@ impl eframe::App for DeskDoApp {
                 palette.is_dark,
                 (palette.bg.r(), palette.bg.g(), palette.bg.b()),
             );
-            let _ = platform::apply_main_window_backdrop(
+            self.dwm_backdrop_active = platform::apply_main_window_backdrop(
                 self.config.window_backdrop.dwm_mode(),
                 palette.is_dark,
             );
@@ -2750,7 +2852,7 @@ impl eframe::App for DeskDoApp {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if cfg!(windows) {
+        if cfg!(windows) && !self.dwm_backdrop_active {
             self.palette().bg.to_normalized_gamma_f32()
         } else {
             egui::Rgba::TRANSPARENT.to_array()

@@ -1348,6 +1348,32 @@ impl CachedData {
         all_day: bool,
         enqueue_sync: bool,
     ) -> CalendarEvent {
+        self.add_calendar_event_range(
+            calendar_id,
+            summary,
+            description,
+            start_date,
+            None,
+            start_time,
+            end_time,
+            all_day,
+            enqueue_sync,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_calendar_event_range(
+        &mut self,
+        calendar_id: String,
+        summary: String,
+        description: Option<String>,
+        start_date: NaiveDate,
+        end_date: Option<NaiveDate>,
+        start_time: Option<NaiveTime>,
+        end_time: Option<NaiveTime>,
+        all_day: bool,
+        enqueue_sync: bool,
+    ) -> CalendarEvent {
         let color_hex = self
             .calendars
             .iter()
@@ -1355,6 +1381,7 @@ impl CachedData {
             .map(|c| c.color_hex.clone())
             .unwrap_or_else(|| "#10B981".to_string());
 
+        let effective_end = end_date.unwrap_or(start_date).max(start_date);
         let local_id = format!("local-ev-{}", Uuid::new_v4());
         let ev = CalendarEvent {
             id: local_id.clone(),
@@ -1366,7 +1393,7 @@ impl CachedData {
             color_hex,
             all_day,
             start_date,
-            end_date: start_date,
+            end_date: effective_end,
             start_time: if all_day { None } else { start_time },
             end_time: if all_day { None } else { end_time },
             start_rfc3339: None,
@@ -1380,6 +1407,7 @@ impl CachedData {
                 summary,
                 description,
                 start_date,
+                end_date: Some(effective_end),
                 start_time,
                 end_time,
                 all_day,
@@ -1400,13 +1428,40 @@ impl CachedData {
         all_day: bool,
         enqueue_sync: bool,
     ) -> bool {
+        self.update_calendar_event_range(
+            event_id,
+            summary,
+            description,
+            start_date,
+            None,
+            start_time,
+            end_time,
+            all_day,
+            enqueue_sync,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_calendar_event_range(
+        &mut self,
+        event_id: &str,
+        summary: String,
+        description: Option<String>,
+        start_date: NaiveDate,
+        end_date: Option<NaiveDate>,
+        start_time: Option<NaiveTime>,
+        end_time: Option<NaiveTime>,
+        all_day: bool,
+        enqueue_sync: bool,
+    ) -> bool {
         let Some(ev) = self.events.iter_mut().find(|e| e.id == event_id) else {
             return false;
         };
+        let effective_end = end_date.unwrap_or(start_date).max(start_date);
         ev.summary = summary.clone();
         ev.description = description.clone();
         ev.start_date = start_date;
-        ev.end_date = start_date;
+        ev.end_date = effective_end;
         ev.all_day = all_day;
         ev.start_time = if all_day { None } else { start_time };
         ev.end_time = if all_day { None } else { end_time };
@@ -1419,6 +1474,7 @@ impl CachedData {
                 summary,
                 description,
                 start_date,
+                end_date: Some(effective_end),
                 start_time,
                 end_time,
                 all_day,
@@ -1462,6 +1518,112 @@ impl CachedData {
             .map(|t| t.id.clone())
             .collect();
         self.batch_set_due_date(&ids, Some(tomorrow), enqueue_sync)
+    }
+
+    /// Promotes any non-demo local-only lists, tasks (parents before subtasks), and events
+    /// created while offline/logged-out into `pending_ops` so signing in to Google uploads
+    /// them instead of wiping them out on the first remote snapshot.
+    pub fn enqueue_unsynced_local_items_for_google(&mut self, include_events: bool) -> usize {
+        if self.is_demo_data {
+            return 0;
+        }
+        let mut queued_lists = std::collections::HashSet::new();
+        let mut queued_tasks = std::collections::HashSet::new();
+        let mut queued_events = std::collections::HashSet::new();
+        for rec in &self.pending_ops {
+            match &rec.op {
+                PendingOp::CreateList { local_id, .. } => {
+                    queued_lists.insert(local_id.clone());
+                }
+                PendingOp::CreateTask { local_id, .. } => {
+                    queued_tasks.insert(local_id.clone());
+                }
+                PendingOp::CreateCalendarEvent { local_id, .. } => {
+                    queued_events.insert(local_id.clone());
+                }
+                _ => {}
+            }
+        }
+
+        let mut added = 0usize;
+        let local_lists: Vec<(String, String)> = self
+            .task_lists
+            .iter()
+            .filter(|l| {
+                l.id.starts_with("local-list-")
+                    && l.id != "local-list-default"
+                    && !is_demo_id(&l.id)
+                    && !queued_lists.contains(&l.id)
+            })
+            .map(|l| (l.id.clone(), l.title.clone()))
+            .collect();
+        for (local_id, title) in local_lists {
+            self.enqueue(PendingOp::CreateList { local_id, title });
+            added += 1;
+        }
+
+        // Enqueue top-level local tasks first, then subtasks so parent IDs remap cleanly.
+        let mut local_tasks: Vec<TaskItem> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.id.starts_with("local-task-")
+                    && !t.deleted
+                    && !is_demo_id(&t.id)
+                    && !queued_tasks.contains(&t.id)
+            })
+            .cloned()
+            .collect();
+        local_tasks.sort_by_key(|t| t.parent_id.is_some());
+        for t in local_tasks {
+            self.enqueue(PendingOp::CreateTask {
+                local_id: t.id.clone(),
+                list_id: t.list_id.clone(),
+                title: t.title.clone(),
+                notes: t.notes.clone(),
+                due_date: t.due_date,
+                parent_id: t.parent_id.clone(),
+            });
+            if t.is_completed() {
+                self.enqueue(PendingOp::UpdateTask {
+                    list_id: t.list_id,
+                    task_id: t.id,
+                    title: t.title,
+                    notes: t.notes,
+                    due_date: t.due_date,
+                    status: t.status,
+                });
+            }
+            added += 1;
+        }
+
+        if include_events {
+            let local_events: Vec<CalendarEvent> = self
+                .events
+                .iter()
+                .filter(|e| {
+                    e.id.starts_with("local-ev-")
+                        && !is_demo_id(&e.id)
+                        && !queued_events.contains(&e.id)
+                })
+                .cloned()
+                .collect();
+            for ev in local_events {
+                self.enqueue(PendingOp::CreateCalendarEvent {
+                    local_id: ev.id,
+                    calendar_id: ev.calendar_id,
+                    summary: ev.summary,
+                    description: ev.description,
+                    start_date: ev.start_date,
+                    end_date: Some(ev.end_date),
+                    start_time: ev.start_time,
+                    end_time: ev.end_time,
+                    all_day: ev.all_day,
+                });
+                added += 1;
+            }
+        }
+        added
     }
 
     /// Moves a task to another list (deleting from old list & creating in new list when syncing).

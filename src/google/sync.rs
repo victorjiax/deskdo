@@ -30,7 +30,9 @@ pub struct SyncRequestContext {
 #[derive(Debug)]
 pub enum SyncCommand {
     SignIn(SyncRequestContext),
-    SignOut,
+    SignOut {
+        proxy_url: String,
+    },
     SyncNow(SyncRequestContext),
     SyncIcsFeeds {
         proxy_url: String,
@@ -268,10 +270,10 @@ pub fn spawn_sync_worker(
                                 }
                             }
                         }
-                        SyncCommand::SignOut => {
+                        SyncCommand::SignOut { proxy_url } => {
                             tracing::info!("Sync worker: SignOut requested");
                             if let Ok(Some(tokens)) = platform::load_oauth_tokens() {
-                                let http = get_http(&mut http_slot, "");
+                                let http = get_http(&mut http_slot, &proxy_url);
                                 if let Some(rt) = tokens.refresh_token.as_deref() {
                                     auth::revoke_token(http, rt).await;
                                 } else {
@@ -751,6 +753,7 @@ async fn perform_full_sync(
                 summary,
                 description,
                 start_date,
+                end_date,
                 start_time,
                 end_time,
                 all_day,
@@ -771,6 +774,7 @@ async fn perform_full_sync(
                             summary,
                             description.as_deref(),
                             *start_date,
+                            *end_date,
                             *start_time,
                             *end_time,
                             *all_day,
@@ -791,6 +795,7 @@ async fn perform_full_sync(
                 summary,
                 description,
                 start_date,
+                end_date,
                 start_time,
                 end_time,
                 all_day,
@@ -816,6 +821,7 @@ async fn perform_full_sync(
                             summary,
                             description.as_deref(),
                             *start_date,
+                            *end_date,
                             *start_time,
                             *end_time,
                             *all_day,

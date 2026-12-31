@@ -94,6 +94,19 @@ static LAST_APPLIED_TOOLTIP: OnceLock<Mutex<String>> = OnceLock::new();
 static PENDING_NOTIFY: OnceLock<Mutex<Option<(String, String)>>> = OnceLock::new();
 static PENDING_HOTKEYS: OnceLock<Mutex<Option<(String, String, String)>>> = OnceLock::new();
 static ACTIVE_HOTKEYS: OnceLock<Mutex<(String, String, String)>> = OnceLock::new();
+static HOTKEY_QUICK_ADD_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static HOTKEY_TOGGLE_MAIN_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static HOTKEY_FLYOUT_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Returns `(quick_add, toggle_main, taskbar_calendar)` global hotkey registration states:
+/// `0` = disabled/empty, `1` = registered OK, `2` = conflict (in use by another app), `3` = invalid format.
+pub fn global_hotkey_status() -> (u8, u8, u8) {
+    (
+        HOTKEY_QUICK_ADD_STATE.load(Ordering::Acquire),
+        HOTKEY_TOGGLE_MAIN_STATE.load(Ordering::Acquire),
+        HOTKEY_FLYOUT_STATE.load(Ordering::Acquire),
+    )
+}
 
 unsafe fn find_main_window_hwnd() -> HWND {
     let primary = to_wide_null(MAIN_WINDOW_TITLE);
@@ -576,14 +589,38 @@ unsafe fn apply_hotkeys_on_tray_thread(
     let _ = UnregisterHotKey(hwnd, HOTKEY_QUICK_ADD);
     let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_MAIN);
     let _ = UnregisterHotKey(hwnd, HOTKEY_TASKBAR_CALENDAR);
-    if let Some((mods, vk)) = parse_win32_hotkey(quick_add) {
-        let _ = RegisterHotKey(hwnd, HOTKEY_QUICK_ADD, mods, vk);
-    }
-    if let Some((mods, vk)) = parse_win32_hotkey(toggle_main) {
-        let _ = RegisterHotKey(hwnd, HOTKEY_TOGGLE_MAIN, mods, vk);
-    }
-    if let Some((mods, vk)) = parse_win32_hotkey(toggle_flyout) {
-        let _ = RegisterHotKey(hwnd, HOTKEY_TASKBAR_CALENDAR, mods, vk);
+
+    let reg = |id: i32, spec: &str, name: &str| -> u8 {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return crate::platform::HOTKEY_STATUS_DISABLED;
+        }
+        let Some((mods, vk)) = parse_win32_hotkey(trimmed) else {
+            tracing::warn!("Invalid global hotkey format for {name}: '{trimmed}'");
+            return crate::platform::HOTKEY_STATUS_INVALID;
+        };
+        if RegisterHotKey(hwnd, id, mods, vk) != 0 {
+            crate::platform::HOTKEY_STATUS_OK
+        } else {
+            tracing::warn!(
+                "Global hotkey conflict for {name} ('{trimmed}'): RegisterHotKey failed (err={})",
+                GetLastError()
+            );
+            crate::platform::HOTKEY_STATUS_CONFLICT
+        }
+    };
+
+    HOTKEY_QUICK_ADD_STATE.store(reg(HOTKEY_QUICK_ADD, quick_add, "quick_add"), Ordering::Release);
+    HOTKEY_TOGGLE_MAIN_STATE.store(
+        reg(HOTKEY_TOGGLE_MAIN, toggle_main, "toggle_main"),
+        Ordering::Release,
+    );
+    HOTKEY_FLYOUT_STATE.store(
+        reg(HOTKEY_TASKBAR_CALENDAR, toggle_flyout, "taskbar_calendar"),
+        Ordering::Release,
+    );
+    if let Some(dispatch) = TRAY_DISPATCH.get() {
+        (dispatch.repaint)();
     }
 }
 

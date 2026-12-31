@@ -1666,6 +1666,8 @@ fn render_widgets_tab(app: &mut DeskDoApp, ctx: &egui::Context, ui: &mut egui::U
                     {
                         crate::ui::taskbar_flyout::toggle_flyout(app);
                     }
+                    let (_, _, flyout_hk) = platform::global_hotkey_status();
+                    render_hotkey_status_badge(ui, flyout_hk, &i18n, p);
                 });
             }
         },
@@ -2832,6 +2834,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
         p,
         i18n.pick("快捷键", "Shortcuts"),
         |ui| {
+            let (qa_hk, tm_hk, _) = platform::global_hotkey_status();
             ui.spacing_mut().interact_size.y = 26.0;
             egui::Grid::new("deskdo_shortcuts_grid")
                 .num_columns(2)
@@ -2842,10 +2845,14 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                             .size(12.0)
                             .color(p.text_secondary),
                     );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.config.shortcuts.quick_add_global)
-                            .desired_width(160.0),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.config.shortcuts.quick_add_global)
+                                .desired_width(160.0),
+                        );
+                        render_hotkey_status_badge(ui, qa_hk, &i18n, p);
+                    });
                     ui.end_row();
 
                     ui.label(
@@ -2853,10 +2860,14 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                             .size(12.0)
                             .color(p.text_secondary),
                     );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.config.shortcuts.toggle_main_global)
-                            .desired_width(160.0),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.config.shortcuts.toggle_main_global)
+                                .desired_width(160.0),
+                        );
+                        render_hotkey_status_badge(ui, tm_hk, &i18n, p);
+                    });
                     ui.end_row();
 
                     ui.label(
@@ -2935,6 +2946,29 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             });
         },
     );
+}
+
+fn render_hotkey_status_badge(ui: &mut egui::Ui, status: u8, i18n: &crate::ui::I18n, p: Palette) {
+    let (label, color) = match status {
+        platform::HOTKEY_STATUS_OK => (i18n.pick("已生效", "Active"), p.accent),
+        platform::HOTKEY_STATUS_CONFLICT => (
+            i18n.pick("冲突：已被其他程序占用", "Conflict: in use by another app"),
+            p.danger,
+        ),
+        platform::HOTKEY_STATUS_INVALID => (
+            i18n.pick("格式无效", "Invalid format"),
+            p.warning,
+        ),
+        _ => return,
+    };
+    egui::Frame::NONE
+        .fill(Palette::with_alpha(color, 0.14))
+        .stroke(Stroke::new(1.0_f32, Palette::with_alpha(color, 0.36)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(7, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).size(12.0).color(color));
+        });
 }
 
 /// Vertically dead-centered setting row (fixed 28px baseline alignment between label and controls).

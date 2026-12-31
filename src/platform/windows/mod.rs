@@ -22,12 +22,12 @@ pub use desktop_pin::{
     virtual_desktop_bounds_logical,
 };
 pub use tray::{
-    acquire_single_instance_or_activate, cleanup_platform_services, hide_main_window_to_tray,
-    is_main_window_cloaked, is_main_window_visible, play_notification_chime,
-    restore_and_focus_main_window, send_desktop_notification, set_quadrant_pin_watchdog,
-    set_taskbar_clock_intercept, set_tray_click_opens_flyout, set_tray_language,
-    set_widget_pin_watchdog, spawn_platform_services, update_embedded_taskbar_pill,
-    update_global_hotkeys, update_tray_tooltip,
+    acquire_single_instance_or_activate, cleanup_platform_services, global_hotkey_status,
+    hide_main_window_to_tray, is_main_window_cloaked, is_main_window_visible,
+    play_notification_chime, restore_and_focus_main_window, send_desktop_notification,
+    set_quadrant_pin_watchdog, set_taskbar_clock_intercept, set_tray_click_opens_flyout,
+    set_tray_language, set_widget_pin_watchdog, spawn_platform_services,
+    update_embedded_taskbar_pill, update_global_hotkeys, update_tray_tooltip,
 };
 
 pub(crate) fn to_wide_null(s: &str) -> Vec<u16> {

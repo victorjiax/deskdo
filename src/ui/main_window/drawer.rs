@@ -894,6 +894,109 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
                 ) {
                     if let Some(d) = cur_d {
                         draft.date_text = d.format("%Y-%m-%d").to_string();
+                        if let Ok(ed) =
+                            NaiveDate::parse_from_str(draft.end_date_text.trim(), "%Y-%m-%d")
+                        {
+                            if ed < d {
+                                draft.end_date_text = draft.date_text.clone();
+                            }
+                        }
+                    }
+                }
+            });
+
+            // End date row for multi-day events (e.g. trips, holidays, sprints)
+            ui.add_space(6.0);
+            let start_for_end = NaiveDate::parse_from_str(draft.date_text.trim(), "%Y-%m-%d")
+                .unwrap_or(today);
+            let mut cur_end = NaiveDate::parse_from_str(draft.end_date_text.trim(), "%Y-%m-%d")
+                .ok()
+                .map(|d| d.max(start_for_end))
+                .or(Some(start_for_end));
+            let span_days = cur_end
+                .map(|ed| (ed - start_for_end).num_days().max(0) + 1)
+                .unwrap_or(1);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(i18n.pick("结束日期 (支持跨天)", "End Date (multi-day)"))
+                        .size(12.5)
+                        .color(p.muted),
+                );
+                if span_days > 1 {
+                    let span_lbl = if is_zh {
+                        format!("共 {span_days} 天")
+                    } else {
+                        format!("{span_days} days")
+                    };
+                    ui.label(
+                        RichText::new(span_lbl)
+                            .font(semibold_font(12.0))
+                            .color(p.accent),
+                    );
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let same_day = cur_end == Some(start_for_end);
+                if compact_chip_button(
+                    ui,
+                    None,
+                    i18n.pick("当天", "Same day"),
+                    24.0,
+                    12.0,
+                    if same_day { p.accent_soft } else { p.card_bg },
+                    p.card_hover,
+                    if same_day { p.accent } else { p.text_secondary },
+                    Stroke::new(1.0_f32, if same_day { p.accent } else { p.border }),
+                )
+                .clicked()
+                {
+                    draft.end_date_text = start_for_end.format("%Y-%m-%d").to_string();
+                }
+                let plus1 = start_for_end + Duration::days(1);
+                let is_p1 = cur_end == Some(plus1);
+                if compact_chip_button(
+                    ui,
+                    None,
+                    i18n.pick("+1天", "+1d"),
+                    24.0,
+                    12.0,
+                    if is_p1 { p.accent_soft } else { p.card_bg },
+                    p.card_hover,
+                    if is_p1 { p.accent } else { p.text_secondary },
+                    Stroke::new(1.0_f32, if is_p1 { p.accent } else { p.border }),
+                )
+                .clicked()
+                {
+                    draft.end_date_text = plus1.format("%Y-%m-%d").to_string();
+                }
+                let plus2 = start_for_end + Duration::days(2);
+                let is_p2 = cur_end == Some(plus2);
+                if compact_chip_button(
+                    ui,
+                    None,
+                    i18n.pick("+2天", "+2d"),
+                    24.0,
+                    12.0,
+                    if is_p2 { p.accent_soft } else { p.card_bg },
+                    p.card_hover,
+                    if is_p2 { p.accent } else { p.text_secondary },
+                    Stroke::new(1.0_f32, if is_p2 { p.accent } else { p.border }),
+                )
+                .clicked()
+                {
+                    draft.end_date_text = plus2.format("%Y-%m-%d").to_string();
+                }
+                if date_picker_popup_button(
+                    ui,
+                    "event_detail_end_date",
+                    &mut cur_end,
+                    false,
+                    is_zh,
+                    p,
+                ) {
+                    if let Some(d) = cur_end {
+                        draft.end_date_text = d.max(start_for_end).format("%Y-%m-%d").to_string();
                     }
                 }
             });
@@ -999,6 +1102,10 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
         if !title.is_empty() {
             let parsed_date = NaiveDate::parse_from_str(draft.date_text.trim(), "%Y-%m-%d")
                 .unwrap_or_else(|_| Local::now().date_naive());
+            let parsed_end_date = NaiveDate::parse_from_str(draft.end_date_text.trim(), "%Y-%m-%d")
+                .ok()
+                .map(|d| d.max(parsed_date))
+                .unwrap_or(parsed_date);
             let parsed_start = if draft.all_day || draft.start_time_text.trim().is_empty() {
                 None
             } else {
@@ -1015,11 +1122,12 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
                 Some(draft.description.clone())
             };
             let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
-            app.cache.update_calendar_event(
+            app.cache.update_calendar_event_range(
                 &draft.event_id,
                 title,
                 desc,
                 parsed_date,
+                Some(parsed_end_date),
                 parsed_start,
                 parsed_end,
                 draft.all_day,
@@ -1072,6 +1180,7 @@ impl EventEditDraft {
             summary: ev.summary.clone(),
             description: ev.description.clone().unwrap_or_default(),
             date_text: ev.start_date.format("%Y-%m-%d").to_string(),
+            end_date_text: ev.end_date.max(ev.start_date).format("%Y-%m-%d").to_string(),
             start_time_text: ev
                 .start_time
                 .map(|t| t.format("%H:%M").to_string())

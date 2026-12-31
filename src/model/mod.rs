@@ -507,6 +507,8 @@ pub enum PendingOp {
         summary: String,
         description: Option<String>,
         start_date: NaiveDate,
+        #[serde(default)]
+        end_date: Option<NaiveDate>,
         start_time: Option<NaiveTime>,
         end_time: Option<NaiveTime>,
         all_day: bool,
@@ -517,6 +519,8 @@ pub enum PendingOp {
         summary: String,
         description: Option<String>,
         start_date: NaiveDate,
+        #[serde(default)]
+        end_date: Option<NaiveDate>,
         start_time: Option<NaiveTime>,
         end_time: Option<NaiveTime>,
         all_day: bool,
