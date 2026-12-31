@@ -505,6 +505,13 @@ pub fn send_desktop_notification(title: &str, body: &str) {
     }
 }
 
+/// Plays the native subtle Windows notification chime (`MB_ICONASTERISK`) with 0 KB audio assets.
+pub fn play_notification_chime() {
+    unsafe {
+        let _ = windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x0000_0040);
+    }
+}
+
 /// Non-blocking dynamic global hotkey update (e.g. `"Ctrl+Alt+N"`, `"Ctrl+Alt+D"`, `"Alt+C"`).
 pub fn update_global_hotkeys(quick_add: &str, toggle_main: &str, toggle_flyout: &str) {
     let tuple = (
@@ -945,6 +952,9 @@ unsafe extern "system" fn tray_wnd_proc(
         tracing::info!("Explorer TaskbarCreated received — re-registering tray icon & taskbar pill");
         add_tray_icon_on_tray_thread(hwnd);
         super::taskbar_embed::sync_embedded_pill_on_tray_thread();
+        if MAIN_WINDOW_CLOAKED.load(Ordering::Acquire) {
+            emit_event(PlatformEvent::EnforceHiddenMain);
+        }
         return 0;
     }
 

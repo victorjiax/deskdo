@@ -431,55 +431,56 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             }
 
             ui.add_space(2.0);
-            egui::CollapsingHeader::new(
-                RichText::new(i18n.pick("自定义 OAuth 凭据", "Custom OAuth Credentials"))
-                    .size(11.5)
-                    .color(p.muted),
-            )
-            .default_open(false)
-            .show(ui, |ui| {
-                setting_row(ui, "Client ID", p, |ui| {
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut app.config.google_client_id)
-                                .desired_width(290.0)
-                                .hint_text(soft_hint(
-                                    "xxxx.apps.googleusercontent.com",
-                                    12.0,
-                                    p,
-                                )),
-                        )
-                        .changed()
-                    {
-                        let id = app.config.google_client_id.clone();
-                        let sec = app.config.google_client_secret.clone();
-                        app.save_recovered_google_credentials(id, sec);
+            crate::ui::components::modern_collapsing_header(
+                ui,
+                "custom_oauth_creds",
+                i18n.pick("自定义 OAuth 凭据（高级）", "Custom OAuth Credentials (Advanced)"),
+                false,
+                p,
+                |ui| {
+                    setting_row(ui, "Client ID", p, |ui| {
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut app.config.google_client_id)
+                                    .desired_width(270.0)
+                                    .hint_text(soft_hint(
+                                        "xxxx.apps.googleusercontent.com",
+                                        12.0,
+                                        p,
+                                    )),
+                            )
+                            .changed()
+                        {
+                            let id = app.config.google_client_id.clone();
+                            let sec = app.config.google_client_secret.clone();
+                            app.save_recovered_google_credentials(id, sec);
+                        }
+                    });
+                    setting_row(ui, "Client Secret", p, |ui| {
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut app.config.google_client_secret)
+                                    .password(true)
+                                    .desired_width(250.0)
+                                    .hint_text(soft_hint(i18n.pick("可选", "Optional"), 12.0, p)),
+                            )
+                            .changed()
+                        {
+                            let id = app.config.google_client_id.clone();
+                            let sec = app.config.google_client_secret.clone();
+                            app.save_recovered_google_credentials(id, sec);
+                        }
+                    });
+                    if toggle_switch_row(
+                        ui,
+                        &mut app.config.calendar_read_only,
+                        i18n.pick("仅只读日历权限", "Read-only calendar scope"),
+                        p,
+                    ) {
+                        app.save_config();
                     }
-                });
-                setting_row(ui, "Client Secret", p, |ui| {
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut app.config.google_client_secret)
-                                .password(true)
-                                .desired_width(270.0)
-                                .hint_text(soft_hint(i18n.pick("可选", "Optional"), 12.0, p)),
-                        )
-                        .changed()
-                    {
-                        let id = app.config.google_client_id.clone();
-                        let sec = app.config.google_client_secret.clone();
-                        app.save_recovered_google_credentials(id, sec);
-                    }
-                });
-                if toggle_switch_row(
-                    ui,
-                    &mut app.config.calendar_read_only,
-                    i18n.pick("仅只读日历权限", "Read-only calendar scope"),
-                    p,
-                ) {
-                    app.save_config();
-                }
-            });
+                },
+            );
         },
     );
 
@@ -1225,6 +1226,15 @@ fn render_appearance_tab(
                 ui,
                 &mut app.config.week_starts_monday,
                 i18n.pick("每周从周一开始", "Week starts on Monday"),
+                p,
+            ) {
+                app.save_config();
+            }
+
+            if toggle_switch_row(
+                ui,
+                &mut app.config.show_lunar_calendar,
+                i18n.pick("日历显示农历与传统节日", "Show Chinese lunar dates & festivals"),
                 p,
             ) {
                 app.save_config();
@@ -2244,7 +2254,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if toggle_switch_row(
                 ui,
                 &mut app.config.start_with_windows,
-                i18n.pick("开机自动启动", "Start with Windows"),
+                i18n.pick("开机静默自启（隐藏到系统托盘）", "Start minimized with Windows"),
                 p,
             ) {
                 match platform::set_autostart_enabled(app.config.start_with_windows) {
@@ -2270,6 +2280,17 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 p,
             ) {
                 app.save_config();
+            }
+            if toggle_switch_row(
+                ui,
+                &mut app.config.enable_reminder_sound,
+                i18n.pick("提醒与专注结束播放柔和提示音", "Play soft chime on reminders & Pomodoro"),
+                p,
+            ) {
+                app.save_config();
+                if app.config.enable_reminder_sound {
+                    platform::play_notification_chime();
+                }
             }
         },
     );

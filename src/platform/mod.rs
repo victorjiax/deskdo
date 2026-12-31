@@ -42,6 +42,7 @@ pub enum PlatformEvent {
     TaskbarCapsuleNextSlide,
     TaskbarCapsuleToggleDock,
     TaskbarCapsuleHide,
+    EnforceHiddenMain,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -159,13 +160,13 @@ pub use self::imp::{
     apply_flyout_window_style, apply_main_window_chrome, apply_main_window_opacity,
     apply_window_round_region, begin_main_window_native_drag, begin_widget_drag_anchor,
     cleanup_platform_services, detect_system_accent_color, detect_system_dark_mode,
-    detect_system_proxy, detect_taskbar_dark_mode, ensure_widget_survives_show_desktop,
-    hide_main_window_to_tray, init_high_dpi, is_autostart_enabled, is_main_window_visible,
-    load_font_bytes_shared, match_widget_height_to_peer, primary_work_area_logical,
-    restore_and_focus_main_window,
-    send_desktop_notification, set_autostart_enabled, set_quadrant_pin_watchdog,
-    set_taskbar_clock_intercept, set_tray_click_opens_flyout, set_tray_language,
-    set_widget_pin_watchdog, spawn_platform_services, trim_process_working_set,
+    detect_system_proxy, detect_taskbar_dark_mode, ensure_autostart_command_current,
+    ensure_widget_survives_show_desktop, hide_main_window_to_tray, init_high_dpi,
+    is_autostart_enabled, is_main_window_cloaked, is_main_window_visible, load_font_bytes_shared,
+    match_widget_height_to_peer, play_notification_chime, primary_work_area_logical,
+    restore_and_focus_main_window, send_desktop_notification, set_autostart_enabled,
+    set_quadrant_pin_watchdog, set_taskbar_clock_intercept, set_tray_click_opens_flyout,
+    set_tray_language, set_widget_pin_watchdog, spawn_platform_services, trim_process_working_set,
     update_embedded_taskbar_pill, update_global_hotkeys, update_tray_tooltip,
     update_widget_drag_anchor,
 };

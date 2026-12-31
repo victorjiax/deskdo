@@ -666,12 +666,19 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             );
                                         }
 
+                                        let is_weekend_day = matches!(
+                                            day.weekday(),
+                                            chrono::Weekday::Sat | chrono::Weekday::Sun
+                                        );
+                                        let show_lunar_inline =
+                                            app.config.show_lunar_calendar && inner.height() >= 30.0;
+                                        let num_y_ratio = if show_lunar_inline { 0.30 } else { 0.40 };
                                         let num_center = Pos2::new(
                                             inner.center().x,
-                                            inner.top() + inner.height() * 0.40,
+                                            inner.top() + inner.height() * num_y_ratio,
                                         );
                                         if is_today && !is_selected {
-                                            let circle_r = (inner.height() * 0.31)
+                                            let circle_r = (inner.height() * if show_lunar_inline { 0.25 } else { 0.31 })
                                                 .clamp(6.5, (11.5 * scale).min(inner.width() * 0.36));
                                             ui.painter().circle_filled(
                                                 num_center,
@@ -679,19 +686,51 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                 p.accent,
                                             );
                                         }
+                                        let num_col = if is_today {
+                                            Color32::WHITE
+                                        } else if in_month {
+                                            if is_weekend_day {
+                                                Palette::with_alpha(p.accent, 0.88)
+                                            } else {
+                                                p.text
+                                            }
+                                        } else {
+                                            Palette::with_alpha(p.muted, 0.40)
+                                        };
                                         ui.painter().text(
                                             num_center,
                                             egui::Align2::CENTER_CENTER,
                                             day.day().to_string(),
                                             egui::FontId::proportional(num_font_size),
-                                            if is_today {
-                                                Color32::WHITE
-                                            } else if in_month {
-                                                p.text
-                                            } else {
-                                                Palette::with_alpha(p.muted, 0.40)
-                                            },
+                                            num_col,
                                         );
+
+                                        if show_lunar_inline {
+                                            if let Some((lunar_txt, is_fest)) =
+                                                crate::lunar::lunar_cell_label(day)
+                                            {
+                                                let l_col = if is_today && is_selected {
+                                                    Palette::with_alpha(Color32::WHITE, 0.88)
+                                                } else if !in_month {
+                                                    Palette::with_alpha(p.muted, 0.34)
+                                                } else if is_fest {
+                                                    p.accent
+                                                } else {
+                                                    Palette::with_alpha(p.muted, 0.78)
+                                                };
+                                                let l_font = (8.5 * scale).clamp(8.0, 10.5);
+                                                ui.painter().text(
+                                                    Pos2::new(
+                                                        inner.center().x,
+                                                        inner.top() + inner.height() * 0.65,
+                                                    ),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    lunar_txt,
+                                                    egui::FontId::proportional(l_font),
+                                                    l_col,
+                                                );
+                                            }
+                                        }
 
                                         let mut dot_colors: Vec<Color32> = app
                                             .cache

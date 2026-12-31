@@ -65,16 +65,22 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(deskdo::platform::MAIN_WINDOW_TITLE)
+        .with_icon(app_icon_data())
+        .with_decorations(false)
+        .with_resizable(true)
+        .with_inner_size([1140.0, 740.0])
+        .with_min_inner_size([840.0, 540.0])
+        .with_visible(!start_minimized)
+        .with_taskbar(!start_minimized)
+        .with_transparent(false);
+    if start_minimized && cfg!(windows) {
+        viewport = viewport.with_position([-32_000.0, -32_000.0]);
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(deskdo::platform::MAIN_WINDOW_TITLE)
-            .with_icon(app_icon_data())
-            .with_decorations(false)
-            .with_resizable(true)
-            .with_inner_size([1140.0, 740.0])
-            .with_min_inner_size([840.0, 540.0])
-            .with_visible(!start_minimized)
-            .with_transparent(false),
+        viewport,
         // Zero MSAA / depth / stencil buffers: egui already feather-antialiases in 2D,
         // slashing GPU/driver RAM across viewports.
         multisampling: 0,

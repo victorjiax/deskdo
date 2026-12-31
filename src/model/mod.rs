@@ -288,6 +288,59 @@ impl CalendarEvent {
             }
         }
     }
+
+    /// Returns `Some((badge_text, is_ongoing))` when a timed event on `now_date` is currently
+    /// in progress or starts within the next 120 minutes.
+    pub fn countdown_badge(
+        &self,
+        now_date: NaiveDate,
+        now_time: NaiveTime,
+        is_zh: bool,
+    ) -> Option<(String, bool)> {
+        if self.all_day || !self.occurs_on(now_date) {
+            return None;
+        }
+        let start = self.start_time?;
+        let start_secs = start.signed_duration_since(now_time).num_seconds();
+        if start_secs <= 0 {
+            let end = self.end_time.unwrap_or_else(|| {
+                start + chrono::Duration::minutes(30)
+            });
+            if now_time < end {
+                return Some((
+                    if is_zh { "进行中" } else { "Now" }.to_string(),
+                    true,
+                ));
+            }
+            return None;
+        }
+        let mins = (start_secs + 59) / 60;
+        if mins > 120 {
+            return None;
+        }
+        let txt = if mins < 60 {
+            if is_zh {
+                format!("{mins}分钟后")
+            } else {
+                format!("in {mins}m")
+            }
+        } else {
+            let h = mins / 60;
+            let m = mins % 60;
+            if m == 0 {
+                if is_zh {
+                    format!("{h}小时后")
+                } else {
+                    format!("in {h}h")
+                }
+            } else if is_zh {
+                format!("{h}h{m}m后")
+            } else {
+                format!("in {h}h{m}m")
+            }
+        };
+        Some((txt, false))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

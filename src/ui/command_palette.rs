@@ -152,6 +152,46 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             keywords: "view calendar 日历 月视图 周视图".into(),
         },
         CommandItem {
+            id: "view:focus".into(),
+            icon: Icon::Focus,
+            title: i18n.pick("切换到「番茄专注」视图", "Switch to Focus View").into(),
+            subtitle: i18n.pick("打开发光专注钟与近 7 日专注统计", "Open Focus dial & 7-day trend").into(),
+            shortcut: "Ctrl+5".into(),
+            keywords: "view focus pomodoro 番茄 专注 统计".into(),
+        },
+        CommandItem {
+            id: "act:check_update".into(),
+            icon: Icon::Download,
+            title: i18n.pick("检查软件更新", "Check for Updates").into(),
+            subtitle: i18n.pick("从 GitHub Releases 检查并下载最新版本", "Check GitHub Releases for latest DeskDo").into(),
+            shortcut: String::new(),
+            keywords: "update upgrade version github 更新 升级 版本".into(),
+        },
+        CommandItem {
+            id: "act:toggle_theme".into(),
+            icon: Icon::Moon,
+            title: i18n.pick("切换深色 / 浅色主题", "Toggle Dark / Light Theme").into(),
+            subtitle: i18n.pick("在精致深色与清透浅色间快速切换", "Quickly switch dark/light appearance").into(),
+            shortcut: String::new(),
+            keywords: "theme dark light 主题 深色 浅色 暗黑".into(),
+        },
+        CommandItem {
+            id: "act:export_backup".into(),
+            icon: Icon::Archive,
+            title: i18n.pick("导出本地 JSON 备份快照", "Export Local JSON Backup").into(),
+            subtitle: i18n.pick("保存全部配置、待办与专注历史到本地快照", "Save config & tasks snapshot locally").into(),
+            shortcut: String::new(),
+            keywords: "backup export json 备份 导出 快照".into(),
+        },
+        CommandItem {
+            id: "act:reset_widgets".into(),
+            icon: Icon::MapPin,
+            title: i18n.pick("桌面插件一键归位到主屏", "Reset Desktop Widgets to Primary Screen").into(),
+            subtitle: i18n.pick("将桌面日历与四象限插件拉回主屏可见区域", "Move desktop widgets back into view").into(),
+            shortcut: String::new(),
+            keywords: "reset widget monitor position 归位 插件 位置 显示器".into(),
+        },
+        CommandItem {
             id: "nav:today".into(),
             icon: Icon::Sun,
             title: i18n.pick("前往「今天」", "Go to Today").into(),
@@ -170,7 +210,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
         CommandItem {
             id: "nav:overdue".into(),
             icon: Icon::Alert,
-            title: i18n.pick("前往「已逾期」", "Go to Overdue").into(),
+            title: i18n.pick("前往「逾期」", "Go to Overdue").into(),
             subtitle: i18n.pick("集中处理逾期任务", "Review overdue tasks").into(),
             shortcut: String::new(),
             keywords: "overdue 逾期 过期".into(),
@@ -178,7 +218,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
         CommandItem {
             id: "nav:all".into(),
             icon: Icon::Inbox,
-            title: i18n.pick("前往「全部任务」", "Go to All Tasks").into(),
+            title: i18n.pick("前往「全部」", "Go to All Tasks").into(),
             subtitle: i18n.pick("查看所有进行中的任务", "All active tasks").into(),
             shortcut: String::new(),
             keywords: "all inbox 全部".into(),
@@ -186,7 +226,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
         CommandItem {
             id: "nav:archive".into(),
             icon: Icon::Archive,
-            title: i18n.pick("前往「归档 / 已完成」", "Go to Archive / Completed").into(),
+            title: i18n.pick("前往「已完成」", "Go to Completed").into(),
             subtitle: i18n.pick("查看并恢复已完成任务", "Review and restore completed tasks").into(),
             shortcut: String::new(),
             keywords: "archive completed restore 归档 已完成 恢复".into(),
@@ -195,7 +235,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             id: "act:settings".into(),
             icon: Icon::Settings,
             title: i18n.pick("打开设置", "Open Settings").into(),
-            subtitle: i18n.pick("账号同步、外观主题、快捷键与 ICS 订阅", "Account, appearance, shortcuts & ICS").into(),
+            subtitle: i18n.pick("账号同步、外观主题、更新与快捷键", "Account, appearance, updates & shortcuts").into(),
             shortcut: "Ctrl+,".into(),
             keywords: "settings preferences theme shortcut ics 设置 主题 快捷键".into(),
         },
@@ -451,11 +491,45 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             "view:board" => app.active_tab = MainTab::Board,
             "view:matrix" => app.active_tab = MainTab::Matrix,
             "view:calendar" => app.active_tab = MainTab::Calendar,
-            "nav:today" => app.sidebar_filter = SidebarFilter::Today,
-            "nav:tomorrow" => app.sidebar_filter = SidebarFilter::Tomorrow,
-            "nav:overdue" => app.sidebar_filter = SidebarFilter::Overdue,
-            "nav:all" => app.sidebar_filter = SidebarFilter::AllTasks,
-            "nav:archive" => app.sidebar_filter = SidebarFilter::Archive,
+            "view:focus" => app.active_tab = MainTab::Focus,
+            "act:check_update" => {
+                app.show_settings = true;
+                app.settings_tab = crate::ui::SettingsTab::Data;
+                app.trigger_check_for_update(true);
+            }
+            "act:toggle_theme" => {
+                app.config.theme = if p.is_dark {
+                    crate::config::ThemePreset::Light
+                } else {
+                    crate::config::ThemePreset::Dark
+                };
+                app.save_config();
+            }
+            "act:export_backup" => app.export_backup_json(),
+            "act:reset_widgets" => {
+                app.reset_widget_position(ctx);
+                app.reset_quadrant_widget_position(ctx);
+            }
+            "nav:today" => {
+                app.sidebar_filter = SidebarFilter::Today;
+                app.active_tab = MainTab::List;
+            }
+            "nav:tomorrow" => {
+                app.sidebar_filter = SidebarFilter::Tomorrow;
+                app.active_tab = MainTab::List;
+            }
+            "nav:overdue" => {
+                app.sidebar_filter = SidebarFilter::Overdue;
+                app.active_tab = MainTab::List;
+            }
+            "nav:all" => {
+                app.sidebar_filter = SidebarFilter::AllTasks;
+                app.active_tab = MainTab::List;
+            }
+            "nav:archive" => {
+                app.sidebar_filter = SidebarFilter::Archive;
+                app.active_tab = MainTab::List;
+            }
             "act:settings" => app.show_settings = true,
             _ => {}
         }

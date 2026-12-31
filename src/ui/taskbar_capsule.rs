@@ -91,17 +91,22 @@ pub fn sync_embedded_taskbar_capsule(app: &mut DeskDoApp, ctx: &egui::Context, p
                 .filter(|e| {
                     e.occurs_on(today)
                         && !app.config.hidden_calendar_ids.contains(&e.calendar_id)
-                        && e.start_time.map(|st| st >= now_time).unwrap_or(true)
+                        && (e.countdown_badge(today, now_time, i18n.is_zh()).is_some()
+                            || e.start_time.map(|st| st >= now_time).unwrap_or(true))
                 })
                 .min_by_key(|e| (e.all_day, e.start_time))
             {
-                let t_str = ev
-                    .start_time
-                    .map(|t| t.format("%H:%M").to_string())
-                    .unwrap_or_else(|| i18n.pick("全天", "All-day").to_string());
+                let prefix = if let Some((cd, _)) = ev.countdown_badge(today, now_time, i18n.is_zh())
+                {
+                    cd
+                } else {
+                    ev.start_time
+                        .map(|t| t.format("%H:%M").to_string())
+                        .unwrap_or_else(|| i18n.pick("全天", "All-day").to_string())
+                };
                 slides.push(CapsuleSlide {
                     dot_color: app.effective_calendar_color(&ev.calendar_id, &ev.color_hex),
-                    text: format!("{t_str} {}", ev.summary),
+                    text: format!("{prefix} · {}", ev.summary),
                 });
             }
 

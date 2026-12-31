@@ -101,11 +101,17 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                 .color(p.text),
                         );
                         let wd = weekday_label(today.weekday(), i18n.is_zh());
-                        let date_line = if i18n.is_zh() {
+                        let mut date_line = if i18n.is_zh() {
                             format!("{}月{}日 · {}", today.month(), today.day(), wd)
                         } else {
                             format!("{}, {}", wd, today.format("%b %d"))
                         };
+                        if app.config.show_lunar_calendar {
+                            if let Some(l_hdr) = crate::lunar::lunar_header_label(today) {
+                                date_line.push_str(" · ");
+                                date_line.push_str(&l_hdr);
+                            }
+                        }
                         ui.label(RichText::new(date_line).size(11.0).color(p.muted));
                     });
 
@@ -216,19 +222,30 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         let cell_w = (grid_w / 7.0).floor();
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            for wd in weekdays {
+                            for (wi, wd) in weekdays.iter().enumerate() {
+                                let is_wk = if app.config.week_starts_monday {
+                                    wi >= 5
+                                } else {
+                                    wi == 0 || wi == 6
+                                };
                                 let (r, _) =
                                     ui.allocate_exact_size(Vec2::new(cell_w, 16.0), Sense::hover());
                                 ui.painter().text(
                                     r.center(),
                                     egui::Align2::CENTER_CENTER,
-                                    wd,
+                                    *wd,
                                     egui::FontId::proportional(10.5),
-                                    p.muted,
+                                    if is_wk {
+                                        Palette::with_alpha(p.accent, 0.85)
+                                    } else {
+                                        p.muted
+                                    },
                                 );
                             }
                         });
 
+                        let show_lunar = app.config.show_lunar_calendar;
+                        let row_h = if show_lunar { 33.0 } else { 28.0 };
                         let days =
                             month_grid_days(app.flyout_calendar_month, app.config.week_starts_monday);
                         let cur_month = app.flyout_calendar_month.month();
@@ -240,6 +257,10 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     let is_cur = d.month() == cur_month;
                                     let is_today = d == today;
                                     let is_sel = d == app.flyout_selected_date;
+                                    let is_wk = matches!(
+                                        d.weekday(),
+                                        chrono::Weekday::Sat | chrono::Weekday::Sun
+                                    );
                                     let has_ev = app.cache.all_events().any(|e| {
                                         e.occurs_on(d)
                                             && !app.config.hidden_calendar_ids.contains(&e.calendar_id)
@@ -251,10 +272,10 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         .any(|t| t.is_active() && t.due_date == Some(d));
 
                                     let (rect, resp) = ui.allocate_exact_size(
-                                        Vec2::new(cell_w, 28.0),
+                                        Vec2::new(cell_w, row_h),
                                         Sense::click(),
                                     );
-                                    let inner = rect.shrink(2.0);
+                                    let inner = rect.shrink(1.5);
                                     if is_today {
                                         ui.painter().rect_filled(
                                             inner,
@@ -280,29 +301,62 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     let fg = if is_today {
                                         Color32::WHITE
                                     } else if is_cur {
-                                        p.text
+                                        if is_wk {
+                                            Palette::with_alpha(p.accent, 0.90)
+                                        } else {
+                                            p.text
+                                        }
                                     } else {
-                                        Palette::with_alpha(p.muted, 0.55)
+                                        Palette::with_alpha(p.muted, 0.50)
                                     };
                                     ui.painter().text(
-                                        Pos2::new(inner.center().x, inner.top() + inner.height() * 0.40),
+                                        Pos2::new(
+                                            inner.center().x,
+                                            inner.top() + inner.height() * if show_lunar { 0.30 } else { 0.40 },
+                                        ),
                                         egui::Align2::CENTER_CENTER,
                                         d.day().to_string(),
-                                        egui::FontId::proportional(11.2),
+                                        egui::FontId::proportional(11.0),
                                         fg,
                                     );
 
+                                    if show_lunar {
+                                        if let Some((ltxt, is_fest)) =
+                                            crate::lunar::lunar_cell_label(d)
+                                        {
+                                            let lcol = if is_today {
+                                                Palette::with_alpha(Color32::WHITE, 0.85)
+                                            } else if !is_cur {
+                                                Palette::with_alpha(p.muted, 0.36)
+                                            } else if is_fest {
+                                                p.accent
+                                            } else {
+                                                Palette::with_alpha(p.muted, 0.78)
+                                            };
+                                            ui.painter().text(
+                                                Pos2::new(
+                                                    inner.center().x,
+                                                    inner.top() + inner.height() * 0.68,
+                                                ),
+                                                egui::Align2::CENTER_CENTER,
+                                                ltxt,
+                                                egui::FontId::proportional(8.2),
+                                                lcol,
+                                            );
+                                        }
+                                    }
+
                                     if has_ev || has_task {
-                                        let dy = inner.bottom() - 4.0;
+                                        let dy = inner.bottom() - 2.6;
                                         if has_ev && has_task {
                                             ui.painter().circle_filled(
-                                                Pos2::new(inner.center().x - 2.8, dy),
-                                                1.7,
+                                                Pos2::new(inner.center().x - 2.6, dy),
+                                                1.5,
                                                 if is_today { Color32::WHITE } else { p.accent },
                                             );
                                             ui.painter().circle_filled(
-                                                Pos2::new(inner.center().x + 2.8, dy),
-                                                1.7,
+                                                Pos2::new(inner.center().x + 2.6, dy),
+                                                1.5,
                                                 if is_today {
                                                     Palette::with_alpha(Color32::WHITE, 0.78)
                                                 } else {
@@ -312,7 +366,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         } else {
                                             ui.painter().circle_filled(
                                                 Pos2::new(inner.center().x, dy),
-                                                1.7,
+                                                1.5,
                                                 if is_today {
                                                     Color32::WHITE
                                                 } else if has_ev {
@@ -510,10 +564,12 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             .cloned()
                             .collect();
 
+                        let now_time = Local::now().time();
                         for ev in &day_events {
                             let col =
                                 app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
                             let meeting = crate::model::ics::extract_meeting_url(ev);
+                            let cd = ev.countdown_badge(today, now_time, i18n.is_zh());
                             egui::Frame::NONE
                                 .fill(p.card_bg)
                                 .stroke(Stroke::new(1.0_f32, p.hairline))
@@ -538,11 +594,29 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                 )
                                                 .truncate(),
                                             );
-                                            ui.label(
-                                                RichText::new(ev.time_label())
-                                                    .size(10.5)
-                                                    .color(p.muted),
-                                            );
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.label(
+                                                    RichText::new(ev.time_label())
+                                                        .size(10.5)
+                                                        .color(p.muted),
+                                                );
+                                                if let Some((cd_txt, is_now)) = &cd {
+                                                    let badge_c = if *is_now { p.danger } else { p.accent };
+                                                    egui::Frame::NONE
+                                                        .fill(Palette::with_alpha(badge_c, 0.14))
+                                                        .corner_radius(CornerRadius::same(5))
+                                                        .inner_margin(Margin::symmetric(5, 1))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new(cd_txt)
+                                                                    .size(9.5)
+                                                                    .strong()
+                                                                    .color(badge_c),
+                                                            );
+                                                        });
+                                                }
+                                            });
                                         });
                                         if let Some(url) = meeting {
                                             ui.with_layout(

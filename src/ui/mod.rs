@@ -247,6 +247,9 @@ impl DeskDoApp {
         #[cfg(windows)]
         {
             config.start_with_windows = platform::is_autostart_enabled();
+            if config.start_with_windows {
+                platform::ensure_autostart_command_current();
+            }
         }
         let cache = store.load_cache();
 
@@ -1221,6 +1224,9 @@ impl DeskDoApp {
         for (key, title, body) in fired {
             self.notified_reminders.insert(key);
             platform::send_desktop_notification(&title, &body);
+            if self.config.enable_reminder_sound {
+                platform::play_notification_chime();
+            }
             self.set_banner(format!("{title}: {body}"));
         }
     }
@@ -1500,7 +1506,7 @@ impl DeskDoApp {
         tracing::info!("Hiding main window to tray");
         self.main_visible = false;
         self.minimized_cloak_applied = true;
-        self.hide_grace_until = Some(Instant::now() + StdDuration::from_millis(500));
+        self.hide_grace_until = Some(Instant::now() + StdDuration::from_secs(3));
         if cfg!(windows) {
             let _ = platform::hide_main_window_to_tray();
         } else {
@@ -1590,6 +1596,13 @@ impl DeskDoApp {
                 PlatformEvent::TrayQuit => {
                     tracing::info!("Clean quit requested from tray");
                     self.quit_cleanly();
+                }
+                PlatformEvent::EnforceHiddenMain => {
+                    if !self.main_visible {
+                        let _ = platform::hide_main_window_to_tray();
+                    }
+                    self.widget_style_applied = false;
+                    self.quadrant_widget_style_applied = false;
                 }
             }
         }
@@ -1828,7 +1841,8 @@ impl eframe::App for DeskDoApp {
 
         // On Windows, a truly SW_HIDE (!WS_VISIBLE) root window never receives WM_PAINT,
         // which starves all immediate secondary desktop widget clicks. Transition `--minimized`
-        // startup to an invisible alpha-0 off-screen tool window with WS_VISIBLE intact!
+        // startup to an invisible alpha-0 off-screen WS_EX_TOOLWINDOW with WS_VISIBLE intact
+        // (paired with `with_taskbar(false)` on creation) so Explorer never shows a button!
         if !self.main_visible && !self.minimized_cloak_applied {
             if cfg!(windows) {
                 if platform::hide_main_window_to_tray() {
@@ -1839,9 +1853,10 @@ impl eframe::App for DeskDoApp {
             }
         }
 
-        // If the OS / Taskbar / second-instance mutex restored our hidden window directly via Win32,
+        // If the OS / second-instance mutex restored our hidden window directly via Win32,
         // automatically flip `main_visible = true` so the workspace renders immediately (never blank!).
-        if !self.main_visible {
+        // Never uncloak from spurious cold-boot `focused == Some(true)` while intentionally cloaked!
+        if !self.main_visible && !platform::is_main_window_cloaked() {
             let grace_elapsed = self
                 .hide_grace_until
                 .is_none_or(|until| Instant::now() >= until);
@@ -1886,6 +1901,9 @@ impl eframe::App for DeskDoApp {
                         )
                     };
                     platform::send_desktop_notification(title, body);
+                    if self.config.enable_reminder_sound {
+                        platform::play_notification_chime();
+                    }
                     self.set_banner(format!("{title} {body}"));
                     if finished_focus {
                         self.open_pomodoro_complete_modal(focus_mins);

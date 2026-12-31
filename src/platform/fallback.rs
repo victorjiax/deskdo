@@ -204,3 +204,11 @@ pub fn load_font_bytes_shared(path: &str) -> Option<std::borrow::Cow<'static, [u
         .filter(|b| !b.is_empty())
         .map(std::borrow::Cow::Owned)
 }
+
+pub fn ensure_autostart_command_current() {}
+
+pub fn is_main_window_cloaked() -> bool {
+    false
+}
+
+pub fn play_notification_chime() {}

@@ -1741,6 +1741,118 @@ fn render_focus_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                     .collect();
                 let today_mins: u64 = today_records.iter().map(|r| r.duration_minutes).sum();
 
+                // ── Compact 7-Day Vector Focus Trend & Streak Card (0 extra deps / 0 RAM) ──
+                let mut day_totals = [(today, 0_u64); 7];
+                for (i, slot) in day_totals.iter_mut().enumerate() {
+                    let d = today - Duration::days((6 - i) as i64);
+                    let m: u64 = app
+                        .cache
+                        .pomodoro_history
+                        .iter()
+                        .filter(|r| r.finished_at.with_timezone(&Local).date_naive() == d)
+                        .map(|r| r.duration_minutes)
+                        .sum();
+                    *slot = (d, m);
+                }
+                let week_mins: u64 = day_totals.iter().map(|(_, m)| *m).sum();
+                let mut streak_days: u32 = 0;
+                for offset in 0..365_i64 {
+                    let d = today - Duration::days(offset);
+                    let has_focus = app
+                        .cache
+                        .pomodoro_history
+                        .iter()
+                        .any(|r| r.finished_at.with_timezone(&Local).date_naive() == d);
+                    if has_focus {
+                        streak_days += 1;
+                    } else if offset == 0 {
+                        continue; // allow streak from yesterday before today's first session
+                    } else {
+                        break;
+                    }
+                }
+                egui::Frame::NONE
+                    .fill(p.bg)
+                    .stroke(Stroke::new(1.0_f32, p.hairline))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(i18n.pick("近 7 日专注趋势", "7-Day Focus Trend"))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(p.text_secondary),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let stats_txt = if i18n.is_zh() {
+                                    format!("本周 {week_mins}m · 连续 {streak_days} 天")
+                                } else {
+                                    format!("7d {week_mins}m · {streak_days}d streak")
+                                };
+                                ui.label(RichText::new(stats_txt).size(10.5).color(p.accent));
+                            });
+                        });
+                        ui.add_space(6.0);
+                        let max_m = day_totals.iter().map(|(_, m)| *m).max().unwrap_or(0).max(25) as f32;
+                        let chart_w = ui.available_width();
+                        let (chart_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(chart_w, 52.0), Sense::hover());
+                        let col_w = chart_rect.width() / 7.0;
+                        let bar_w = (col_w * 0.44).clamp(10.0, 22.0);
+                        let bar_area_h = 34.0_f32;
+                        let bar_bottom = chart_rect.top() + bar_area_h;
+
+                        for (idx, (d, mins)) in day_totals.iter().enumerate() {
+                            let cx = chart_rect.left() + col_w * (idx as f32 + 0.5);
+                            let frac = (*mins as f32 / max_m).clamp(0.0, 1.0);
+                            let h = if *mins > 0 {
+                                (bar_area_h * frac).max(5.0)
+                            } else {
+                                3.0
+                            };
+                            let bar_r = Rect::from_min_max(
+                                Pos2::new(cx - bar_w * 0.5, bar_bottom - h),
+                                Pos2::new(cx + bar_w * 0.5, bar_bottom),
+                            );
+                            let is_td = *d == today;
+                            let bar_col = if *mins == 0 {
+                                Palette::with_alpha(p.border, 0.55)
+                            } else if is_td {
+                                p.accent
+                            } else {
+                                Palette::with_alpha(p.accent, 0.52)
+                            };
+                            ui.painter().rect_filled(bar_r, CornerRadius::same(4), bar_col);
+                            if *mins > 0 {
+                                let hover_hit = ui.interact(
+                                    Rect::from_min_max(
+                                        Pos2::new(cx - col_w * 0.45, chart_rect.top()),
+                                        Pos2::new(cx + col_w * 0.45, chart_rect.bottom()),
+                                    ),
+                                    ui.id().with(("focus_bar", idx)),
+                                    Sense::hover(),
+                                );
+                                hover_hit.on_hover_text(format!("{} · {mins}m", d.format("%m/%d")));
+                            }
+                            let day_lbl = if is_td {
+                                i18n.pick("今", "Now").to_string()
+                            } else {
+                                let w = i18n.weekday_cn_or_en(d.weekday());
+                                w.strip_prefix('周').unwrap_or(w).to_string()
+                            };
+                            ui.painter().text(
+                                Pos2::new(cx, bar_bottom + 10.0),
+                                egui::Align2::CENTER_CENTER,
+                                day_lbl,
+                                egui::FontId::proportional(10.0),
+                                if is_td { p.accent } else { p.muted },
+                            );
+                        }
+                    });
+                ui.add_space(10.0);
+
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(i18n.pick("选择待办开始专注", "Pick a Task to Focus"))
@@ -2572,6 +2684,8 @@ fn render_sidebar_today_overview(
 
             // 2. Clickable Next Upcoming Event Row → Jump to Calendar · Today
             if let Some(ev) = next_event {
+                let now_time = Local::now().time();
+                let cd = ev.countdown_badge(today, now_time, i18n.is_zh());
                 let time_txt = ev
                     .start_time
                     .map(|t| t.format("%H:%M").to_string())
@@ -2591,9 +2705,38 @@ fn render_sidebar_today_overview(
                 );
                 ui.painter().rect_filled(bar, CornerRadius::same(1), ev_col);
 
+                let mut right_limit = ev_rect.right() - 4.0;
+                if let Some((cd_txt, is_now)) = cd {
+                    let badge_c = if is_now { p.danger } else { p.accent };
+                    let cd_g = ui.painter().layout_no_wrap(
+                        cd_txt,
+                        egui::FontId::proportional(9.5),
+                        badge_c,
+                    );
+                    let bw = cd_g.size().x + 8.0;
+                    let pill_r = Rect::from_center_size(
+                        Pos2::new(ev_rect.right() - 3.0 - bw * 0.5, ev_rect.center().y),
+                        Vec2::new(bw, 15.0),
+                    );
+                    ui.painter().rect_filled(
+                        pill_r,
+                        CornerRadius::same(5),
+                        Palette::with_alpha(badge_c, 0.14),
+                    );
+                    ui.painter().galley(
+                        Pos2::new(
+                            pill_r.center().x - cd_g.size().x * 0.5,
+                            pill_r.center().y - cd_g.size().y * 0.5,
+                        ),
+                        cd_g,
+                        badge_c,
+                    );
+                    right_limit = pill_r.left() - 4.0;
+                }
+
                 let text_rect = Rect::from_min_max(
                     Pos2::new(ev_rect.left() + 12.0, ev_rect.top()),
-                    Pos2::new(ev_rect.right() - 4.0, ev_rect.bottom()),
+                    Pos2::new(right_limit.max(ev_rect.left() + 24.0), ev_rect.bottom()),
                 );
                 let ev_g = ui.painter().layout_no_wrap(
                     format!("{time_txt} {}", ev.summary),
@@ -3389,14 +3532,49 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 4.0;
+                        let draw_pick_row = |ui: &mut egui::Ui, label: &str, selected: bool| -> bool {
+                            let (r, resp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 28.0),
+                                Sense::click(),
+                            );
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let bg = if selected {
+                                p.accent_soft
+                            } else if resp.hovered() {
+                                p.card_hover
+                            } else {
+                                p.card_bg
+                            };
+                            let border = if selected {
+                                Palette::with_alpha(p.accent, 0.72)
+                            } else {
+                                p.hairline
+                            };
+                            ui.painter().rect(
+                                r,
+                                CornerRadius::same(8),
+                                bg,
+                                Stroke::new(1.0_f32, border),
+                                StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                Pos2::new(r.left() + 10.0, r.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                label,
+                                egui::FontId::proportional(12.0),
+                                if selected { p.accent } else { p.text },
+                            );
+                            resp.clicked()
+                        };
+
                         let free_sel = app.pomodoro_complete_task_id.is_none();
-                        if ui
-                            .selectable_label(
-                                free_sel,
-                                i18n.pick("仅记录自由专注（不关联待办）", "Free focus (no linked task)"),
-                            )
-                            .clicked()
-                        {
+                        if draw_pick_row(
+                            ui,
+                            i18n.pick("仅记录自由专注（不关联待办）", "Free focus (no linked task)"),
+                            free_sel,
+                        ) {
                             app.pomodoro_complete_task_id = None;
                             app.pomodoro_mark_task_done = false;
                         }
@@ -3415,7 +3593,7 @@ fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette) {
                             } else {
                                 format!("{}  [{}]", task.title, list_name)
                             };
-                            if ui.selectable_label(is_sel, label).clicked() {
+                            if draw_pick_row(ui, &label, is_sel) {
                                 app.pomodoro_complete_task_id = Some(task.id.clone());
                                 app.pomodoro_mark_task_done = true;
                             }
@@ -5786,23 +5964,52 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                     );
                                 }
 
+                                let is_weekend_day = matches!(
+                                    day.weekday(),
+                                    chrono::Weekday::Sat | chrono::Weekday::Sun
+                                );
                                 let num_center = Pos2::new(rect.left() + 13.0, rect.top() + 11.0);
                                 if is_today {
                                     ui.painter().circle_filled(num_center, 8.5, p.accent);
                                 }
+                                let num_col = if is_today {
+                                    Color32::WHITE
+                                } else if in_month {
+                                    if is_weekend_day {
+                                        Palette::with_alpha(p.accent, 0.88)
+                                    } else {
+                                        p.text
+                                    }
+                                } else {
+                                    Palette::with_alpha(p.muted, 0.48)
+                                };
                                 ui.painter().text(
                                     num_center,
                                     egui::Align2::CENTER_CENTER,
                                     day.day().to_string(),
                                     egui::FontId::proportional(11.0),
-                                    if is_today {
-                                        Color32::WHITE
-                                    } else if in_month {
-                                        p.text
-                                    } else {
-                                        Palette::with_alpha(p.muted, 0.48)
-                                    },
+                                    num_col,
                                 );
+                                if app.config.show_lunar_calendar && rect.width() >= 58.0 {
+                                    if let Some((lunar_txt, is_fest)) =
+                                        crate::lunar::lunar_cell_label(day)
+                                    {
+                                        let l_col = if !in_month {
+                                            Palette::with_alpha(p.muted, 0.36)
+                                        } else if is_fest {
+                                            p.accent
+                                        } else {
+                                            Palette::with_alpha(p.muted, 0.72)
+                                        };
+                                        ui.painter().text(
+                                            Pos2::new(rect.right() - 5.0, rect.top() + 11.0),
+                                            egui::Align2::RIGHT_CENTER,
+                                            lunar_txt,
+                                            egui::FontId::proportional(9.5),
+                                            l_col,
+                                        );
+                                    }
+                                }
 
                                 let day_events: Vec<_> = app
                                     .cache
@@ -6642,26 +6849,35 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
                     .size(11.5)
                     .color(p.muted),
             );
-            let current_list_title = app
+            let list_opts: Vec<(String, String, Option<Color32>)> = app
                 .cache
                 .task_lists
                 .iter()
-                .find(|l| l.id == draft.list_id)
-                .map(|l| l.title.clone())
-                .unwrap_or_else(|| i18n.pick("默认清单", "Default").to_string());
-            let lists_snapshot = app.cache.task_lists.clone();
-            egui::ComboBox::from_id_salt("deskdo_detail_list_picker")
-                .width(ui.available_width())
-                .selected_text(current_list_title)
-                .show_ui(ui, |ui| {
-                    for list in &lists_snapshot {
-                        ui.selectable_value(
-                            &mut draft.list_id,
-                            list.id.clone(),
-                            &list.title,
-                        );
-                    }
+                .enumerate()
+                .map(|(idx, l)| (l.id.clone(), l.title.clone(), Some(list_dot_color(idx, p))))
+                .collect();
+            let (current_list_title, current_list_dot) = list_opts
+                .iter()
+                .find(|(id, _, _)| id == &draft.list_id)
+                .map(|(_, title, dot)| (title.clone(), *dot))
+                .unwrap_or_else(|| {
+                    (
+                        i18n.pick("默认清单", "Default").to_string(),
+                        Some(p.accent),
+                    )
                 });
+            if let Some(next_id) = crate::ui::components::modern_dropdown(
+                ui,
+                "deskdo_detail_list_picker",
+                &draft.list_id,
+                &current_list_title,
+                current_list_dot,
+                &list_opts,
+                ui.available_width(),
+                p,
+            ) {
+                draft.list_id = next_id;
+            }
 
             ui.add_space(8.0);
             ui.label(
@@ -6983,8 +7199,17 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
                 });
 
             ui.add_space(14.0);
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)) {
+                save_clicked = true;
+            }
             ui.horizontal(|ui| {
-                if accent_button(ui, Some(Icon::Check), i18n.pick("保存更改", "Save"), p).clicked()
+                if accent_button(
+                    ui,
+                    Some(Icon::Check),
+                    i18n.pick("保存更改 (Ctrl+Enter)", "Save (Ctrl+Enter)"),
+                    p,
+                )
+                .clicked()
                 {
                     save_clicked = true;
                 }
@@ -7399,8 +7624,17 @@ fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette
             );
 
             ui.add_space(14.0);
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)) {
+                save_clicked = true;
+            }
             ui.horizontal(|ui| {
-                if accent_button(ui, Some(Icon::Check), i18n.pick("保存更改", "Save"), p).clicked()
+                if accent_button(
+                    ui,
+                    Some(Icon::Check),
+                    i18n.pick("保存更改 (Ctrl+Enter)", "Save (Ctrl+Enter)"),
+                    p,
+                )
+                .clicked()
                 {
                     save_clicked = true;
                 }

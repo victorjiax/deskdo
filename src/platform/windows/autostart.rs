@@ -39,6 +39,59 @@ pub fn is_autostart_enabled() -> bool {
     }
 }
 
+/// Ensures an existing autostart entry points to the current `deskdo.exe` AND carries `--minimized`
+/// so rebooting after upgrading or moving the binary always launches silently to the tray.
+pub fn ensure_autostart_command_current() {
+    if !is_autostart_enabled() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let expected = format!("\"{}\" --minimized", exe.display());
+    let current = unsafe {
+        let subkey = to_wide_null(RUN_SUBKEY);
+        let value = to_wide_null(VALUE_NAME);
+        let mut hkey: HKEY = null_mut();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            return;
+        }
+        let mut buf = [0u16; 512];
+        let mut byte_len = (buf.len() * std::mem::size_of::<u16>()) as u32;
+        let st = RegQueryValueExW(
+            hkey,
+            value.as_ptr(),
+            null(),
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut byte_len,
+        );
+        RegCloseKey(hkey);
+        if st != ERROR_SUCCESS {
+            return;
+        }
+        let u16_len = (byte_len as usize) / std::mem::size_of::<u16>();
+        let trimmed = buf[..u16_len.min(buf.len())]
+            .iter()
+            .copied()
+            .take_while(|&c| c != 0)
+            .collect::<Vec<_>>();
+        String::from_utf16_lossy(&trimmed)
+    };
+
+    if current.trim() != expected {
+        tracing::info!("Refreshing DeskDo autostart registry command to: {expected}");
+        let _ = set_autostart_enabled(true);
+    }
+}
+
 pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     unsafe {
         let subkey = to_wide_null(RUN_SUBKEY);

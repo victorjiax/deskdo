@@ -325,9 +325,13 @@ pub struct AppConfig {
     pub minimize_to_tray_on_close: bool,
     pub auto_sync_interval_secs: u64,
     pub enable_desktop_reminders: bool,
+    /// Play a subtle native Windows system chime on reminder notifications and Pomodoro completion.
+    pub enable_reminder_sound: bool,
     pub reminder_lead_minutes: i64,
     pub show_completed_tasks: bool,
     pub week_starts_monday: bool,
+    /// Show offline Chinese lunar dates, festivals & 24 solar terms on calendar views.
+    pub show_lunar_calendar: bool,
     /// Load native Windows Segoe UI + Microsoft YaHei TrueType fonts for crisp HiDPI rendering.
     /// Defaults to true on Windows; falls back to embedded lightweight Noto Sans SC subset.
     pub use_full_system_font: bool,
@@ -436,9 +440,11 @@ impl Default for AppConfig {
             minimize_to_tray_on_close: false,
             auto_sync_interval_secs: 300,
             enable_desktop_reminders: true,
+            enable_reminder_sound: true,
             reminder_lead_minutes: 10,
             show_completed_tasks: false,
             week_starts_monday: true,
+            show_lunar_calendar: true,
             use_full_system_font: cfg!(windows),
             main_window_opacity: 1.0,
             ui_zoom: 1.0,

@@ -2,6 +2,7 @@ pub mod config;
 pub mod google;
 pub mod i18n;
 pub mod logging;
+pub mod lunar;
 pub mod model;
 pub mod nlp;
 pub mod platform;

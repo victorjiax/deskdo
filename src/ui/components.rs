@@ -1998,5 +1998,183 @@ pub fn modern_slider(
     changed
 }
 
+/// Sleek rounded popup dropdown replacing boxy default `egui::ComboBox`.
+/// Each option is `(id, label, optional_dot_color)`. Returns `Some(chosen_id)` when changed.
+#[allow(clippy::too_many_arguments)]
+pub fn modern_dropdown(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    selected_id: &str,
+    selected_label: &str,
+    selected_dot: Option<Color32>,
+    options: &[(String, String, Option<Color32>)],
+    min_width: f32,
+    p: Palette,
+) -> Option<String> {
+    let popup_id = ui.make_persistent_id(("deskdo_modern_dd", id_salt));
+    let galley = ui.painter().layout_no_wrap(
+        selected_label.to_string(),
+        egui::FontId::proportional(12.0),
+        p.text,
+    );
+    let dot_space = if selected_dot.is_some() { 14.0 } else { 0.0 };
+    let w = (galley.size().x + dot_space + 34.0).max(min_width);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+    let fill = if resp.hovered() || is_open {
+        p.card_hover
+    } else {
+        p.card_bg
+    };
+    let border_col = if is_open { p.accent } else { p.border };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(8),
+        fill,
+        Stroke::new(1.0_f32, border_col),
+        StrokeKind::Inside,
+    );
+
+    let mut cursor_x = rect.left() + 9.0;
+    if let Some(col) = selected_dot {
+        ui.painter()
+            .circle_filled(Pos2::new(cursor_x + 3.5, rect.center().y), 3.8, col);
+        cursor_x += 13.0;
+    }
+    ui.painter().galley(
+        Pos2::new(cursor_x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        p.text,
+    );
+
+    // Subtle downward chevron on right
+    let cx = rect.right() - 12.0;
+    let cy = rect.center().y;
+    let chev_stroke = Stroke::new(1.3_f32, p.muted);
+    ui.painter()
+        .line_segment([Pos2::new(cx - 3.2, cy - 1.5), Pos2::new(cx, cy + 2.0)], chev_stroke);
+    ui.painter()
+        .line_segment([Pos2::new(cx, cy + 2.0), Pos2::new(cx + 3.2, cy - 1.5)], chev_stroke);
+
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    let mut chosen: Option<String> = None;
+    let mut should_close = false;
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &resp,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(w.max(156.0));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (opt_id, opt_label, opt_dot) in options {
+                let is_sel = opt_id == selected_id;
+                let (row_r, row_resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width().max(140.0), 26.0), Sense::click());
+                if row_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let row_bg = if is_sel {
+                    p.accent_soft
+                } else if row_resp.hovered() {
+                    p.card_hover
+                } else {
+                    Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(row_r, CornerRadius::same(7), row_bg);
+                let mut rx = row_r.left() + 8.0;
+                if let Some(col) = *opt_dot {
+                    ui.painter()
+                        .circle_filled(Pos2::new(rx + 3.5, row_r.center().y), 3.8, col);
+                    rx += 13.0;
+                }
+                ui.painter().text(
+                    Pos2::new(rx, row_r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    opt_label,
+                    egui::FontId::proportional(12.0),
+                    if is_sel { p.accent } else { p.text },
+                );
+                if row_resp.clicked() {
+                    chosen = Some(opt_id.clone());
+                    should_close = true;
+                }
+            }
+        },
+    );
+    if should_close {
+        ui.memory_mut(|m| m.close_popup());
+    }
+    chosen
+}
+
+/// Clean card-styled collapsible section header replacing raw `egui::CollapsingHeader`.
+pub fn modern_collapsing_header(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    title: &str,
+    default_open: bool,
+    p: Palette,
+    add_body: impl FnOnce(&mut egui::Ui),
+) {
+    let state_id = ui.make_persistent_id(("deskdo_collapse", id_salt));
+    let mut open = ui
+        .memory(|m| m.data.get_temp::<bool>(state_id))
+        .unwrap_or(default_open);
+
+    let (hdr_r, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter()
+            .rect_filled(hdr_r, CornerRadius::same(7), p.card_hover);
+    }
+    let cx = hdr_r.left() + 10.0;
+    let cy = hdr_r.center().y;
+    let st = Stroke::new(1.3_f32, p.muted);
+    if open {
+        ui.painter()
+            .line_segment([Pos2::new(cx - 3.0, cy - 1.5), Pos2::new(cx, cy + 2.0)], st);
+        ui.painter()
+            .line_segment([Pos2::new(cx, cy + 2.0), Pos2::new(cx + 3.0, cy - 1.5)], st);
+    } else {
+        ui.painter()
+            .line_segment([Pos2::new(cx - 1.5, cy - 3.0), Pos2::new(cx + 2.0, cy)], st);
+        ui.painter()
+            .line_segment([Pos2::new(cx + 2.0, cy), Pos2::new(cx - 1.5, cy + 3.0)], st);
+    }
+    ui.painter().text(
+        Pos2::new(hdr_r.left() + 22.0, cy),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(11.5),
+        p.muted,
+    );
+    if resp.clicked() {
+        open = !open;
+        ui.memory_mut(|m| m.data.insert_temp(state_id, open));
+    }
+
+    if open {
+        ui.add_space(4.0);
+        egui::Frame::NONE
+            .fill(p.bg)
+            .stroke(Stroke::new(1.0_f32, p.hairline))
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 6.0;
+                add_body(ui);
+            });
+    }
+}
+
 
 

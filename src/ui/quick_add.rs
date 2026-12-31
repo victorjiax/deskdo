@@ -565,24 +565,35 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             .color(p.muted),
                     );
                     let sel_id = app.quick_add.selected_calendar_id.clone().unwrap_or_default();
-                    let sel_name = app
+                    let cal_opts: Vec<(String, String, Option<egui::Color32>)> = app
                         .cache
                         .calendars
                         .iter()
-                        .find(|c| c.id == sel_id)
-                        .map(|c| c.summary.clone())
-                        .unwrap_or_else(|| "Primary".to_string());
-                    egui::ComboBox::from_id_salt("qa_calendar_combo")
-                        .selected_text(sel_name)
-                        .show_ui(ui, |ui| {
-                            for cal in &app.cache.calendars {
-                                ui.selectable_value(
-                                    &mut app.quick_add.selected_calendar_id,
-                                    Some(cal.id.clone()),
-                                    &cal.summary,
-                                );
-                            }
-                        });
+                        .map(|c| {
+                            (
+                                c.id.clone(),
+                                c.summary.clone(),
+                                Some(app.effective_calendar_color(&c.id, &c.color_hex)),
+                            )
+                        })
+                        .collect();
+                    let (sel_name, sel_dot) = cal_opts
+                        .iter()
+                        .find(|(id, _, _)| id == &sel_id)
+                        .map(|(_, name, dot)| (name.clone(), *dot))
+                        .unwrap_or_else(|| ("Primary".to_string(), Some(p.accent)));
+                    if let Some(next_id) = crate::ui::components::modern_dropdown(
+                        ui,
+                        "qa_calendar_combo",
+                        &sel_id,
+                        &sel_name,
+                        sel_dot,
+                        &cal_opts,
+                        150.0,
+                        p,
+                    ) {
+                        app.quick_add.selected_calendar_id = Some(next_id);
+                    }
                 } else {
                     ui.label(
                         RichText::new(i18n.pick("目标清单：", "List:"))
@@ -590,27 +601,30 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             .color(p.muted),
                     );
                     let sel_id = app.quick_add.selected_list_id.clone().unwrap_or_default();
-                    let sel_info = app
+                    let list_opts: Vec<(String, String, Option<egui::Color32>)> = app
                         .cache
                         .task_lists
                         .iter()
                         .enumerate()
-                        .find(|(_, l)| l.id == sel_id)
-                        .map(|(idx, l)| (l.title.clone(), list_dot_color(idx, p)))
-                        .unwrap_or_else(|| ("My Tasks".to_string(), p.accent));
-                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                    ui.painter().circle_filled(dot_rect.center(), 4.0, sel_info.1);
-                    egui::ComboBox::from_id_salt("qa_list_combo")
-                        .selected_text(sel_info.0)
-                        .show_ui(ui, |ui| {
-                            for list in &app.cache.task_lists {
-                                ui.selectable_value(
-                                    &mut app.quick_add.selected_list_id,
-                                    Some(list.id.clone()),
-                                    &list.title,
-                                );
-                            }
-                        });
+                        .map(|(idx, l)| (l.id.clone(), l.title.clone(), Some(list_dot_color(idx, p))))
+                        .collect();
+                    let (sel_name, sel_dot) = list_opts
+                        .iter()
+                        .find(|(id, _, _)| id == &sel_id)
+                        .map(|(_, name, dot)| (name.clone(), *dot))
+                        .unwrap_or_else(|| ("My Tasks".to_string(), Some(p.accent)));
+                    if let Some(next_id) = crate::ui::components::modern_dropdown(
+                        ui,
+                        "qa_list_combo",
+                        &sel_id,
+                        &sel_name,
+                        sel_dot,
+                        &list_opts,
+                        150.0,
+                        p,
+                    ) {
+                        app.quick_add.selected_list_id = Some(next_id);
+                    }
                 }
             });
 

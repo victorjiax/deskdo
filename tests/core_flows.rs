@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.4.8
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.8");
+    // 1. Version incremented cleanly to 0.4.9
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.9");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -1018,6 +1018,92 @@ fn e2e_v047_github_updater_proxy_validation_and_atomic_swap() {
     )
     .is_none());
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn e2e_v049_lunar_calendar_countdown_and_config_defaults() {
+    use deskdo::config::AppConfig;
+    use deskdo::lunar::{gregorian_to_lunar, lunar_cell_label, lunar_header_label, solar_term};
+    use deskdo::model::CalendarEvent;
+
+    // 1. Offline Chinese Lunar Calendar accuracy for 2025–2027 key festivals
+    let sf_2025 = NaiveDate::from_ymd_opt(2025, 1, 29).unwrap();
+    let l_2025 = gregorian_to_lunar(sf_2025).unwrap();
+    assert_eq!((l_2025.year, l_2025.month, l_2025.day), (2025, 1, 1));
+    assert_eq!(lunar_cell_label(sf_2025), Some(("春节".to_string(), true)));
+
+    let sf_2026 = NaiveDate::from_ymd_opt(2026, 2, 17).unwrap();
+    let l_2026 = gregorian_to_lunar(sf_2026).unwrap();
+    assert_eq!((l_2026.year, l_2026.month, l_2026.day), (2026, 1, 1));
+    assert_eq!(lunar_cell_label(sf_2026), Some(("春节".to_string(), true)));
+
+    let mid_autumn_2026 = NaiveDate::from_ymd_opt(2026, 9, 25).unwrap();
+    let l_ma = gregorian_to_lunar(mid_autumn_2026).unwrap();
+    assert_eq!((l_ma.month, l_ma.day), (8, 15));
+    assert_eq!(lunar_cell_label(mid_autumn_2026), Some(("中秋".to_string(), true)));
+
+    let sf_2027 = NaiveDate::from_ymd_opt(2027, 2, 6).unwrap();
+    let l_2027 = gregorian_to_lunar(sf_2027).unwrap();
+    assert_eq!((l_2027.year, l_2027.month, l_2027.day), (2027, 1, 1));
+
+    // Solar terms (Qingming 2026-04-05) & header string
+    let qingming = NaiveDate::from_ymd_opt(2026, 4, 5).unwrap();
+    assert_eq!(solar_term(qingming), Some("清明"));
+    let hdr = lunar_header_label(sf_2026).unwrap();
+    assert!(hdr.contains("正月初一") && hdr.contains("春节"));
+
+    // 2. Event countdown badge (ongoing, minutes, hours, outside 2h window, finished)
+    let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    let ev = CalendarEvent {
+        id: "ev-1".into(),
+        calendar_id: "primary".into(),
+        summary: "产品同步".into(),
+        description: None,
+        location: None,
+        color_hex: "#10B981".into(),
+        start_date: today,
+        end_date: today,
+        all_day: false,
+        start_time: NaiveTime::from_hms_opt(14, 30, 0),
+        end_time: NaiveTime::from_hms_opt(15, 30, 0),
+        start_rfc3339: None,
+        end_rfc3339: None,
+        html_link: None,
+    };
+    assert_eq!(
+        ev.countdown_badge(today, NaiveTime::from_hms_opt(14, 15, 0).unwrap(), true),
+        Some(("15分钟后".to_string(), false))
+    );
+    assert_eq!(
+        ev.countdown_badge(today, NaiveTime::from_hms_opt(13, 0, 0).unwrap(), false),
+        Some(("in 1h30m".to_string(), false))
+    );
+    assert_eq!(
+        ev.countdown_badge(today, NaiveTime::from_hms_opt(14, 45, 0).unwrap(), true),
+        Some(("进行中".to_string(), true))
+    );
+    assert_eq!(
+        ev.countdown_badge(today, NaiveTime::from_hms_opt(15, 35, 0).unwrap(), true),
+        None
+    );
+    assert_eq!(
+        ev.countdown_badge(today, NaiveTime::from_hms_opt(11, 0, 0).unwrap(), true),
+        None
+    );
+
+    // 3. New config toggles default to true and persist cleanly
+    let dir = std::env::temp_dir().join(format!("deskdo-v049-{}", Uuid::new_v4()));
+    let store = LocalStore::new(dir.clone()).unwrap();
+    let mut cfg = AppConfig::default();
+    assert!(cfg.show_lunar_calendar);
+    assert!(cfg.enable_reminder_sound);
+    cfg.show_lunar_calendar = false;
+    cfg.enable_reminder_sound = false;
+    store.save_config(&cfg).unwrap();
+    let reloaded = store.load_config();
+    assert!(!reloaded.show_lunar_calendar);
+    assert!(!reloaded.enable_reminder_sound);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
