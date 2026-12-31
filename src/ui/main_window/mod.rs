@@ -2582,12 +2582,15 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
                                 .last_sync_utc
                                 .map(|ts| ts.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string())
                                 .unwrap_or_else(|| i18n.pick("尚未同步", "Never synced").to_string());
+                            let route_suffix = if app.google_synced_via_mirror {
+                                i18n.pick("（经个人反代）", " (via mirror)")
+                            } else {
+                                ""
+                            };
                             ui.label(
                                 RichText::new(format!(
-                                    "{} · {}: {}",
-                                    short_status,
-                                    i18n.pick("上次同步", "Last sync"),
-                                    last_sync
+                                    "{short_status}{route_suffix} · {}: {last_sync}",
+                                    i18n.pick("上次同步", "Last sync")
                                 ))
                                 .size(12.5)
                                 .color(p.muted),
@@ -2599,7 +2602,9 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
             ui.add_space(10.0);
 
             // Live metrics grid
-            let pending_cnt = app.cache.pending_ops.len();
+            let pending_cnt = app.cache.pending_ops.len()
+                + app.cache.caldav_dirty_ids.len()
+                + app.cache.caldav_pending_deletes.len();
             let ics_enabled = app
                 .config
                 .ics_subscriptions

@@ -541,7 +541,34 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                                 p,
                             )),
                     )
-                    .on_hover_text(i18n.pick("留空自动跟随系统代理", "Leave blank to follow system proxy"))
+                    .on_hover_text(i18n.pick(
+                        "留空自动跟随 Windows 系统 HTTP 代理（系统代理变化后 30 秒内自动恢复同步）",
+                        "Leave blank to follow Windows system HTTP proxy",
+                    ))
+                    .changed()
+                {
+                    app.save_config();
+                }
+            });
+
+            setting_row(ui, i18n.pick("Google 反代", "API Mirror"), p, |ui| {
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut app.config.google_api_mirror_url)
+                            .desired_width(220.0)
+                            .hint_text(soft_hint(
+                                i18n.pick(
+                                    "可选：个人 Cloudflare Worker 域名",
+                                    "Optional personal Worker URL",
+                                ),
+                                12.0,
+                                p,
+                            )),
+                    )
+                    .on_hover_text(i18n.pick(
+                        "可选：当直连与系统代理均失败时自动回退至此个人反代（转发 /oauth2/token、/tasks/v1、/calendar/v3）",
+                        "Optional personal reverse proxy used automatically when direct/proxy Google sync fails",
+                    ))
                     .changed()
                 {
                     app.save_config();
@@ -810,10 +837,40 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         app.config.dav.mode = "webdav".to_string();
                         app.save_config();
                     }
-                    if pill_chip(ui, "CalDAV (日历)", is_caldav, p).clicked() && !is_caldav {
+                    if pill_chip(ui, i18n.pick("CalDAV (完整双向日历)", "CalDAV (2-Way Calendar)"), is_caldav, p).clicked() && !is_caldav {
                         app.config.dav.mode = "caldav".to_string();
                         app.save_config();
                     }
+                });
+                setting_row(ui, i18n.pick("快捷预设", "Presets"), p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                        let presets = [
+                            ("iCloud 日历", "caldav", "https://caldav.icloud.com/"),
+                            ("Nextcloud", "caldav", "https://cloud.example.com/remote.php/dav/calendars/USER/personal/"),
+                            ("群晖 NAS", "caldav", "https://nas.example.com:5006/caldav/USER/home/"),
+                            ("坚果云 WebDAV", "webdav", "https://dav.jianguoyun.com/dav/DeskDo/"),
+                        ];
+                        for (lbl, mode, url) in presets {
+                            if compact_chip_button(
+                                ui,
+                                None,
+                                lbl,
+                                22.0,
+                                11.0,
+                                p.card_bg,
+                                p.card_hover,
+                                p.text_secondary,
+                                Stroke::new(1.0_f32, p.border),
+                            )
+                            .clicked()
+                            {
+                                app.config.dav.mode = mode.to_string();
+                                app.config.dav.server_url = url.to_string();
+                                app.save_config();
+                            }
+                        }
+                    });
                 });
                 setting_row(ui, i18n.pick("服务器地址", "Server URL"), p, |ui| {
                     let hint = if app.config.dav.mode.eq_ignore_ascii_case("caldav") {

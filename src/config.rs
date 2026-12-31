@@ -476,6 +476,10 @@ pub struct AppConfig {
     /// Optional HTTP/HTTPS proxy URL (e.g. "http://127.0.0.1:7890").
     /// When empty, DeskDo automatically reads the Windows System Proxy (WinINET) and env vars.
     pub proxy_url: String,
+    /// Optional personal Google API reverse-proxy mirror (e.g. Cloudflare Worker `https://gapi.example.com`)
+    /// used automatically as a fallback when direct/system-proxy Google access fails.
+    #[serde(default)]
+    pub google_api_mirror_url: String,
     pub calendar_read_only: bool,
     pub hidden_calendar_ids: HashSet<String>,
     /// Optional user-defined `#RRGGBB` color overrides keyed by `calendar_id` (Google Calendar ID or `ics:<id>`).
@@ -626,6 +630,7 @@ impl Default for AppConfig {
             google_client_id: std::env::var("DESKDO_GOOGLE_CLIENT_ID").unwrap_or_default(),
             google_client_secret: std::env::var("DESKDO_GOOGLE_CLIENT_SECRET").unwrap_or_default(),
             proxy_url: String::new(),
+            google_api_mirror_url: String::new(),
             calendar_read_only: false,
             hidden_calendar_ids: HashSet::new(),
             calendar_color_overrides: std::collections::HashMap::new(),

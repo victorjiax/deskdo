@@ -646,7 +646,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             .color(p.muted),
                     );
                     let sel_id = app.quick_add.selected_calendar_id.clone().unwrap_or_default();
-                    let cal_opts: Vec<(String, String, Option<egui::Color32>)> = app
+                    let mut cal_opts: Vec<(String, String, Option<egui::Color32>)> = app
                         .cache
                         .calendars
                         .iter()
@@ -658,6 +658,16 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             )
                         })
                         .collect();
+                    if app.is_caldav_enabled() {
+                        cal_opts.push((
+                            crate::dav::CALDAV_CALENDAR_ID.to_string(),
+                            i18n.pick("CalDAV 双向日历", "CalDAV Calendar").to_string(),
+                            Some(app.effective_calendar_color(
+                                crate::dav::CALDAV_CALENDAR_ID,
+                                &app.config.dav.color_hex,
+                            )),
+                        ));
+                    }
                     let (sel_name, sel_dot) = cal_opts
                         .iter()
                         .find(|(id, _, _)| id == &sel_id)
@@ -670,10 +680,38 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         &sel_name,
                         sel_dot,
                         &cal_opts,
-                        150.0,
+                        164.0,
                         p,
                     ) {
                         app.quick_add.selected_calendar_id = Some(next_id);
+                    }
+                    // When Google is currently unreachable and CalDAV is active, offer 1-click domestic direct fallback
+                    let google_down = matches!(
+                        app.sync_status,
+                        crate::model::SyncStatus::Offline(_) | crate::model::SyncStatus::Error(_)
+                    );
+                    if google_down
+                        && app.is_caldav_enabled()
+                        && !sel_id.starts_with("caldav:")
+                        && crate::ui::components::compact_chip_button(
+                            ui,
+                            None,
+                            i18n.pick("改存 CalDAV（国内直连）", "Use CalDAV"),
+                            22.0,
+                            11.0,
+                            Palette::with_alpha(p.warning, 0.14),
+                            Palette::with_alpha(p.warning, 0.24),
+                            p.warning,
+                            Stroke::new(1.0_f32, Palette::with_alpha(p.warning, 0.45)),
+                        )
+                        .on_hover_text(i18n.pick(
+                            "Google 当前离线或同步异常，点击将此日程直接保存到国内直连的 CalDAV 日历（不与 Google 重复）",
+                            "Google is currently offline — save directly to your bidirectional CalDAV calendar instead",
+                        ))
+                        .clicked()
+                    {
+                        app.quick_add.selected_calendar_id =
+                            Some(crate::dav::CALDAV_CALENDAR_ID.to_string());
                     }
                 } else {
                     ui.label(
@@ -771,6 +809,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     Some(app.quick_add.notes.trim().to_string())
                 };
                 let enqueue = crate::platform::has_saved_tokens();
+                let mut created_caldav_event = false;
                 if app.quick_add.create_as_event {
                     let cal_id = app
                         .quick_add
@@ -778,6 +817,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         .clone()
                         .or_else(|| app.cache.calendars.first().map(|c| c.id.clone()))
                         .unwrap_or_else(|| "primary".to_string());
+                    created_caldav_event = cal_id.starts_with("caldav:");
                     let date = effective_date.unwrap_or(today);
                     let end_date = app
                         .quick_add
@@ -825,7 +865,11 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     );
                 }
                 app.save_cache();
-                app.trigger_all_syncs();
+                if created_caldav_event {
+                    app.trigger_dav_sync();
+                } else {
+                    app.trigger_all_syncs();
+                }
                 app.quick_add.input.clear();
                 app.quick_add.notes.clear();
                 app.quick_add.manual_date = None;

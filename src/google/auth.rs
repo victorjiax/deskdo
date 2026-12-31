@@ -11,8 +11,29 @@ use tokio::net::TcpListener;
 use url::Url;
 
 const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
-const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
+pub const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const REVOKE_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
+pub const TASKS_API_BASE: &str = "https://tasks.googleapis.com/tasks/v1";
+pub const CALENDAR_API_BASE: &str = "https://www.googleapis.com/calendar/v3";
+
+/// Resolves an optional personal Google API reverse-proxy mirror (e.g. Cloudflare Worker)
+/// into `(token_url, tasks_base, calendar_base)` routed via `/oauth2/token`, `/tasks/v1`, `/calendar/v3`.
+pub fn resolve_google_endpoints(mirror_url: &str) -> Option<(String, String, String)> {
+    let raw = mirror_url.trim().trim_end_matches('/');
+    if raw.is_empty() {
+        return None;
+    }
+    let base = if raw.starts_with("http://") || raw.starts_with("https://") {
+        raw.to_string()
+    } else {
+        format!("https://{raw}")
+    };
+    Some((
+        format!("{base}/oauth2/token"),
+        format!("{base}/tasks/v1"),
+        format!("{base}/calendar/v3"),
+    ))
+}
 
 pub const GOOGLE_CLOUD_CREDENTIALS_URL: &str = "https://console.cloud.google.com/apis/credentials";
 pub const GOOGLE_OAUTH_AUDIENCE_URL: &str = "https://console.cloud.google.com/auth/audience";
@@ -220,11 +241,13 @@ pub fn build_scopes(calendar_read_only: bool) -> &'static str {
 /// 1. Starts a temporary HTTP server on `127.0.0.1:<ephemeral_port>`.
 /// 2. Opens the Google authorization page in the user's default browser.
 /// 3. Captures the `code` + `state` callback and exchanges it for tokens.
-pub async fn sign_in_interactive(
+pub async fn sign_in_interactive_with_mirror(
     http: &Client,
+    direct_http: Option<&Client>,
     client_id: &str,
     client_secret: &str,
     calendar_read_only: bool,
+    mirror_url: &str,
 ) -> Result<StoredTokens, AuthError> {
     let client_id = client_id.trim();
     if client_id.is_empty() {
@@ -264,8 +287,9 @@ pub async fn sign_in_interactive(
     .await
     .map_err(|_| AuthError::Timeout)??;
 
-    exchange_code(
+    let res = exchange_code(
         http,
+        TOKEN_ENDPOINT,
         client_id,
         client_secret.trim(),
         &code,
@@ -273,7 +297,34 @@ pub async fn sign_in_interactive(
         &redirect_uri,
         scopes,
     )
-    .await
+    .await;
+    if let Err(AuthError::Http(_)) = &res {
+        if let Some((mirror_token_url, _, _)) = resolve_google_endpoints(mirror_url) {
+            tracing::warn!("Google token exchange failed via primary route; falling back to personal mirror");
+            let fallback_client = direct_http.unwrap_or(http);
+            return exchange_code(
+                fallback_client,
+                &mirror_token_url,
+                client_id,
+                client_secret.trim(),
+                &code,
+                &code_verifier,
+                &redirect_uri,
+                scopes,
+            )
+            .await;
+        }
+    }
+    res
+}
+
+pub async fn sign_in_interactive(
+    http: &Client,
+    client_id: &str,
+    client_secret: &str,
+    calendar_read_only: bool,
+) -> Result<StoredTokens, AuthError> {
+    sign_in_interactive_with_mirror(http, None, client_id, client_secret, calendar_read_only, "").await
 }
 
 async fn await_loopback_code(listener: TcpListener, expected_state: &str) -> Result<String, AuthError> {
@@ -383,8 +434,10 @@ h1{{font-size:20px;margin:0 0 8px}}p{{color:#cbd5e1;font-size:14px;line-height:1
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn exchange_code(
     http: &Client,
+    token_endpoint: &str,
     client_id: &str,
     client_secret: &str,
     code: &str,
@@ -403,7 +456,7 @@ async fn exchange_code(
         form.push(("client_secret", client_secret));
     }
 
-    let resp = http.post(TOKEN_ENDPOINT).form(&form).send().await?;
+    let resp = http.post(token_endpoint).form(&form).send().await?;
     if !resp.status().is_success() {
         let err_body: OAuthErrorBody = resp.json().await.unwrap_or(OAuthErrorBody {
             error: Some("token_exchange_failed".into()),
@@ -433,6 +486,16 @@ async fn exchange_code(
 
 pub async fn refresh_access_token(
     http: &Client,
+    client_id: &str,
+    client_secret: &str,
+    tokens: &StoredTokens,
+) -> Result<StoredTokens, AuthError> {
+    refresh_access_token_with_url(http, TOKEN_ENDPOINT, client_id, client_secret, tokens).await
+}
+
+pub async fn refresh_access_token_with_url(
+    http: &Client,
+    token_endpoint: &str,
     client_id: &str,
     client_secret: &str,
     tokens: &StoredTokens,
@@ -471,7 +534,7 @@ pub async fn refresh_access_token(
         form.push(("client_secret", eff_secret.as_str()));
     }
 
-    let resp = http.post(TOKEN_ENDPOINT).form(&form).send().await?;
+    let resp = http.post(token_endpoint).form(&form).send().await?;
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();

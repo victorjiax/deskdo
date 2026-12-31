@@ -83,11 +83,20 @@ struct CreateEventBody<'a> {
 pub struct GoogleCalendarClient<'a> {
     http: &'a Client,
     access_token: &'a str,
+    base_url: &'a str,
 }
 
 impl<'a> GoogleCalendarClient<'a> {
     pub fn new(http: &'a Client, access_token: &'a str) -> Self {
-        Self { http, access_token }
+        Self::new_with_base(http, access_token, CALENDAR_API_BASE)
+    }
+
+    pub fn new_with_base(http: &'a Client, access_token: &'a str, base_url: &'a str) -> Self {
+        Self {
+            http,
+            access_token,
+            base_url: base_url.trim_end_matches('/'),
+        }
     }
 
     pub async fn list_calendars(&self) -> Result<Vec<CalendarInfo>, CalendarApiError> {
@@ -97,7 +106,7 @@ impl<'a> GoogleCalendarClient<'a> {
         loop {
             let mut req = self
                 .http
-                .get(format!("{CALENDAR_API_BASE}/users/me/calendarList"))
+                .get(format!("{}/users/me/calendarList", self.base_url))
                 .bearer_auth(self.access_token)
                 .query(&[("maxResults", "100")]);
             if let Some(ref pt) = page_token {
@@ -153,7 +162,7 @@ impl<'a> GoogleCalendarClient<'a> {
         loop {
             let mut req = self
                 .http
-                .get(format!("{CALENDAR_API_BASE}/calendars/{encoded_cal_id}/events"))
+                .get(format!("{}/calendars/{encoded_cal_id}/events", self.base_url))
                 .bearer_auth(self.access_token)
                 .query(&[
                     ("singleEvents", "true"),
@@ -212,7 +221,7 @@ impl<'a> GoogleCalendarClient<'a> {
 
         let resp = self
             .http
-            .post(format!("{CALENDAR_API_BASE}/calendars/{encoded_cal_id}/events"))
+            .post(format!("{}/calendars/{encoded_cal_id}/events", self.base_url))
             .bearer_auth(self.access_token)
             .json(&CreateEventBody {
                 summary,
@@ -256,7 +265,8 @@ impl<'a> GoogleCalendarClient<'a> {
         let resp = self
             .http
             .patch(format!(
-                "{CALENDAR_API_BASE}/calendars/{encoded_cal_id}/events/{encoded_ev_id}"
+                "{}/calendars/{encoded_cal_id}/events/{encoded_ev_id}",
+                self.base_url
             ))
             .bearer_auth(self.access_token)
             .json(&CreateEventBody {
@@ -290,7 +300,8 @@ impl<'a> GoogleCalendarClient<'a> {
         let resp = self
             .http
             .delete(format!(
-                "{CALENDAR_API_BASE}/calendars/{encoded_cal_id}/events/{encoded_ev_id}"
+                "{}/calendars/{encoded_cal_id}/events/{encoded_ev_id}",
+                self.base_url
             ))
             .bearer_auth(self.access_token)
             .send()

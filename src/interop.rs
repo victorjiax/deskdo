@@ -405,29 +405,48 @@ fn ics_escape(s: &str) -> String {
 }
 
 /// Formats a single `CalendarEvent` as an RFC 5545 `VEVENT` block (reused by both `.ics` export and CalDAV `PUT`).
+/// Preserves existing remote UIDs (containing `@`) so updating remote CalDAV events never creates duplicates,
+/// and converts timed local events to UTC (`Z`) so iCloud / Nextcloud / Android native calendars never shift timezones.
 pub fn format_vevent(ev: &CalendarEvent) -> String {
+    use chrono::{Local, TimeZone};
     let mut out = String::new();
     let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
     out.push_str("BEGIN:VEVENT\r\n");
-    out.push_str(&format!("UID:{}@deskdo\r\n", ev.id));
+    let uid = if ev.id.contains('@') {
+        ev.id.clone()
+    } else {
+        format!("{}@deskdo", ev.id)
+    };
+    out.push_str(&format!("UID:{uid}\r\n"));
     out.push_str(&format!("DTSTAMP:{stamp}\r\n"));
     if ev.all_day || ev.start_time.is_none() {
-        let next_day = ev.end_date + Duration::days(1);
+        let next_day = ev.end_date.max(ev.start_date) + Duration::days(1);
         out.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", ev.start_date.format("%Y%m%d")));
         out.push_str(&format!("DTEND;VALUE=DATE:{}\r\n", next_day.format("%Y%m%d")));
     } else {
         let st = ev.start_time.unwrap_or(NaiveTime::MIN);
-        let et = ev.end_time.unwrap_or_else(|| st + Duration::hours(1));
-        out.push_str(&format!(
-            "DTSTART:{}T{}\r\n",
-            ev.start_date.format("%Y%m%d"),
-            st.format("%H%M%S")
-        ));
-        out.push_str(&format!(
-            "DTEND:{}T{}\r\n",
-            ev.end_date.format("%Y%m%d"),
-            et.format("%H%M%S")
-        ));
+        let eff_end_date = ev.end_date.max(ev.start_date);
+        let et = ev.end_time.unwrap_or_else(|| {
+            if eff_end_date == ev.start_date {
+                CalendarEvent::clamp_single_day_end_time(st, 60)
+            } else {
+                st
+            }
+        });
+        let fmt_utc = |d: NaiveDate, t: NaiveTime| -> String {
+            let ndt = d.and_time(t);
+            let local_dt = Local
+                .from_local_datetime(&ndt)
+                .earliest()
+                .or_else(|| Local.from_local_datetime(&ndt).latest());
+            if let Some(ldt) = local_dt {
+                ldt.with_timezone(&Utc).format("%Y%m%dT%H%M%SZ").to_string()
+            } else {
+                format!("{}T{}", d.format("%Y%m%d"), t.format("%H%M%S"))
+            }
+        };
+        out.push_str(&format!("DTSTART:{}\r\n", fmt_utc(ev.start_date, st)));
+        out.push_str(&format!("DTEND:{}\r\n", fmt_utc(eff_end_date, et)));
     }
     out.push_str(&format!("SUMMARY:{}\r\n", ics_escape(&ev.summary)));
     if let Some(desc) = ev.description.as_deref().filter(|s| !s.trim().is_empty()) {

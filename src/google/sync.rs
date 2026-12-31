@@ -15,6 +15,7 @@ pub struct SyncRequestContext {
     pub client_id: String,
     pub client_secret: String,
     pub proxy_url: String,
+    pub google_api_mirror_url: String,
     pub calendar_read_only: bool,
     pub hidden_calendar_ids: HashSet<String>,
     pub anchor_date: NaiveDate,
@@ -73,6 +74,7 @@ pub struct SyncSnapshot {
     pub account_email: Option<String>,
     pub tasks_ok: bool,
     pub cal_ok: bool,
+    pub via_mirror: bool,
     pub task_lists: Vec<TaskList>,
     pub tasks: Vec<TaskItem>,
     pub calendars: Vec<CalendarInfo>,
@@ -95,7 +97,7 @@ pub enum SyncEvent {
         events: Vec<CalendarEvent>,
         warning: Option<String>,
     },
-    DavSyncSucceeded(crate::dav::DavSyncOutcome),
+    DavSyncSucceeded(Box<crate::dav::DavSyncOutcome>),
     DavSyncFailed(String),
     WeatherFetched(crate::weather::WeatherSnapshot),
     WeatherFailed(String),
@@ -191,11 +193,13 @@ pub fn spawn_sync_worker(
             rt.block_on(async move {
                 // Lazy HTTP/TLS client that dynamically tracks Windows System Proxy / manual proxy
                 let mut http_slot: Option<(Option<String>, Client)> = None;
+                let mut direct_http_slot: Option<Client> = None;
                 fn get_http<'a>(
                     slot: &'a mut Option<(Option<String>, Client)>,
                     manual_proxy: &str,
-                ) -> &'a Client {
+                ) -> (&'a Client, bool) {
                     let effective = resolve_effective_proxy(manual_proxy);
+                    let has_proxy = effective.is_some();
                     let needs_rebuild = match slot {
                         Some((prev, _)) => *prev != effective,
                         None => true,
@@ -204,7 +208,10 @@ pub fn spawn_sync_worker(
                         let client = build_http_client(effective.as_deref());
                         *slot = Some((effective, client));
                     }
-                    &slot.as_ref().unwrap().1
+                    (&slot.as_ref().unwrap().1, has_proxy)
+                }
+                fn get_direct_http(slot: &mut Option<Client>) -> &Client {
+                    slot.get_or_insert_with(|| build_http_client(None))
                 }
 
                 let emit = |ev: SyncEvent| {
@@ -218,7 +225,7 @@ pub fn spawn_sync_worker(
                 loop {
                     let next_cmd = if let Some(c) = pending_cmds.pop_front() {
                         c
-                    } else if http_slot.is_some() {
+                    } else if http_slot.is_some() || direct_http_slot.is_some() {
                         match tokio::time::timeout(
                             std::time::Duration::from_secs(120),
                             cmd_rx.recv(),
@@ -230,6 +237,7 @@ pub fn spawn_sync_worker(
                             Err(_) => {
                                 // Idle for 2 minutes: release rustls root store & TLS buffers!
                                 http_slot = None;
+                                direct_http_slot = None;
                                 platform::trim_process_working_set();
                                 continue;
                             }
@@ -244,12 +252,19 @@ pub fn spawn_sync_worker(
                         SyncCommand::SignIn(ctx) => {
                             tracing::info!("Sync worker: SignIn requested");
                             emit(SyncEvent::StatusAuthenticating);
-                            let http = get_http(&mut http_slot, &ctx.proxy_url);
-                            match auth::sign_in_interactive(
+                            let (http, _) = get_http(&mut http_slot, &ctx.proxy_url);
+                            let direct_opt = if auth::resolve_google_endpoints(&ctx.google_api_mirror_url).is_some() {
+                                Some(get_direct_http(&mut direct_http_slot))
+                            } else {
+                                None
+                            };
+                            match auth::sign_in_interactive_with_mirror(
                                 http,
+                                direct_opt,
                                 &ctx.client_id,
                                 &ctx.client_secret,
                                 ctx.calendar_read_only,
+                                &ctx.google_api_mirror_url,
                             )
                             .await
                             {
@@ -264,13 +279,21 @@ pub fn spawn_sync_worker(
                                     }
                                     emit(SyncEvent::SignedIn);
                                     emit(SyncEvent::StatusSyncing);
-                                    match perform_full_sync(http, &ctx, tokens).await {
+                                    let res = perform_full_sync_with_fallback(
+                                        http,
+                                        &mut direct_http_slot,
+                                        &ctx,
+                                        tokens,
+                                    )
+                                    .await;
+                                    match res {
                                         Ok(snap) => {
                                             tracing::info!(
-                                                "Initial sync succeeded (lists={}, tasks={}, events={})",
+                                                "Initial sync succeeded (lists={}, tasks={}, events={}, via_mirror={})",
                                                 snap.task_lists.len(),
                                                 snap.tasks.len(),
-                                                snap.events.len()
+                                                snap.events.len(),
+                                                snap.via_mirror
                                             );
                                             emit(SyncEvent::SyncSucceeded(snap));
                                         }
@@ -289,7 +312,7 @@ pub fn spawn_sync_worker(
                         SyncCommand::SignOut { proxy_url } => {
                             tracing::info!("Sync worker: SignOut requested");
                             if let Ok(Some(tokens)) = platform::load_oauth_tokens() {
-                                let http = get_http(&mut http_slot, &proxy_url);
+                                let (http, _) = get_http(&mut http_slot, &proxy_url);
                                 if let Some(rt) = tokens.refresh_token.as_deref() {
                                     auth::revoke_token(http, rt).await;
                                 } else {
@@ -298,6 +321,7 @@ pub fn spawn_sync_worker(
                             }
                             let _ = platform::delete_oauth_tokens();
                             http_slot = None;
+                            direct_http_slot = None;
                             emit(SyncEvent::SignedOut);
                         }
                         SyncCommand::SyncNow(mut ctx) => {
@@ -336,14 +360,22 @@ pub fn spawn_sync_worker(
                                 }
                             };
                             emit(SyncEvent::StatusSyncing);
-                            let http = get_http(&mut http_slot, &ctx.proxy_url);
-                            match perform_full_sync(http, &ctx, tokens).await {
+                            let (http, _) = get_http(&mut http_slot, &ctx.proxy_url);
+                            match perform_full_sync_with_fallback(
+                                http,
+                                &mut direct_http_slot,
+                                &ctx,
+                                tokens,
+                            )
+                            .await
+                            {
                                 Ok(snap) => {
                                     tracing::info!(
-                                        "Sync succeeded (lists={}, tasks={}, events={}, warning={:?})",
+                                        "Sync succeeded (lists={}, tasks={}, events={}, via_mirror={}, warning={:?})",
                                         snap.task_lists.len(),
                                         snap.tasks.len(),
                                         snap.events.len(),
+                                        snap.via_mirror,
                                         snap.warning
                                     );
                                     emit(SyncEvent::SyncSucceeded(snap));
@@ -369,7 +401,7 @@ pub fn spawn_sync_worker(
                                 });
                                 continue;
                             }
-                            let http = get_http(&mut http_slot, &proxy_url);
+                            let (http, has_proxy) = get_http(&mut http_slot, &proxy_url);
                             let mut all_events = Vec::new();
                             let mut warns = Vec::new();
                             for sub in enabled {
@@ -379,12 +411,25 @@ pub fn spawn_sync_worker(
                                 let raw_res: Result<String, String> = if url.starts_with("http://")
                                     || url.starts_with("https://")
                                 {
-                                    match http.get(url).send().await {
+                                    let first = match http.get(url).send().await {
                                         Ok(resp) if resp.status().is_success() => {
                                             resp.text().await.map_err(|e| e.to_string())
                                         }
                                         Ok(resp) => Err(format!("HTTP {}", resp.status())),
                                         Err(e) => Err(e.to_string()),
+                                    };
+                                    match first {
+                                        Err(e) if has_proxy && is_transport_error(&e) => {
+                                            let direct = get_direct_http(&mut direct_http_slot);
+                                            match direct.get(url).send().await {
+                                                Ok(resp) if resp.status().is_success() => {
+                                                    resp.text().await.map_err(|e2| e2.to_string())
+                                                }
+                                                Ok(resp) => Err(format!("HTTP {}", resp.status())),
+                                                Err(e2) => Err(e2.to_string()),
+                                            }
+                                        }
+                                        other => other,
                                     }
                                 } else {
                                     let path = url.strip_prefix("file://").unwrap_or(url);
@@ -426,7 +471,8 @@ pub fn spawn_sync_worker(
                             latitude,
                             longitude,
                         } => {
-                            let http = get_http(&mut http_slot, &proxy_url);
+                            let (http, has_proxy) = get_http(&mut http_slot, &proxy_url);
+                            let mut active_client = http;
                             let resolved = if !auto_location {
                                 if let (Some(lat), Some(lon)) = (latitude, longitude) {
                                     Ok((
@@ -439,13 +485,32 @@ pub fn spawn_sync_worker(
                                         lon,
                                     ))
                                 } else {
-                                    crate::weather::detect_location_by_ip(http).await
+                                    match crate::weather::detect_location_by_ip(active_client).await {
+                                        Ok(loc) => Ok(loc),
+                                        Err(e) if has_proxy && is_transport_error(&e) => {
+                                            active_client = get_direct_http(&mut direct_http_slot);
+                                            crate::weather::detect_location_by_ip(active_client).await
+                                        }
+                                        Err(e) => Err(e),
+                                    }
                                 }
                             } else {
-                                match crate::weather::detect_location_by_ip(http).await {
+                                match crate::weather::detect_location_by_ip(active_client).await {
                                     Ok(loc) => Ok(loc),
                                     Err(e) => {
-                                        if let (Some(lat), Some(lon)) = (latitude, longitude) {
+                                        if has_proxy && is_transport_error(&e) {
+                                            active_client = get_direct_http(&mut direct_http_slot);
+                                            match crate::weather::detect_location_by_ip(active_client).await {
+                                                Ok(loc) => Ok(loc),
+                                                Err(e2) => {
+                                                    if let (Some(lat), Some(lon)) = (latitude, longitude) {
+                                                        Ok((city_name, lat, lon))
+                                                    } else {
+                                                        Err(e2)
+                                                    }
+                                                }
+                                            }
+                                        } else if let (Some(lat), Some(lon)) = (latitude, longitude) {
                                             Ok((city_name, lat, lon))
                                         } else {
                                             Err(e)
@@ -455,8 +520,21 @@ pub fn spawn_sync_worker(
                             };
                             match resolved {
                                 Ok((city, lat, lon)) => {
-                                    match crate::weather::fetch_weather(http, city, lat, lon).await
-                                    {
+                                    let wres = crate::weather::fetch_weather(
+                                        active_client,
+                                        city.clone(),
+                                        lat,
+                                        lon,
+                                    )
+                                    .await;
+                                    let wres = match wres {
+                                        Err(e) if has_proxy && is_transport_error(&e) => {
+                                            let direct = get_direct_http(&mut direct_http_slot);
+                                            crate::weather::fetch_weather(direct, city, lat, lon).await
+                                        }
+                                        other => other,
+                                    };
+                                    match wres {
                                         Ok(snap) => emit(SyncEvent::WeatherFetched(snap)),
                                         Err(e) => emit(SyncEvent::WeatherFailed(e)),
                                     }
@@ -469,8 +547,15 @@ pub fn spawn_sync_worker(
                             query,
                             is_zh,
                         } => {
-                            let http = get_http(&mut http_slot, &proxy_url);
-                            match crate::weather::search_cities(http, &query, is_zh).await {
+                            let (http, has_proxy) = get_http(&mut http_slot, &proxy_url);
+                            let res = match crate::weather::search_cities(http, &query, is_zh).await {
+                                Err(e) if has_proxy && is_transport_error(&e) => {
+                                    let direct = get_direct_http(&mut direct_http_slot);
+                                    crate::weather::search_cities(direct, &query, is_zh).await
+                                }
+                                other => other,
+                            };
+                            match res {
                                 Ok(list) => emit(SyncEvent::WeatherCitiesFound(list)),
                                 Err(e) => emit(SyncEvent::WeatherFailed(e)),
                             }
@@ -480,7 +565,7 @@ pub fn spawn_sync_worker(
                             github_proxy_url,
                             manual,
                         } => {
-                            let http = get_http(&mut http_slot, &proxy_url);
+                            let (http, _) = get_http(&mut http_slot, &proxy_url);
                             match crate::updater::check_latest_release(
                                 http,
                                 &github_proxy_url,
@@ -498,7 +583,7 @@ pub fn spawn_sync_worker(
                             info,
                             staging_dir,
                         } => {
-                            let http = get_http(&mut http_slot, &proxy_url);
+                            let (http, _) = get_http(&mut http_slot, &proxy_url);
                             let res = crate::updater::download_release_binary(
                                 http,
                                 &info,
@@ -528,9 +613,17 @@ pub fn spawn_sync_worker(
                             dav,
                             local_cache,
                         } => {
-                            let http = get_http(&mut http_slot, &proxy_url);
-                            match crate::dav::sync_dav(http, &dav, &local_cache).await {
-                                Ok(outcome) => emit(SyncEvent::DavSyncSucceeded(outcome)),
+                            let (http, has_proxy) = get_http(&mut http_slot, &proxy_url);
+                            let res = match crate::dav::sync_dav(http, &dav, &local_cache).await {
+                                Err(err) if has_proxy && is_transport_error(&err) => {
+                                    tracing::warn!("DAV sync failed through proxy ({err}); retrying direct connection");
+                                    let direct = get_direct_http(&mut direct_http_slot);
+                                    crate::dav::sync_dav(direct, &dav, &local_cache).await
+                                }
+                                other => other,
+                            };
+                            match res {
+                                Ok(outcome) => emit(SyncEvent::DavSyncSucceeded(Box::new(outcome))),
                                 Err(err) => emit(SyncEvent::DavSyncFailed(err)),
                             }
                         }
@@ -570,14 +663,24 @@ fn friendly_google_error(service: &str, raw: &str) -> String {
     format!("{service} 失败：{short}")
 }
 
-fn classify_error(err: String) -> SyncEvent {
+fn is_transport_error(err: &str) -> bool {
     let lower = err.to_lowercase();
-    if lower.contains("dns")
+    lower.contains("dns")
         || lower.contains("connect")
         || lower.contains("timed out")
+        || lower.contains("timeout")
         || lower.contains("network")
+        || lower.contains("error sending request")
+        || lower.contains("connection reset")
+        || lower.contains("connection refused")
+        || lower.contains("proxy")
         || lower.contains("超时")
-    {
+        || lower.contains("连接失败")
+        || lower.contains("网络不可达")
+}
+
+fn classify_error(err: String) -> SyncEvent {
+    if is_transport_error(&err) {
         SyncEvent::Offline(err)
     } else {
         SyncEvent::SyncFailed(err)
@@ -586,6 +689,7 @@ fn classify_error(err: String) -> SyncEvent {
 
 async fn ensure_fresh_tokens(
     http: &Client,
+    token_url: &str,
     ctx: &SyncRequestContext,
     tokens: StoredTokens,
 ) -> Result<StoredTokens, String> {
@@ -593,13 +697,18 @@ async fn ensure_fresh_tokens(
         return Ok(tokens);
     }
     tracing::info!("Access token expired/expiring; refreshing OAuth token...");
-    let refreshed =
-        auth::refresh_access_token(http, &ctx.client_id, &ctx.client_secret, &tokens)
-            .await
-            .map_err(|e| {
-                tracing::warn!("OAuth token refresh error: {e}");
-                friendly_google_error("Google OAuth Token 刷新", &e.to_string())
-            })?;
+    let refreshed = auth::refresh_access_token_with_url(
+        http,
+        token_url,
+        &ctx.client_id,
+        &ctx.client_secret,
+        &tokens,
+    )
+    .await
+    .map_err(|e| {
+        tracing::warn!("OAuth token refresh error: {e}");
+        friendly_google_error("Google OAuth Token 刷新", &e.to_string())
+    })?;
     let _ = platform::save_oauth_tokens(&refreshed);
     tracing::info!("OAuth token refreshed and saved successfully");
     Ok(refreshed)
@@ -619,14 +728,46 @@ fn is_permanent_client_error(err: &str) -> bool {
         || lower.contains("read-only scope")
 }
 
+async fn perform_full_sync_with_fallback(
+    http: &Client,
+    direct_http_slot: &mut Option<Client>,
+    ctx: &SyncRequestContext,
+    tokens: StoredTokens,
+) -> Result<SyncSnapshot, String> {
+    match perform_full_sync(http, ctx, tokens.clone(), None).await {
+        Ok(snap) => Ok(snap),
+        Err(primary_err) => {
+            if is_transport_error(&primary_err) {
+                if let Some(mirror_ep) = auth::resolve_google_endpoints(&ctx.google_api_mirror_url) {
+                    tracing::warn!(
+                        "Primary Google sync failed ({primary_err}); falling back to personal Google API mirror"
+                    );
+                    let direct = direct_http_slot.get_or_insert_with(|| build_http_client(None));
+                    return perform_full_sync(direct, ctx, tokens, Some(&mirror_ep)).await;
+                }
+            }
+            Err(primary_err)
+        }
+    }
+}
+
 async fn perform_full_sync(
     http: &Client,
     ctx: &SyncRequestContext,
     tokens: StoredTokens,
+    mirror_endpoints: Option<&(String, String, String)>,
 ) -> Result<SyncSnapshot, String> {
-    let tokens = ensure_fresh_tokens(http, ctx, tokens).await?;
-    let tasks_api = GoogleTasksClient::new(http, &tokens.access_token);
-    let cal_api = GoogleCalendarClient::new(http, &tokens.access_token);
+    let (token_url, tasks_base, cal_base) = match mirror_endpoints {
+        Some((tok, t, c)) => (tok.as_str(), t.as_str(), c.as_str()),
+        None => (
+            auth::TOKEN_ENDPOINT,
+            auth::TASKS_API_BASE,
+            auth::CALENDAR_API_BASE,
+        ),
+    };
+    let tokens = ensure_fresh_tokens(http, token_url, ctx, tokens).await?;
+    let tasks_api = GoogleTasksClient::new_with_base(http, &tokens.access_token, tasks_base);
+    let cal_api = GoogleCalendarClient::new_with_base(http, &tokens.access_token, cal_base);
 
     // 1. Flush offline pending operations in FIFO order, skipping any demo_* ops
     //    and remapping local-list-* / local-task-* / local-event-* IDs cleanly.
@@ -910,6 +1051,8 @@ async fn perform_full_sync(
     // 2 & 3. Pull Google Tasks lists & Google Calendars CONCURRENTLY on the single-thread Tokio runtime
     //        (0 extra OS threads, ~2-3x faster sync when an account has multiple lists and calendars).
     let access_token = std::sync::Arc::new(tokens.access_token.clone());
+    let tasks_base_arc = std::sync::Arc::new(tasks_base.to_string());
+    let cal_base_arc = std::sync::Arc::new(cal_base.to_string());
     let local_priorities = std::sync::Arc::new(ctx.local_priorities.clone());
     let local_quadrants = std::sync::Arc::new(ctx.local_quadrants.clone());
     let local_reminder_times = std::sync::Arc::new(ctx.local_reminder_times.clone());
@@ -920,12 +1063,13 @@ async fn perform_full_sync(
     let tasks_handle = {
         let http_t = http.clone();
         let tok_t = std::sync::Arc::clone(&access_token);
+        let base_t = std::sync::Arc::clone(&tasks_base_arc);
         tokio::spawn(async move {
             let mut t_warnings: Vec<String> = Vec::new();
             let mut t_ok = false;
             let mut t_lists = Vec::new();
             let mut t_items = Vec::new();
-            let tasks_client = GoogleTasksClient::new(&http_t, &tok_t);
+            let tasks_client = GoogleTasksClient::new_with_base(&http_t, &tok_t, &base_t);
             match tasks_client.list_task_lists().await {
                 Ok(lists) => {
                     t_ok = true;
@@ -933,6 +1077,7 @@ async fn perform_full_sync(
                     for list in &lists {
                         let http_c = http_t.clone();
                         let tok_c = std::sync::Arc::clone(&tok_t);
+                        let base_c = std::sync::Arc::clone(&base_t);
                         let list_id = list.id.clone();
                         let list_title = list.title.clone();
                         let prios = std::sync::Arc::clone(&local_priorities);
@@ -942,7 +1087,7 @@ async fn perform_full_sync(
                         let ests = std::sync::Arc::clone(&local_estimates);
                         let fmins = std::sync::Arc::clone(&local_focused_minutes);
                         handles.push(tokio::spawn(async move {
-                            let api = GoogleTasksClient::new(&http_c, &tok_c);
+                            let api = GoogleTasksClient::new_with_base(&http_c, &tok_c, &base_c);
                             let res = api
                                 .list_tasks(&list_id, &prios, &quads, &rems, &pins, &ests, &fmins)
                                 .await
@@ -975,6 +1120,7 @@ async fn perform_full_sync(
     let cal_handle = {
         let http_cal = http.clone();
         let tok_cal = std::sync::Arc::clone(&access_token);
+        let base_cal = std::sync::Arc::clone(&cal_base_arc);
         let hidden_cals = ctx.hidden_calendar_ids.clone();
         let anchor_date = ctx.anchor_date;
         tokio::spawn(async move {
@@ -983,7 +1129,7 @@ async fn perform_full_sync(
             let mut c_cals = Vec::new();
             let mut c_events = Vec::new();
             let mut c_email = None;
-            let cal_client = GoogleCalendarClient::new(&http_cal, &tok_cal);
+            let cal_client = GoogleCalendarClient::new_with_base(&http_cal, &tok_cal, &base_cal);
             match cal_client.list_calendars().await {
                 Ok(cals) => {
                     c_ok = true;
@@ -1008,9 +1154,10 @@ async fn perform_full_sync(
                         }
                         let http_c = http_cal.clone();
                         let tok_c = std::sync::Arc::clone(&tok_cal);
+                        let base_c = std::sync::Arc::clone(&base_cal);
                         let cal_c = cal.clone();
                         handles.push(tokio::spawn(async move {
-                            let api = GoogleCalendarClient::new(&http_c, &tok_c);
+                            let api = GoogleCalendarClient::new_with_base(&http_c, &tok_c, &base_c);
                             let res = api
                                 .list_events(&cal_c, time_min, time_max)
                                 .await
@@ -1066,6 +1213,7 @@ async fn perform_full_sync(
         account_email,
         tasks_ok,
         cal_ok,
+        via_mirror: mirror_endpoints.is_some(),
         task_lists,
         tasks: all_tasks,
         calendars,

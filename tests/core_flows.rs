@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.7.4
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.4");
+    // 1. Version incremented cleanly to 0.8.0
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.8.0");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -2132,6 +2132,146 @@ fn e2e_v074_sync_retry_backoff_proxy_candidates_and_drawer_autosave() {
         NaiveDate::from_ymd_opt(2027, 1, 2).unwrap()
     );
     assert!(!cache.pending_ops.is_empty());
+}
+
+#[test]
+fn e2e_v080_google_mirror_and_bidirectional_caldav_lifecycle() {
+    use deskdo::config::AppConfig;
+    use deskdo::dav::{
+        extract_caldav_resources, friendly_caldav_http_error, resolve_caldav_href,
+        CALDAV_CALENDAR_ID,
+    };
+    use deskdo::google::auth::resolve_google_endpoints;
+    use deskdo::interop::format_single_event_ics;
+    use deskdo::model::CachedData;
+    use deskdo::ui::{apply_event_draft_if_dirty, EventEditDraft};
+
+    // 1. Google personal reverse-proxy mirror endpoint resolution
+    assert!(resolve_google_endpoints("").is_none());
+    assert!(resolve_google_endpoints("   ").is_none());
+    let (tok, tasks, cal) =
+        resolve_google_endpoints("gapi.my-domain.com/").expect("bare domain resolves");
+    assert_eq!(tok, "https://gapi.my-domain.com/oauth2/token");
+    assert_eq!(tasks, "https://gapi.my-domain.com/tasks/v1");
+    assert_eq!(cal, "https://gapi.my-domain.com/calendar/v3");
+
+    let (tok2, _, _) =
+        resolve_google_endpoints("https://worker.example.org///").expect("https trims slash");
+    assert_eq!(tok2, "https://worker.example.org/oauth2/token");
+
+    // 2. AppConfig persists google_api_mirror_url cleanly
+    let dir = std::env::temp_dir().join(format!("deskdo-v080-{}", Uuid::new_v4()));
+    let store = LocalStore::new(dir.clone()).unwrap();
+    let cfg = AppConfig {
+        google_api_mirror_url: "https://gapi.my-domain.com".into(),
+        ..Default::default()
+    };
+    store.save_config(&cfg).unwrap();
+    let reloaded = store.load_config();
+    assert_eq!(reloaded.google_api_mirror_url, "https://gapi.my-domain.com");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 3. CalDAV XML parser extracts href, ETag, and unescaped calendar-data accurately
+    let sample_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">
+  <d:response>
+    <d:href>/remote.php/dav/calendars/alice/personal/ev-uuid-1.ics</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getetag>&quot;etag-abc-123&quot;</d:getetag>
+        <cal:calendar-data>BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:remote-uid-99@icloud.com
+DTSTART:20261231T060000Z
+DTEND:20261231T070000Z
+SUMMARY:Sync Review &amp; Plan
+END:VEVENT
+END:VCALENDAR</cal:calendar-data>
+      </d:prop>
+    </d:propstat>
+  </d:response>
+</d:multistatus>"#;
+    let res = extract_caldav_resources(sample_xml);
+    assert_eq!(res.len(), 1);
+    assert_eq!(res[0].href, "/remote.php/dav/calendars/alice/personal/ev-uuid-1.ics");
+    assert_eq!(res[0].etag.as_deref(), Some("\"etag-abc-123\""));
+    assert!(res[0].ics.contains("SUMMARY:Sync Review & Plan"));
+
+    // 4. CalDAV href resolution (absolute, root-relative with port, filename)
+    assert_eq!(
+        resolve_caldav_href(
+            "https://nas.example.com:5006/caldav/alice/home/",
+            "/caldav/alice/home/item1.ics"
+        ),
+        "https://nas.example.com:5006/caldav/alice/home/item1.ics"
+    );
+    assert_eq!(
+        resolve_caldav_href(
+            "https://cloud.example.com/dav/personal/",
+            "item2.ics"
+        ),
+        "https://cloud.example.com/dav/personal/item2.ics"
+    );
+    assert!(friendly_caldav_http_error(401, "https://caldav.icloud.com/").contains("应用专用密码"));
+
+    // 5. ICS UID preservation & UTC Z timestamp formatting (no duplicate @deskdo, no floating-time drift)
+    let mut cache = CachedData::new_local_empty();
+    let d1 = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    let created = cache.add_calendar_event(
+        CALDAV_CALENDAR_ID.to_string(),
+        "团队同步会".into(),
+        Some("讨论 v0.8.0".into()),
+        d1,
+        NaiveTime::from_hms_opt(14, 0, 0),
+        NaiveTime::from_hms_opt(15, 0, 0),
+        false,
+        true,
+    );
+    assert!(created.id.starts_with("caldav-") && created.id.ends_with("@deskdo"));
+    assert!(cache.caldav_dirty_ids.contains(&created.id));
+    assert!(
+        cache.pending_ops.is_empty(),
+        "CalDAV events must NEVER pollute Google pending_ops"
+    );
+    let ics_out = format_single_event_ics(&created);
+    assert!(
+        ics_out.contains(&format!("UID:{}\r\n", created.id)),
+        "UID with @ must be preserved verbatim without appending a second @deskdo"
+    );
+    assert!(
+        ics_out.contains("DTSTART:") && ics_out.contains("Z\r\n"),
+        "Timed VEVENT must emit UTC Z timestamps for cross-device timezone fidelity"
+    );
+
+    // 6. Remote CalDAV event edit via drawer marks dirty (0 Google ops) and delete queues exact href
+    let mut remote_ev = created.clone();
+    remote_ev.id = "remote-uid-99@icloud.com".into();
+    cache.events.push(remote_ev.clone());
+    cache.caldav_meta.insert(
+        remote_ev.id.clone(),
+        ("/calendars/alice/remote-99.ics".into(), Some("\"etag-1\"".into())),
+    );
+    let mut draft = EventEditDraft::from_event(&remote_ev);
+    draft.summary = "已修改的远端 CalDAV 日程".into();
+    assert!(apply_event_draft_if_dirty(&mut cache, &draft, true));
+    assert!(cache.caldav_dirty_ids.contains("remote-uid-99@icloud.com"));
+    assert!(cache.pending_ops.is_empty());
+
+    assert!(cache.delete_calendar_event("remote-uid-99@icloud.com", true));
+    assert!(!cache.caldav_dirty_ids.contains("remote-uid-99@icloud.com"));
+    assert_eq!(
+        cache
+            .caldav_pending_deletes
+            .get("remote-uid-99@icloud.com")
+            .map(String::as_str),
+        Some("/calendars/alice/remote-99.ics")
+    );
+    assert!(cache.pending_ops.is_empty());
+
+    // Deleting an unpushed local CalDAV event (no remote meta) leaves pending_deletes clean
+    assert!(cache.delete_calendar_event(&created.id, true));
+    assert!(!cache.caldav_pending_deletes.contains_key(&created.id));
+    assert_eq!(cache.enqueue_unsynced_local_items_for_google(true), 0);
 }
 
 

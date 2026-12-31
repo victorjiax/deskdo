@@ -276,7 +276,10 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
 
     ui.add_space(6.0);
     // Multi-Calendar Source Filter Pills with live 1-click color customization per source
-    if !app.cache.calendars.is_empty() || !app.config.ics_subscriptions.is_empty() {
+    if !app.cache.calendars.is_empty()
+        || !app.config.ics_subscriptions.is_empty()
+        || app.is_caldav_enabled()
+    {
         let is_zh = i18n.is_zh();
         let gcal_sources: Vec<(String, String, String, bool)> = app
             .cache
@@ -307,6 +310,17 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                 )
             })
             .collect();
+        let mut caldav_sources: Vec<(String, String, String, bool)> = Vec::new();
+        if app.is_caldav_enabled() {
+            let key = crate::dav::CALDAV_CALENDAR_ID.to_string();
+            caldav_sources.push((
+                key.clone(),
+                i18n.pick("CalDAV 日历", "CalDAV").to_string(),
+                app.effective_calendar_hex(&key, &app.config.dav.color_hex)
+                    .to_string(),
+                app.config.calendar_color_overrides.contains_key(&key),
+            ));
+        }
         let mut color_updates: Vec<(String, Option<String>)> = Vec::new();
 
         ui.horizontal_wrapped(|ui| {
@@ -331,7 +345,11 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                 app.calendar_source_filter = None;
             }
 
-            for (cal_id, label, hex, has_ov) in gcal_sources.into_iter().chain(ics_sources) {
+            for (cal_id, label, hex, has_ov) in gcal_sources
+                .into_iter()
+                .chain(caldav_sources)
+                .chain(ics_sources)
+            {
                 let col = crate::theme::parse_hex_color(&hex);
                 let active = app.calendar_source_filter.as_deref() == Some(cal_id.as_str());
                 egui::Frame::NONE

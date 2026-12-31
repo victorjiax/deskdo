@@ -1097,24 +1097,43 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
             );
         });
 
+    let is_caldav_event = app
+        .cache
+        .events
+        .iter()
+        .find(|e| e.id == draft.event_id)
+        .is_some_and(|e| e.calendar_id.starts_with("caldav:"));
+
     if save_clicked {
         let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
         if crate::ui::apply_event_draft_if_dirty(&mut app.cache, &draft, enqueue) {
             app.save_cache();
-            app.trigger_all_syncs();
+            if is_caldav_event {
+                app.trigger_dav_sync();
+            } else {
+                app.trigger_all_syncs();
+            }
         }
         keep_open = false;
     } else if delete_clicked {
         let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
         app.cache.delete_calendar_event(&draft.event_id, enqueue);
         app.save_cache();
-        app.trigger_all_syncs();
+        if is_caldav_event {
+            app.trigger_dav_sync();
+        } else {
+            app.trigger_all_syncs();
+        }
         keep_open = false;
     } else if !keep_open {
         let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
         if crate::ui::apply_event_draft_if_dirty(&mut app.cache, &draft, enqueue) {
             app.save_cache();
-            app.trigger_all_syncs();
+            if is_caldav_event {
+                app.trigger_dav_sync();
+            } else {
+                app.trigger_all_syncs();
+            }
         }
     }
 

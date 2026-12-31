@@ -279,11 +279,13 @@ pub struct DeskDoApp {
     pub update_banner_dismissed: bool,
     pub last_auto_update_check: Option<Instant>,
 
-    // Debounced mutation sync, short-backoff retry, and 30s cached Win32 taskbar dark mode
+    // Debounced mutation sync, short-backoff retry, mirror state, and 30s cached Win32 taskbar dark mode
     pub pending_mutation_sync_at: Option<Instant>,
     pub sync_retry_attempts: u32,
     pub next_sync_retry_at: Option<Instant>,
     pub cached_taskbar_dark: Option<(bool, Instant)>,
+    pub last_observed_system_proxy: Option<String>,
+    pub google_synced_via_mirror: bool,
 
     // Offline interop import path input (todo.txt / CSV / .ics)
     pub interop_import_path: String,
@@ -567,8 +569,27 @@ impl DeskDoApp {
             sync_retry_attempts: 0,
             next_sync_retry_at: None,
             cached_taskbar_dark: None,
+            last_observed_system_proxy: platform::detect_system_proxy(),
+            google_synced_via_mirror: false,
             interop_import_path: String::new(),
         };
+        // One-time upgrade migration: move any legacy CalDAV events out of read-only `ics_events` into `events`
+        if app.cache.ics_events.iter().any(|e| e.calendar_id.starts_with("caldav:")) {
+            let mut migrated = Vec::new();
+            app.cache.ics_events.retain(|e| {
+                if e.calendar_id.starts_with("caldav:") {
+                    migrated.push(e.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            for ev in migrated {
+                if !app.cache.events.iter().any(|x| x.id == ev.id) {
+                    app.cache.events.push(ev);
+                }
+            }
+        }
         if let Some(msg) = fallback_notice {
             app.set_banner(msg);
         }
@@ -620,18 +641,28 @@ impl DeskDoApp {
         I18n::new(self.config.language)
     }
 
+    pub fn is_caldav_enabled(&self) -> bool {
+        self.config.dav.enabled && self.config.dav.mode.eq_ignore_ascii_case("caldav")
+    }
+
     pub fn palette(&self) -> Palette {
         Palette::from_config(self.config.theme, self.config.accent)
     }
 
-    /// Resolves the effective `#RRGGBB` hex color for any calendar source (Google Calendar or ICS feed),
+    /// Resolves the effective `#RRGGBB` hex color for any calendar source (Google Calendar, CalDAV, or ICS feed),
     /// preferring user-configured `calendar_color_overrides` over the source's default color.
     pub fn effective_calendar_hex<'a>(&'a self, calendar_id: &str, fallback_hex: &'a str) -> &'a str {
-        self.config
-            .calendar_color_overrides
-            .get(calendar_id)
-            .map(String::as_str)
-            .unwrap_or(fallback_hex)
+        if let Some(ov) = self.config.calendar_color_overrides.get(calendar_id) {
+            if !ov.trim().is_empty() {
+                return ov.as_str();
+            }
+        }
+        if calendar_id == crate::dav::CALDAV_CALENDAR_ID
+            && self.config.dav.color_hex.starts_with('#')
+        {
+            return self.config.dav.color_hex.as_str();
+        }
+        fallback_hex
     }
 
     /// Resolves the effective `Color32` for a calendar source or event.
@@ -639,14 +670,21 @@ impl DeskDoApp {
         crate::theme::parse_hex_color(self.effective_calendar_hex(calendar_id, fallback_hex))
     }
 
-    /// Updates or resets a calendar source's custom color and immediately propagates to cached ICS events.
+    /// Updates or resets a calendar source's custom color and immediately propagates to cached ICS / CalDAV events.
     pub fn set_calendar_color_override(&mut self, calendar_id: &str, hex: Option<String>) {
         match hex {
             Some(h) => {
                 self.config
                     .calendar_color_overrides
                     .insert(calendar_id.to_string(), h.clone());
-                if let Some(ics_id) = calendar_id.strip_prefix("ics:") {
+                if calendar_id.starts_with("caldav:") {
+                    self.config.dav.color_hex = h.clone();
+                    for ev in &mut self.cache.events {
+                        if ev.calendar_id == calendar_id {
+                            ev.color_hex = h.clone();
+                        }
+                    }
+                } else if let Some(ics_id) = calendar_id.strip_prefix("ics:") {
                     if let Some(sub) = self
                         .config
                         .ics_subscriptions
@@ -1138,6 +1176,7 @@ impl DeskDoApp {
             client_id,
             client_secret,
             proxy_url: self.config.proxy_url.clone(),
+            google_api_mirror_url: self.config.google_api_mirror_url.clone(),
             calendar_read_only: self.config.calendar_read_only,
             hidden_calendar_ids: self.config.hidden_calendar_ids.clone(),
             anchor_date: self.main_calendar_month,
@@ -1590,22 +1629,38 @@ impl DeskDoApp {
     /// Auto-saves any unsaved changes in the active Task or Event Detail Drawer before switching
     /// items, closing with `×`/`Esc`, or exiting the app — so edits are never silently lost.
     pub fn flush_active_drawers(&mut self) {
-        let mut saved_any = false;
+        let mut saved_google = false;
+        let mut saved_caldav = false;
         if let Some(draft) = self.edit_draft.clone() {
             let enqueue = platform::has_saved_tokens();
             if apply_task_draft_if_dirty(&mut self.cache, &draft, enqueue) {
-                saved_any = true;
+                saved_google = true;
             }
         }
         if let Some(draft) = self.event_edit_draft.clone() {
+            let is_caldav = self
+                .cache
+                .events
+                .iter()
+                .find(|e| e.id == draft.event_id)
+                .is_some_and(|e| e.calendar_id.starts_with("caldav:"));
             let enqueue = platform::has_saved_tokens() && !self.config.calendar_read_only;
             if apply_event_draft_if_dirty(&mut self.cache, &draft, enqueue) {
-                saved_any = true;
+                if is_caldav {
+                    saved_caldav = true;
+                } else {
+                    saved_google = true;
+                }
             }
         }
-        if saved_any {
+        if saved_google || saved_caldav {
             self.save_cache();
+        }
+        if saved_google {
             self.trigger_all_syncs();
+        }
+        if saved_caldav {
+            self.trigger_dav_sync();
         }
     }
 
@@ -2180,10 +2235,19 @@ impl DeskDoApp {
                             }
                         }
                     }
+                    self.google_synced_via_mirror = snap.via_mirror;
                     if snap.cal_ok {
+                        // Preserve all bidirectional CalDAV events stored in `cache.events`!
+                        let preserved_caldav: Vec<CalendarEvent> = self
+                            .cache
+                            .events
+                            .iter()
+                            .filter(|e| e.calendar_id.starts_with("caldav:"))
+                            .cloned()
+                            .collect();
                         self.cache.calendars = snap.calendars;
                         self.cache.events = snap.events;
-                        for e in preserved_local_events {
+                        for e in preserved_local_events.into_iter().chain(preserved_caldav) {
                             if !self.cache.events.iter().any(|x| x.id == e.id) {
                                 self.cache.events.push(e);
                             }
@@ -2225,6 +2289,15 @@ impl DeskDoApp {
                             self.set_banner(format!(
                                 "Google 同步成功：已同步 {n_lists} 个清单、{n_tasks} 项待办、{n_events} 条日程，示例数据已自动清除。"
                             ));
+                        } else if snap.via_mirror {
+                            self.set_banner(
+                                self.i18n()
+                                    .pick(
+                                        "Google 直连超时，已自动通过个人反代完成同步",
+                                        "Google synced via personal reverse-proxy mirror",
+                                    )
+                                    .to_string(),
+                            );
                         }
                     }
                     if self.cache.pending_ops.is_empty() {
@@ -2243,11 +2316,7 @@ impl DeskDoApp {
                 }
                 SyncEvent::IcsSynced { events, warning } => {
                     let count = events.len();
-                    // Preserve CalDAV-sourced events stored alongside ICS subscription feeds!
-                    self.cache
-                        .ics_events
-                        .retain(|e| e.calendar_id.starts_with("caldav:"));
-                    self.cache.ics_events.extend(events);
+                    self.cache.ics_events = events;
                     self.save_cache();
                     if let Some(warn) = warning {
                         self.set_banner(format!("ICS 订阅部分刷新失败：{warn}"));
@@ -2256,6 +2325,7 @@ impl DeskDoApp {
                     }
                 }
                 SyncEvent::DavSyncSucceeded(outcome) => {
+                    let outcome = *outcome;
                     self.dav_syncing = false;
                     if let Some(remote_merged) = outcome.merged_snapshot {
                         // Re-merge against the live `self.cache` so edits/completions made while
@@ -2285,11 +2355,60 @@ impl DeskDoApp {
                         }
                     }
                     if outcome.is_caldav {
-                        // Always replace previous CalDAV events even when remote became empty!
+                        for id in &outcome.caldav_deleted_ids {
+                            self.cache.caldav_pending_deletes.remove(id);
+                            self.cache.caldav_meta.remove(id);
+                        }
+                        for id in &outcome.caldav_pushed_ids {
+                            self.cache.caldav_dirty_ids.remove(id);
+                        }
+                        for (id, meta) in outcome.caldav_meta {
+                            self.cache.caldav_meta.insert(id, meta);
+                        }
+                        // Preserve any CalDAV events edited/created in-flight or still awaiting PUT
+                        let still_dirty_caldav: Vec<CalendarEvent> = self
+                            .cache
+                            .events
+                            .iter()
+                            .filter(|e| {
+                                e.calendar_id.starts_with("caldav:")
+                                    && self.cache.caldav_dirty_ids.contains(&e.id)
+                            })
+                            .cloned()
+                            .collect();
+                        // Remove legacy CalDAV copies from `ics_events` and replace CalDAV entries in `events`
                         self.cache
                             .ics_events
                             .retain(|e| !e.calendar_id.starts_with("caldav:"));
-                        self.cache.ics_events.extend(outcome.caldav_events);
+                        self.cache
+                            .events
+                            .retain(|e| !e.calendar_id.starts_with("caldav:"));
+                        let caldav_hex = self
+                            .effective_calendar_hex(
+                                crate::dav::CALDAV_CALENDAR_ID,
+                                &self.config.dav.color_hex,
+                            )
+                            .to_string();
+                        for mut ev in outcome.caldav_events {
+                            if self.cache.caldav_dirty_ids.contains(&ev.id)
+                                || self.cache.caldav_pending_deletes.contains_key(&ev.id)
+                            {
+                                continue;
+                            }
+                            ev.color_hex = caldav_hex.clone();
+                            self.cache.events.push(ev);
+                        }
+                        for ev in still_dirty_caldav {
+                            if !self.cache.events.iter().any(|x| x.id == ev.id) {
+                                self.cache.events.push(ev);
+                            }
+                        }
+                        self.cache.events.sort_by(|a, b| {
+                            a.start_date
+                                .cmp(&b.start_date)
+                                .then_with(|| a.all_day.cmp(&b.all_day).reverse())
+                                .then_with(|| a.start_time.cmp(&b.start_time))
+                        });
                     }
                     self.cache.is_demo_data = false;
                     self.cache.last_sync_utc = Some(outcome.synced_at);
@@ -3136,12 +3255,35 @@ impl eframe::App for DeskDoApp {
             self.last_pomodoro_tick = Instant::now();
         }
 
-        // Periodic upcoming reminder, eye-care break check & tray tooltip refresh every 30s
+        // Periodic upcoming reminder, eye-care break check, tray tooltip refresh & proxy-change recovery every 30s
         if self.last_reminder_check.elapsed() >= StdDuration::from_secs(30) {
             self.last_reminder_check = Instant::now();
             self.check_upcoming_reminders();
             self.check_eye_care_break();
             self.sync_tray_tooltip();
+
+            let cur_proxy = platform::detect_system_proxy();
+            if cur_proxy != self.last_observed_system_proxy {
+                tracing::info!(
+                    "System proxy changed ({:?} -> {:?})",
+                    self.last_observed_system_proxy,
+                    cur_proxy
+                );
+                self.last_observed_system_proxy = cur_proxy;
+                if platform::has_saved_tokens()
+                    && self.sync_status != SyncStatus::Syncing
+                    && !self.effective_google_credentials().0.is_empty()
+                    && (!self.cache.pending_ops.is_empty()
+                        || matches!(
+                            self.sync_status,
+                            SyncStatus::Offline(_) | SyncStatus::Error(_)
+                        ))
+                {
+                    self.sync_retry_attempts = 0;
+                    self.next_sync_retry_at = None;
+                    self.trigger_google_sync_now();
+                }
+            }
         }
 
         if let Some(dirty_since) = self.widget_config_dirty_since {

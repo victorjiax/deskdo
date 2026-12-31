@@ -78,11 +78,20 @@ struct UpsertTaskBody<'a> {
 pub struct GoogleTasksClient<'a> {
     http: &'a Client,
     access_token: &'a str,
+    base_url: &'a str,
 }
 
 impl<'a> GoogleTasksClient<'a> {
     pub fn new(http: &'a Client, access_token: &'a str) -> Self {
-        Self { http, access_token }
+        Self::new_with_base(http, access_token, TASKS_API_BASE)
+    }
+
+    pub fn new_with_base(http: &'a Client, access_token: &'a str, base_url: &'a str) -> Self {
+        Self {
+            http,
+            access_token,
+            base_url: base_url.trim_end_matches('/'),
+        }
     }
 
     pub async fn list_task_lists(&self) -> Result<Vec<TaskList>, TasksApiError> {
@@ -92,7 +101,7 @@ impl<'a> GoogleTasksClient<'a> {
         loop {
             let mut req = self
                 .http
-                .get(format!("{TASKS_API_BASE}/users/@me/lists"))
+                .get(format!("{}/users/@me/lists", self.base_url))
                 .bearer_auth(self.access_token)
                 .query(&[("maxResults", "100")]);
             if let Some(ref pt) = page_token {
@@ -132,7 +141,7 @@ impl<'a> GoogleTasksClient<'a> {
     pub async fn create_task_list(&self, title: &str) -> Result<TaskList, TasksApiError> {
         let resp = self
             .http
-            .post(format!("{TASKS_API_BASE}/users/@me/lists"))
+            .post(format!("{}/users/@me/lists", self.base_url))
             .bearer_auth(self.access_token)
             .json(&CreateListBody { title })
             .send()
@@ -157,7 +166,7 @@ impl<'a> GoogleTasksClient<'a> {
     pub async fn rename_task_list(&self, list_id: &str, title: &str) -> Result<(), TasksApiError> {
         let resp = self
             .http
-            .patch(format!("{TASKS_API_BASE}/users/@me/lists/{list_id}"))
+            .patch(format!("{}/users/@me/lists/{list_id}", self.base_url))
             .bearer_auth(self.access_token)
             .json(&CreateListBody { title })
             .send()
@@ -175,7 +184,7 @@ impl<'a> GoogleTasksClient<'a> {
     pub async fn delete_task_list(&self, list_id: &str) -> Result<(), TasksApiError> {
         let resp = self
             .http
-            .delete(format!("{TASKS_API_BASE}/users/@me/lists/{list_id}"))
+            .delete(format!("{}/users/@me/lists/{list_id}", self.base_url))
             .bearer_auth(self.access_token)
             .send()
             .await?;
@@ -221,7 +230,7 @@ impl<'a> GoogleTasksClient<'a> {
 
             let resp = self
                 .http
-                .get(format!("{TASKS_API_BASE}/lists/{list_id}/tasks"))
+                .get(format!("{}/lists/{list_id}/tasks", self.base_url))
                 .bearer_auth(self.access_token)
                 .query(&query_params)
                 .send()
@@ -340,7 +349,7 @@ impl<'a> GoogleTasksClient<'a> {
     ) -> Result<String, TasksApiError> {
         let mut req = self
             .http
-            .post(format!("{TASKS_API_BASE}/lists/{list_id}/tasks"))
+            .post(format!("{}/lists/{list_id}/tasks", self.base_url))
             .bearer_auth(self.access_token)
             .json(&UpsertTaskBody {
                 title,
@@ -374,7 +383,7 @@ impl<'a> GoogleTasksClient<'a> {
     ) -> Result<(), TasksApiError> {
         let resp = self
             .http
-            .patch(format!("{TASKS_API_BASE}/lists/{list_id}/tasks/{task_id}"))
+            .patch(format!("{}/lists/{list_id}/tasks/{task_id}", self.base_url))
             .bearer_auth(self.access_token)
             .json(&UpsertTaskBody {
                 title,
@@ -397,7 +406,7 @@ impl<'a> GoogleTasksClient<'a> {
     pub async fn delete_task(&self, list_id: &str, task_id: &str) -> Result<(), TasksApiError> {
         let resp = self
             .http
-            .delete(format!("{TASKS_API_BASE}/lists/{list_id}/tasks/{task_id}"))
+            .delete(format!("{}/lists/{list_id}/tasks/{task_id}", self.base_url))
             .bearer_auth(self.access_token)
             .send()
             .await?;

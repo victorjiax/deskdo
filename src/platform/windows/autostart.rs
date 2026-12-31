@@ -248,6 +248,10 @@ fn normalize_proxy_string(raw: &str) -> Option<String> {
         trimmed
     };
 
+    let low = chosen.to_ascii_lowercase();
+    if low.starts_with("socks") {
+        return None;
+    }
     if chosen.contains("://") {
         Some(chosen.to_string())
     } else {

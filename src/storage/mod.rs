@@ -273,6 +273,9 @@ impl CachedData {
             events: Vec::new(),
             ics_events: Vec::new(),
             deleted_event_ids: Default::default(),
+            caldav_meta: Default::default(),
+            caldav_dirty_ids: Default::default(),
+            caldav_pending_deletes: Default::default(),
             pomodoro_history: Vec::new(),
             habits: Vec::new(),
             local_priorities: Default::default(),
@@ -1381,8 +1384,13 @@ impl CachedData {
             .map(|c| c.color_hex.clone())
             .unwrap_or_else(|| "#10B981".to_string());
 
+        let is_caldav = calendar_id.starts_with("caldav:");
         let effective_end = end_date.unwrap_or(start_date).max(start_date);
-        let local_id = format!("local-ev-{}", Uuid::new_v4());
+        let local_id = if is_caldav {
+            format!("caldav-{}@deskdo", Uuid::new_v4())
+        } else {
+            format!("local-ev-{}", Uuid::new_v4())
+        };
         let ev = CalendarEvent {
             id: local_id.clone(),
             calendar_id: calendar_id.clone(),
@@ -1400,7 +1408,9 @@ impl CachedData {
             end_rfc3339: None,
         };
         self.events.push(ev.clone());
-        if enqueue_sync && !self.is_demo_data {
+        if is_caldav {
+            self.caldav_dirty_ids.insert(local_id);
+        } else if enqueue_sync && !self.is_demo_data {
             self.enqueue(PendingOp::CreateCalendarEvent {
                 local_id,
                 calendar_id,
@@ -1467,7 +1477,9 @@ impl CachedData {
         ev.end_time = if all_day { None } else { end_time };
         let calendar_id = ev.calendar_id.clone();
 
-        if enqueue_sync && !self.is_demo_data && !is_demo_id(event_id) {
+        if calendar_id.starts_with("caldav:") {
+            self.caldav_dirty_ids.insert(event_id.to_string());
+        } else if enqueue_sync && !self.is_demo_data && !is_demo_id(event_id) {
             self.enqueue(PendingOp::UpdateCalendarEvent {
                 event_id: event_id.to_string(),
                 calendar_id,
@@ -1488,6 +1500,13 @@ impl CachedData {
             return false;
         };
         let removed = self.events.remove(pos);
+        if removed.calendar_id.starts_with("caldav:") {
+            self.caldav_dirty_ids.remove(&removed.id);
+            if let Some((href, _)) = self.caldav_meta.remove(&removed.id) {
+                self.caldav_pending_deletes.insert(removed.id, href);
+            }
+            return true;
+        }
         if !self.is_demo_data && !is_demo_id(event_id) {
             self.deleted_event_ids.insert(removed.id.clone(), Utc::now());
         }
@@ -1603,6 +1622,7 @@ impl CachedData {
                 .iter()
                 .filter(|e| {
                     e.id.starts_with("local-ev-")
+                        && !e.calendar_id.starts_with("caldav:")
                         && !is_demo_id(&e.id)
                         && !queued_events.contains(&e.id)
                 })

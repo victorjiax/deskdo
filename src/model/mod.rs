@@ -601,6 +601,15 @@ pub struct CachedData {
     pub ics_events: Vec<CalendarEvent>,
     #[serde(default)]
     pub deleted_event_ids: HashMap<String, DateTime<Utc>>,
+    /// Remote CalDAV `(href, etag)` keyed by `event.id` for true bidirectional `PUT`/`DELETE`.
+    #[serde(default)]
+    pub caldav_meta: HashMap<String, (String, Option<String>)>,
+    /// Dirty CalDAV event IDs created or edited locally awaiting incremental `PUT`.
+    #[serde(default)]
+    pub caldav_dirty_ids: std::collections::HashSet<String>,
+    /// Pending remote CalDAV deletions (`event.id -> href`), cleared immediately once deleted remotely.
+    #[serde(default)]
+    pub caldav_pending_deletes: HashMap<String, String>,
     pub pomodoro_history: Vec<PomodoroRecord>,
     pub habits: Vec<HabitItem>,
     pub local_priorities: HashMap<String, TaskPriority>,
