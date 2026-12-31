@@ -21,17 +21,23 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
         .with_always_on_top()
         .with_taskbar(false)
         .with_transparent(false)
-        .with_position(app.config.mini_pomodoro_pos)
-        .with_inner_size([248.0, 54.0]);
+        .with_position(app.mini_pomodoro_boot_pos)
+        .with_inner_size([262.0, 58.0]);
 
     let i18n = app.i18n();
     ctx.show_viewport_immediate(vid, builder, |mctx, _class| {
         if mctx.input(|i| i.viewport().close_requested()) {
             app.config.show_mini_pomodoro_widget = false;
+            app.mini_pomodoro_style_applied = false;
+            app.applied_mini_pomodoro_theme = None;
             app.save_config();
             return;
         }
-        p.apply_to_ctx(mctx);
+        let theme_key = (app.config.theme, app.config.accent, p.is_dark);
+        if app.applied_mini_pomodoro_theme != Some(theme_key) {
+            p.apply_to_ctx(mctx);
+            app.applied_mini_pomodoro_theme = Some(theme_key);
+        }
 
         let mut start_drag = false;
         let frame_bg = p.card_bg;
@@ -132,7 +138,7 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
 
                     // 2. Live countdown + active task title
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.spacing_mut().item_spacing.y = 1.0;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
                             ui.label(
@@ -148,10 +154,10 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                             } else {
                                 i18n.pick("待命", "Idle")
                             };
-                            let (br, _) = ui.allocate_exact_size(Vec2::new(30.0, 15.0), Sense::hover());
+                            let (br, _) = ui.allocate_exact_size(Vec2::new(36.0, 17.0), Sense::hover());
                             ui.painter().rect(
                                 br,
-                                CornerRadius::same(7),
+                                CornerRadius::same(8),
                                 Palette::with_alpha(accent, 0.16),
                                 Stroke::NONE,
                                 StrokeKind::Inside,
@@ -160,7 +166,7 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                                 br.center(),
                                 egui::Align2::CENTER_CENTER,
                                 phase,
-                                egui::FontId::proportional(9.5),
+                                egui::FontId::proportional(11.5),
                                 accent,
                             );
                         });
@@ -174,7 +180,7 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                         } else {
                             subtitle.to_string()
                         };
-                        ui.label(RichText::new(trunc).size(10.5).color(p.muted));
+                        ui.label(RichText::new(trunc).size(12.0).color(p.muted));
                     });
 
                     // 3. Right actions: Focus view + Close
@@ -191,6 +197,9 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                         .clicked()
                         {
                             app.config.show_mini_pomodoro_widget = false;
+                            app.mini_pomodoro_boot_pos = app.config.mini_pomodoro_pos;
+                            app.mini_pomodoro_style_applied = false;
+                            app.applied_mini_pomodoro_theme = None;
                             app.save_config();
                         }
                         if icon_button(

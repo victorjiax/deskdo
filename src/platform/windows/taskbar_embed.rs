@@ -58,6 +58,7 @@ const PILL_MENU_HIDE: usize = 4105;
 static PILL_HWND: AtomicUsize = AtomicUsize::new(0);
 static PILL_CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 static PILL_HOVERED: AtomicBool = AtomicBool::new(false);
+static PILL_PAINT_DIRTY: AtomicBool = AtomicBool::new(true);
 static PILL_STATE: OnceLock<Mutex<EmbeddedTaskbarState>> = OnceLock::new();
 type PillLayoutKey = (usize, i32, i32, i32, i32);
 static LAST_LAYOUT: OnceLock<Mutex<PillLayoutKey>> = OnceLock::new();
@@ -75,9 +76,15 @@ fn brighten(rgb: (u8, u8, u8), delta: i16) -> (u8, u8, u8) {
 }
 
 pub fn store_latest_state(state: &EmbeddedTaskbarState) {
-    let lock = PILL_STATE.get_or_init(|| Mutex::new(state.clone()));
+    let lock = PILL_STATE.get_or_init(|| {
+        PILL_PAINT_DIRTY.store(true, Ordering::Release);
+        Mutex::new(state.clone())
+    });
     if let Ok(mut g) = lock.lock() {
-        *g = state.clone();
+        if *g != *state {
+            *g = state.clone();
+            PILL_PAINT_DIRTY.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -306,7 +313,9 @@ pub unsafe fn sync_embedded_pill_on_tray_thread() {
         );
     }
 
-    let _ = InvalidateRect(hwnd, null(), 0);
+    if needs_attach || layout_changed || PILL_PAINT_DIRTY.swap(false, Ordering::AcqRel) {
+        let _ = InvalidateRect(hwnd, null(), 0);
+    }
 }
 
 pub unsafe fn destroy_embedded_pill_on_tray_thread() {

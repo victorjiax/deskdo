@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.7.1
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.1");
+    // 1. Version incremented cleanly to 0.7.2
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.2");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -1856,6 +1856,106 @@ fn e2e_v071_sync_migration_sha256_hotkeys_and_multiday_events() {
     assert!(fl <= HOTKEY_STATUS_INVALID);
     assert_ne!(HOTKEY_STATUS_OK, HOTKEY_STATUS_CONFLICT);
 }
+
+#[test]
+fn e2e_v072_nlp_ranges_multiday_badges_and_taskbar_dirty_state() {
+    use chrono::{NaiveDate, NaiveTime};
+    use deskdo::model::CalendarEvent;
+    use deskdo::nlp::parse_quick_add;
+    use deskdo::platform::EmbeddedTaskbarState;
+
+    let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+
+    // 1. NLP 24h time range (`明天 14:00-16:00 架构评审`)
+    let r1 = parse_quick_add("明天 14:00-16:00 架构评审", today);
+    assert_eq!(r1.clean_title, "架构评审");
+    assert_eq!(r1.due_date, NaiveDate::from_ymd_opt(2027, 1, 1));
+    assert_eq!(r1.time, NaiveTime::from_hms_opt(14, 0, 0));
+    assert_eq!(r1.end_time, NaiveTime::from_hms_opt(16, 0, 0));
+
+    // 2. NLP Chinese colloquial time range (`下午2点到4点半 团队同步`)
+    let r2 = parse_quick_add("下午2点到4点半 团队同步", today);
+    assert_eq!(r2.clean_title, "团队同步");
+    assert_eq!(r2.time, NaiveTime::from_hms_opt(14, 0, 0));
+    assert_eq!(r2.end_time, NaiveTime::from_hms_opt(16, 30, 0));
+
+    // 3. NLP English am/pm time range (`tomorrow 2pm-4pm Design Review`)
+    let r3 = parse_quick_add("tomorrow 2pm-4pm Design Review", today);
+    assert_eq!(r3.clean_title, "Design Review");
+    assert_eq!(r3.due_date, NaiveDate::from_ymd_opt(2027, 1, 1));
+    assert_eq!(r3.time, NaiveTime::from_hms_opt(14, 0, 0));
+    assert_eq!(r3.end_time, NaiveTime::from_hms_opt(16, 0, 0));
+
+    // 4. NLP Chinese date range (`1月3日到1月5日 上海出差` & `1/3-1/5 休假`)
+    let r4 = parse_quick_add("1月3日到1月5日 上海出差", today);
+    assert_eq!(r4.clean_title, "上海出差");
+    assert_eq!(r4.due_date, NaiveDate::from_ymd_opt(2027, 1, 3));
+    assert_eq!(r4.end_date, NaiveDate::from_ymd_opt(2027, 1, 5));
+
+    let r5 = parse_quick_add("1/3-1/5 休假", today);
+    assert_eq!(r5.clean_title, "休假");
+    assert_eq!(r5.due_date, NaiveDate::from_ymd_opt(2027, 1, 3));
+    assert_eq!(r5.end_date, NaiveDate::from_ymd_opt(2027, 1, 5));
+
+    let r6 = parse_quick_add("2027-02-01~2027-02-03 年会", today);
+    assert_eq!(r6.clean_title, "年会");
+    assert_eq!(r6.due_date, NaiveDate::from_ymd_opt(2027, 2, 1));
+    assert_eq!(r6.end_date, NaiveDate::from_ymd_opt(2027, 2, 3));
+
+    // 5. Multi-day event span badge (`CalendarEvent::day_span_label`)
+    let mut ev = CalendarEvent {
+        id: "ev-span".into(),
+        calendar_id: "primary".into(),
+        summary: "上海出差".into(),
+        description: None,
+        location: None,
+        html_link: None,
+        color_hex: "#10B981".into(),
+        all_day: true,
+        start_date: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        end_date: NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(),
+        start_time: None,
+        end_time: None,
+        start_rfc3339: None,
+        end_rfc3339: None,
+    };
+    assert_eq!(
+        ev.day_span_label(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(), true)
+            .as_deref(),
+        Some("12/31–01/02 · 第1/3天")
+    );
+    assert_eq!(
+        ev.day_span_label(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), true)
+            .as_deref(),
+        Some("12/31–01/02 · 第2/3天")
+    );
+    assert_eq!(
+        ev.day_span_label(NaiveDate::from_ymd_opt(2027, 1, 2).unwrap(), false)
+            .as_deref(),
+        Some("12/31–01/02 · Day 3/3")
+    );
+    ev.end_date = ev.start_date;
+    assert_eq!(ev.day_span_label(ev.start_date, true), None);
+
+    // 6. EmbeddedTaskbarState structural equality powers zero-waste GDI dirty check
+    let st_a = EmbeddedTaskbarState {
+        enabled: true,
+        dock_left: true,
+        offset_x: 0,
+        is_dark: true,
+        is_zh: true,
+        dot_rgb: (16, 185, 129),
+        text: "晴 22°C".into(),
+        bg_rgb: (30, 34, 42),
+        border_rgb: (50, 56, 68),
+        text_rgb: (240, 244, 248),
+    };
+    let mut st_b = st_a.clone();
+    assert_eq!(st_a, st_b);
+    st_b.text = "专注 24:59".into();
+    assert_ne!(st_a, st_b);
+}
+
 
 
 

@@ -1059,7 +1059,9 @@ unsafe extern "system" fn tray_wnd_proc(
                     ensure_widget_survives_show_desktop(QUADRANT_WIDGET_WINDOW_TITLE, true);
                 }
                 super::taskbar_embed::sync_embedded_pill_on_tray_thread();
-            } else if wparam == TIMER_MEMORY_TRIM {
+            } else if wparam == TIMER_MEMORY_TRIM
+                && (is_main_window_cloaked() || !is_main_window_visible())
+            {
                 trim_process_working_set();
             }
             0

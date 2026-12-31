@@ -381,6 +381,36 @@ impl CalendarEvent {
         }
     }
 
+    /// Returns a compact multi-day span badge (e.g. `12/31–01/02 · 第2/3天`) when the event
+    /// spans more than one calendar day, or `None` for single-day events.
+    pub fn day_span_label(&self, current_day: NaiveDate, is_zh: bool) -> Option<String> {
+        if self.end_date <= self.start_date {
+            return None;
+        }
+        let total = (self.end_date - self.start_date).num_days() + 1;
+        let idx = (current_day - self.start_date)
+            .num_days()
+            .clamp(0, total - 1)
+            + 1;
+        if is_zh {
+            Some(format!(
+                "{}–{} · 第{}/{}天",
+                self.start_date.format("%m/%d"),
+                self.end_date.format("%m/%d"),
+                idx,
+                total
+            ))
+        } else {
+            Some(format!(
+                "{}–{} · Day {}/{}",
+                self.start_date.format("%m/%d"),
+                self.end_date.format("%m/%d"),
+                idx,
+                total
+            ))
+        }
+    }
+
     /// Extracts a direct video-meeting join URL (Google Meet, Teams, Zoom, Feishu, Tencent Meeting, DingTalk)
     /// from `html_link`, `location`, or `description` if present.
     pub fn meeting_url(&self) -> Option<String> {

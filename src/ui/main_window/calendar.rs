@@ -1027,6 +1027,12 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                                     }
                                                 });
                                                 let mut meta = ev.time_label();
+                                                if let Some(span) = ev.day_span_label(app.main_selected_date, i18n.is_zh()) {
+                                                    if !meta.is_empty() {
+                                                        meta.push_str(" · ");
+                                                    }
+                                                    meta.push_str(&span);
+                                                }
                                                 if is_ics {
                                                     meta.push_str(" · Outlook/ICS");
                                                 }
@@ -1253,7 +1259,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                                 |ui| {
                                                     let btn = egui::Button::new(
                                                         RichText::new(&schedule_lbl)
-                                                            .size(10.5)
+                                                            .size(11.5)
                                                             .color(p.accent),
                                                     )
                                                     .fill(p.accent_soft)
@@ -1536,7 +1542,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                         }
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                RichText::new(ev.time_label()).size(10.0).color(col),
+                                                RichText::new(ev.time_label()).size(11.5).color(col),
                                             );
                                             if let Some(url) = meeting_url {
                                                 ui.with_layout(
@@ -1750,7 +1756,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(Margin::symmetric(6, 2))
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new(label).size(10.5).strong().color(fg_c));
+                                        ui.label(RichText::new(label).size(11.5).strong().color(fg_c));
                                     });
                             }
                         }
@@ -1760,7 +1766,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                     "拖拽右侧任务到时段即可时间块排期 · 点击空白新建日程",
                                     "Drag tasks from right onto any hour to timebox · Click slot to add event",
                                 ))
-                                .size(10.5)
+                                .size(11.5)
                                 .color(p.muted),
                             );
                         });
@@ -1772,7 +1778,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new(i18n.pick("全天", "All-day"))
-                                    .size(10.5)
+                                    .size(11.5)
                                     .strong()
                                     .color(p.muted),
                             );

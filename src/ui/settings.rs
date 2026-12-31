@@ -124,7 +124,7 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                             "DeskDo v",
                                             env!("CARGO_PKG_VERSION")
                                         ))
-                                        .size(10.5)
+                                        .size(12.0)
                                         .color(if app.update_state.has_actionable_update() {
                                             p.accent
                                         } else {
@@ -335,7 +335,7 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     .show(ui, |ui| {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(err).size(11.5).color(p.danger),
+                                RichText::new(err).size(12.0).color(p.danger),
                             )
                             .wrap(),
                         );
@@ -1528,7 +1528,7 @@ fn render_appearance_tab(
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                         for city in results {
                             let btn = egui::Button::new(
-                                RichText::new(city.display_label()).size(11.5).color(p.text),
+                                RichText::new(city.display_label()).size(12.0).color(p.text),
                             )
                             .fill(p.bg)
                             .stroke(Stroke::new(1.0_f32, p.border))
@@ -1554,7 +1554,7 @@ fn render_appearance_tab(
                 if let Some((msg, is_err)) = &app.weather_status_msg {
                     ui.label(
                         RichText::new(msg)
-                            .size(11.5)
+                            .size(12.0)
                             .color(if *is_err { p.danger } else { p.muted }),
                     );
                 }
@@ -1567,7 +1567,7 @@ fn render_appearance_tab(
                             w.format_temp(app.config.weather.use_fahrenheit),
                             w.condition_label(i18n.is_zh())
                         ))
-                        .size(11.5)
+                        .size(12.0)
                         .color(p.success),
                     );
                 }
@@ -1746,7 +1746,7 @@ fn render_widgets_tab(app: &mut DeskDoApp, ctx: &egui::Context, ui: &mut egui::U
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(i18n.pick("水平偏移", "X"))
-                            .size(11.5)
+                            .size(12.0)
                             .color(p.muted),
                     );
                     if ui
@@ -2061,7 +2061,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                                .size(11.5)
+                                .size(12.0)
                                 .strong()
                                 .color(p.accent),
                         );
@@ -2158,7 +2158,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(format!("{prefix}{err}"))
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(p.danger),
                             )
                             .wrap(),

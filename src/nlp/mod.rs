@@ -5,9 +5,13 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike, Weekday};
 pub struct ParsedQuickAdd {
     pub clean_title: String,
     pub due_date: Option<NaiveDate>,
+    /// Optional inclusive end date extracted from natural-language date ranges (e.g. `1月3日到1月5日`, `1/3-1/5`).
+    pub end_date: Option<NaiveDate>,
     /// True only when the user text itself contained an explicit date expression.
     pub date_explicit: bool,
     pub time: Option<NaiveTime>,
+    /// Optional end time extracted from natural-language time ranges (e.g. `14:00-16:00`, `下午2点到4点`, `2pm-4pm`).
+    pub end_time: Option<NaiveTime>,
     pub list_hint: Option<String>,
     pub priority: Option<TaskPriority>,
     pub quadrant: Option<TaskQuadrant>,
@@ -15,6 +19,8 @@ pub struct ParsedQuickAdd {
 }
 
 /// 100% local, zero-latency natural language parser supporting Chinese, English,
+/// date ranges (`1月3日到1月5日`, `1/3-1/5`, `2027-01-03~2027-01-05`, `明天到大后天`),
+/// time ranges (`14:00-16:00`, `下午2点到4点`, `2pm-4pm`),
 /// far-future dates (`2027年3月15日`, `2027-06-01`, `2027.5.1`, `明年5月1日`, `下个月10号`, `2周后`, `3个月后`),
 /// no-space dates/times (`明天14:30开会`, `14:30+开会`, `明早`, `明晚8点`, `3天后`, `12-30`),
 /// recurrence (`每天`, `每周五`, `工作日`, `每月`), `#list` selection, `!priority`,
@@ -22,8 +28,10 @@ pub struct ParsedQuickAdd {
 pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
     let mut text = input.trim().to_string();
     let mut due_date: Option<NaiveDate> = None;
+    let mut end_date: Option<NaiveDate> = None;
     let mut date_explicit = false;
     let mut time: Option<NaiveTime> = None;
+    let mut end_time: Option<NaiveTime> = None;
     let mut list_hint: Option<String> = None;
     let mut priority: Option<TaskPriority> = None;
     let mut quadrant: Option<TaskQuadrant> = None;
@@ -56,6 +64,18 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
                 due_date = Some(d);
                 date_explicit = true;
             }
+        }
+    }
+
+    // 4.5 Extract natural-language date ranges (`1月3日到1月5日`, `1/3-1/5`, `2027-01-03~2027-01-05`, `明天到大后天`)
+    if due_date.is_none() {
+        if let Some((cleaned, d_start, d_end)) = extract_date_range(&text, today) {
+            text = cleaned;
+            due_date = Some(d_start);
+            if d_end > d_start {
+                end_date = Some(d_end);
+            }
+            date_explicit = true;
         }
     }
 
@@ -143,6 +163,27 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
         }
     }
 
+    // 12.5 Extract natural-language time ranges (`14:00-16:00`, `下午2点到4点`, `2pm-4pm`)
+    if time.is_none() {
+        if let Some((cleaned, mut t1, mut t2)) = extract_time_range(&text) {
+            if force_pm_from_colloquial {
+                if t1.hour() < 12 {
+                    if let Some(pm1) = NaiveTime::from_hms_opt(t1.hour() + 12, t1.minute(), 0) {
+                        t1 = pm1;
+                    }
+                }
+                if t2.hour() < 12 {
+                    if let Some(pm2) = NaiveTime::from_hms_opt(t2.hour() + 12, t2.minute(), 0) {
+                        t2 = pm2;
+                    }
+                }
+            }
+            text = cleaned;
+            time = Some(t1);
+            end_time = Some(t2);
+        }
+    }
+
     // 13. Extract Chinese time expressions (`下午3点半`, `8点`, `上午9点15分`)
     if time.is_none() {
         if let Some((cleaned, mut t)) = extract_cn_time(&text) {
@@ -207,8 +248,10 @@ pub fn parse_quick_add(input: &str, today: NaiveDate) -> ParsedQuickAdd {
     ParsedQuickAdd {
         clean_title,
         due_date,
+        end_date,
         date_explicit,
         time,
+        end_time,
         list_hint,
         priority,
         quadrant,
@@ -1196,6 +1239,501 @@ fn remove_token_range(input: &str, start_tok: usize, end_tok: usize) -> String {
         .map(|(_, t)| t)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Parses natural-language range connectors (`-`, `–`, `—`, `~`, `～`, `到`, `至`, `to`) starting at `s`
+/// and returns the byte length consumed (including surrounding spaces).
+fn consume_range_connector(s: &str, allow_ascii_hyphen: bool) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let rest = &s[i..];
+    let conn_len = if let Some(after) = rest.strip_prefix('到') {
+        rest.len() - after.len()
+    } else if let Some(after) = rest.strip_prefix('至') {
+        rest.len() - after.len()
+    } else if let Some(after) = rest.strip_prefix('～') {
+        rest.len() - after.len()
+    } else if let Some(after) = rest.strip_prefix('–') {
+        rest.len() - after.len()
+    } else if let Some(after) = rest.strip_prefix('—') {
+        rest.len() - after.len()
+    } else if rest.starts_with('~') || (allow_ascii_hyphen && rest.starts_with('-')) {
+        1
+    } else if rest
+        .as_bytes()
+        .get(..2)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"to"))
+    {
+        let after = &rest[2..];
+        let before_ok = i > 0;
+        let after_ok = after.starts_with(|c: char| c.is_ascii_whitespace());
+        if before_ok && after_ok {
+            2
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let mut end = i + conn_len;
+    while end < bytes.len() && bytes[end].is_ascii_whitespace() {
+        end += 1;
+    }
+    Some(end)
+}
+
+fn parse_u32_prefix(s: &str, max_digits: usize) -> Option<(u32, usize)> {
+    let mut len = 0;
+    for b in s.bytes() {
+        if b.is_ascii_digit() && len < max_digits {
+            len += 1;
+        } else {
+            break;
+        }
+    }
+    if len == 0 {
+        return None;
+    }
+    let val = s[..len].parse::<u32>().ok()?;
+    Some((val, len))
+}
+
+fn resolve_future_md(today: NaiveDate, m: u32, d: u32) -> Option<NaiveDate> {
+    let cur = NaiveDate::from_ymd_opt(today.year(), m, d);
+    if let Some(dt) = cur {
+        if dt >= today - Duration::days(30) {
+            return Some(dt);
+        }
+    }
+    NaiveDate::from_ymd_opt(today.year() + 1, m, d).or(cur)
+}
+
+fn parse_ymd_prefix(s: &str) -> Option<(NaiveDate, usize)> {
+    let (y, yl) = parse_u32_prefix(s, 4)?;
+    if yl != 4 || !(2000..=2100).contains(&y) {
+        return None;
+    }
+    let sep1 = s.as_bytes().get(yl).copied()?;
+    if sep1 != b'-' && sep1 != b'/' && sep1 != b'.' {
+        return None;
+    }
+    let (m, ml) = parse_u32_prefix(&s[yl + 1..], 2)?;
+    let pos2 = yl + 1 + ml;
+    if s.as_bytes().get(pos2).copied() != Some(sep1) {
+        return None;
+    }
+    let (d, dl) = parse_u32_prefix(&s[pos2 + 1..], 2)?;
+    let end = pos2 + 1 + dl;
+    if s.as_bytes().get(end).is_some_and(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let date = NaiveDate::from_ymd_opt(y as i32, m, d)?;
+    Some((date, end))
+}
+
+fn parse_cn_md_prefix(s: &str, today: NaiveDate) -> Option<(NaiveDate, u32, usize)> {
+    let (m, ml) = parse_u32_prefix(s, 2)?;
+    if !(1..=12).contains(&m) {
+        return None;
+    }
+    let after_m = s[ml..].strip_prefix('月')?;
+    let consumed_m = ml + '月'.len_utf8();
+    let (d, dl) = parse_u32_prefix(after_m, 2)?;
+    if !(1..=31).contains(&d) {
+        return None;
+    }
+    let mut end = consumed_m + dl;
+    if let Some(after_d) = s[end..].strip_prefix('日') {
+        end = s.len() - after_d.len();
+    } else if let Some(after_d) = s[end..].strip_prefix('号') {
+        end = s.len() - after_d.len();
+    }
+    let date = resolve_future_md(today, m, d)?;
+    Some((date, m, end))
+}
+
+fn parse_slash_md_prefix(s: &str, today: NaiveDate) -> Option<(NaiveDate, usize)> {
+    let (m, ml) = parse_u32_prefix(s, 2)?;
+    if !(1..=12).contains(&m) || s.as_bytes().get(ml).copied() != Some(b'/') {
+        return None;
+    }
+    let (d, dl) = parse_u32_prefix(&s[ml + 1..], 2)?;
+    let end = ml + 1 + dl;
+    if !(1..=31).contains(&d)
+        || s.as_bytes()
+            .get(end)
+            .is_some_and(|b| b.is_ascii_digit() || *b == b'/')
+    {
+        return None;
+    }
+    let date = resolve_future_md(today, m, d)?;
+    Some((date, end))
+}
+
+fn parse_cn_rel_date_prefix(s: &str, today: NaiveDate) -> Option<(NaiveDate, usize)> {
+    let candidates: &[(&str, i64)] = &[
+        ("大后天", 3),
+        ("后天", 2),
+        ("明天", 1),
+        ("今天", 0),
+        ("今日", 0),
+        ("明日", 1),
+    ];
+    for (kw, delta) in candidates {
+        if s.starts_with(kw) {
+            return Some((today + Duration::days(*delta), kw.len()));
+        }
+    }
+    let (prefix_len, next_week) = if s.starts_with("下周") {
+        ("下周".len(), true)
+    } else if s.starts_with("下星期") {
+        ("下星期".len(), true)
+    } else if s.starts_with("本周") {
+        ("本周".len(), false)
+    } else if s.starts_with("周") {
+        ("周".len(), false)
+    } else if s.starts_with("星期") {
+        ("星期".len(), false)
+    } else {
+        return None;
+    };
+    let rest = &s[prefix_len..];
+    let ch = rest.chars().next()?;
+    let wd = match ch {
+        '一' | '1' => Weekday::Mon,
+        '二' | '2' => Weekday::Tue,
+        '三' | '3' => Weekday::Wed,
+        '四' | '4' => Weekday::Thu,
+        '五' | '5' => Weekday::Fri,
+        '六' | '6' => Weekday::Sat,
+        '日' | '天' | '7' => Weekday::Sun,
+        _ => return None,
+    };
+    let cur = today.weekday().num_days_from_monday() as i64;
+    let tgt = wd.num_days_from_monday() as i64;
+    let delta = if next_week {
+        (7 - cur) + tgt
+    } else {
+        let diff = (tgt - cur + 7) % 7;
+        if diff == 0 { 0 } else { diff }
+    };
+    Some((today + Duration::days(delta), prefix_len + ch.len_utf8()))
+}
+
+/// Extracts natural-language multi-day date ranges such as:
+/// - `2027-01-03~2027-01-05` / `2027-01-03到2027-01-05`
+/// - `1月3日到1月5日` / `1月3号-1月5号` / `1月3日-5日` / `12月30日至1月2日`
+/// - `1/3-1/5` / `1/3到1/5`
+/// - `明天到大后天` / `今天到周五` / `周五到周日`
+fn extract_date_range(input: &str, today: NaiveDate) -> Option<(String, NaiveDate, NaiveDate)> {
+    for (idx, _) in input.char_indices() {
+        let slice = &input[idx..];
+        let prev_digit = idx > 0 && input[..idx].ends_with(|c: char| c.is_ascii_digit());
+        if prev_digit {
+            continue;
+        }
+
+        // 1. ISO full date range: `YYYY-MM-DD` + (`~`/`～`/`到`/`至`/` - `) + `YYYY-MM-DD`
+        if let Some((d1, l1)) = parse_ymd_prefix(slice) {
+            if let Some(cl) = consume_range_connector(&slice[l1..], true) {
+                let after = &slice[l1 + cl..];
+                if let Some((d2, l2)) = parse_ymd_prefix(after) {
+                    if d2 >= d1 {
+                        return Some((remove_span(input, idx, l1 + cl + l2), d1, d2));
+                    }
+                }
+            }
+        }
+
+        // 2. Chinese month-day range: `M月D[日|号]` + connector + (`M2月D2[日|号]` or `D2[日|号]`)
+        if let Some((d1, m1, l1)) = parse_cn_md_prefix(slice, today) {
+            if let Some(cl) = consume_range_connector(&slice[l1..], true) {
+                let after = &slice[l1 + cl..];
+                if let Some((mut d2, _m2, l2)) = parse_cn_md_prefix(after, d1) {
+                    if d2 < d1 {
+                        if let Some(next_y) =
+                            NaiveDate::from_ymd_opt(d1.year() + 1, d2.month(), d2.day())
+                        {
+                            d2 = next_y;
+                        }
+                    }
+                    if d2 >= d1 {
+                        return Some((remove_span(input, idx, l1 + cl + l2), d1, d2));
+                    }
+                } else if let Some((day2, dl2)) = parse_u32_prefix(after, 2) {
+                    let mut l2 = dl2;
+                    let has_unit = after[l2..].starts_with('日') || after[l2..].starts_with('号');
+                    if has_unit {
+                        l2 += after[l2..].chars().next().map(char::len_utf8).unwrap_or(0);
+                        if let Some(d2) = NaiveDate::from_ymd_opt(d1.year(), m1, day2) {
+                            if d2 >= d1 {
+                                return Some((remove_span(input, idx, l1 + cl + l2), d1, d2));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Slash month/day range: `1/3-1/5`, `12/30到1/2`
+        if let Some((d1, l1)) = parse_slash_md_prefix(slice, today) {
+            if let Some(cl) = consume_range_connector(&slice[l1..], true) {
+                let after = &slice[l1 + cl..];
+                if let Some((mut d2, l2)) = parse_slash_md_prefix(after, d1) {
+                    if d2 < d1 {
+                        if let Some(next_y) =
+                            NaiveDate::from_ymd_opt(d1.year() + 1, d2.month(), d2.day())
+                        {
+                            d2 = next_y;
+                        }
+                    }
+                    if d2 >= d1 {
+                        return Some((remove_span(input, idx, l1 + cl + l2), d1, d2));
+                    }
+                }
+            }
+        }
+
+        // 4. Relative Chinese date range: `明天到大后天`, `周五至周日`, `今天到周五`
+        if let Some((d1, l1)) = parse_cn_rel_date_prefix(slice, today) {
+            if let Some(cl) = consume_range_connector(&slice[l1..], false) {
+                let after = &slice[l1 + cl..];
+                if let Some((mut d2, l2)) = parse_cn_rel_date_prefix(after, today) {
+                    if d2 < d1 {
+                        d2 += Duration::days(7);
+                    }
+                    if d2 > d1 {
+                        return Some((remove_span(input, idx, l1 + cl + l2), d1, d2));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_24h_hm_prefix(s: &str) -> Option<(NaiveTime, usize)> {
+    let (h, hl) = parse_u32_prefix(s, 2)?;
+    if h > 23 {
+        return None;
+    }
+    let colon_len = if s[hl..].starts_with(':') {
+        1
+    } else if s[hl..].starts_with('：') {
+        '：'.len_utf8()
+    } else {
+        return None;
+    };
+    let (m, ml) = parse_u32_prefix(&s[hl + colon_len..], 2)?;
+    if ml != 2 || m > 59 {
+        return None;
+    }
+    let end = hl + colon_len + ml;
+    if s.as_bytes().get(end).is_some_and(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((NaiveTime::from_hms_opt(h, m, 0)?, end))
+}
+
+fn parse_cn_hour_atom(s: &str) -> Option<(u32, usize)> {
+    if let Some((v, l)) = parse_u32_prefix(s, 2) {
+        if v <= 23 {
+            return Some((v, l));
+        }
+    }
+    let map: &[(&str, u32)] = &[
+        ("十二", 12),
+        ("十一", 11),
+        ("十", 10),
+        ("九", 9),
+        ("八", 8),
+        ("七", 7),
+        ("六", 6),
+        ("五", 5),
+        ("四", 4),
+        ("三", 3),
+        ("两", 2),
+        ("二", 2),
+        ("一", 1),
+    ];
+    for (kw, val) in map {
+        if s.starts_with(kw) {
+            return Some((*val, kw.len()));
+        }
+    }
+    None
+}
+
+/// Parses a Chinese clock atom like `下午2点半`, `9点15分`, `14点`, returning `(time, is_pm_explicit, bytes)`.
+fn parse_cn_clock_prefix(s: &str, inherit_pm: bool) -> Option<(NaiveTime, bool, usize)> {
+    let mut pos = 0usize;
+    let mut pm_flag: Option<bool> = None;
+    for (kw, is_pm) in [
+        ("下午", true),
+        ("晚上", true),
+        ("傍晚", true),
+        ("晚间", true),
+        ("中午", true),
+        ("上午", false),
+        ("早上", false),
+        ("早晨", false),
+        ("清晨", false),
+        ("凌晨", false),
+    ] {
+        if s.starts_with(kw) {
+            pos = kw.len();
+            pm_flag = Some(is_pm);
+            break;
+        }
+    }
+    let (mut h, hl) = parse_cn_hour_atom(&s[pos..])?;
+    pos += hl;
+    let unit = if s[pos..].starts_with('点') {
+        '点'.len_utf8()
+    } else if s[pos..].starts_with('时') {
+        '时'.len_utf8()
+    } else {
+        return None;
+    };
+    pos += unit;
+
+    let mut m = 0u32;
+    if s[pos..].starts_with('半') {
+        m = 30;
+        pos += '半'.len_utf8();
+    } else if let Some((mv, ml)) = parse_u32_prefix(&s[pos..], 2) {
+        if mv <= 59 {
+            let after_m = &s[pos + ml..];
+            if after_m.starts_with('分') {
+                m = mv;
+                pos += ml + '分'.len_utf8();
+            } else if ml == 2 {
+                m = mv;
+                pos += ml;
+            }
+        }
+    }
+
+    let eff_pm = pm_flag.unwrap_or(inherit_pm);
+    if eff_pm && (1..12).contains(&h) {
+        h += 12;
+    }
+    Some((NaiveTime::from_hms_opt(h, m, 0)?, eff_pm, pos))
+}
+
+fn parse_en_ampm_prefix(s: &str) -> Option<(u32, u32, Option<bool>, usize)> {
+    let (h, hl) = parse_u32_prefix(s, 2)?;
+    if !(1..=12).contains(&h) {
+        return None;
+    }
+    let mut pos = hl;
+    let mut m = 0u32;
+    if s[pos..].starts_with(':') {
+        let (mv, ml) = parse_u32_prefix(&s[pos + 1..], 2)?;
+        if ml != 2 || mv > 59 {
+            return None;
+        }
+        m = mv;
+        pos += 1 + ml;
+    }
+    let mut ws = pos;
+    while ws < s.len() && s.as_bytes()[ws] == b' ' {
+        ws += 1;
+    }
+    let tail = &s[ws..];
+    let is_pm = if tail
+        .as_bytes()
+        .get(..2)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"pm"))
+    {
+        let after = &tail[2..];
+        if after.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        pos = ws + 2;
+        Some(true)
+    } else if tail
+        .as_bytes()
+        .get(..2)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"am"))
+    {
+        let after = &tail[2..];
+        if after.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        pos = ws + 2;
+        Some(false)
+    } else {
+        None
+    };
+    Some((h, m, is_pm, pos))
+}
+
+/// Extracts natural-language time ranges such as:
+/// - `14:00-16:00`, `9:30~11:00`, `14:00 到 16:30`
+/// - `下午2点到4点`, `上午9点半-11点`, `14点至16点`
+/// - `2pm-4pm`, `9:30am to 11am`, `2-4pm`
+fn extract_time_range(input: &str) -> Option<(String, NaiveTime, NaiveTime)> {
+    for (idx, _) in input.char_indices() {
+        let slice = &input[idx..];
+        let prev_digit = idx > 0 && input[..idx].ends_with(|c: char| c.is_ascii_digit());
+        if prev_digit {
+            continue;
+        }
+
+        // 1. 24h `HH:MM` - `HH:MM`
+        if let Some((t1, l1)) = parse_24h_hm_prefix(slice) {
+            if let Some(cl) = consume_range_connector(&slice[l1..], true) {
+                if let Some((t2, l2)) = parse_24h_hm_prefix(&slice[l1 + cl..]) {
+                    return Some((remove_span(input, idx, l1 + cl + l2), t1, t2));
+                }
+            }
+        }
+
+        // 2. Chinese clock range: `下午2点到4点`, `上午9点半-11点`, `14点至16点`
+        if let Some((t1, pm1, l1)) = parse_cn_clock_prefix(slice, false) {
+            if let Some(cl) = consume_range_connector(&slice[l1..], true) {
+                if let Some((t2, _pm2, l2)) = parse_cn_clock_prefix(&slice[l1 + cl..], pm1) {
+                    return Some((remove_span(input, idx, l1 + cl + l2), t1, t2));
+                }
+            }
+        }
+
+        // 3. English am/pm range: `2pm-4pm`, `9:30am to 11am`, `2-4pm`
+        let prev_alpha = idx > 0 && input[..idx].ends_with(|c: char| c.is_ascii_alphabetic());
+        if !prev_alpha {
+            if let Some((h1, m1, pm1, l1)) = parse_en_ampm_prefix(slice) {
+                if let Some(cl) = consume_range_connector(&slice[l1..], true) {
+                    if let Some((h2, m2, Some(pm2), l2)) = parse_en_ampm_prefix(&slice[l1 + cl..]) {
+                        let eff_pm1 = pm1.unwrap_or(pm2);
+                        let hh1 = if eff_pm1 && h1 < 12 {
+                            h1 + 12
+                        } else if !eff_pm1 && h1 == 12 {
+                            0
+                        } else {
+                            h1
+                        };
+                        let hh2 = if pm2 && h2 < 12 {
+                            h2 + 12
+                        } else if !pm2 && h2 == 12 {
+                            0
+                        } else {
+                            h2
+                        };
+                        if let (Some(t1), Some(t2)) =
+                            (NaiveTime::from_hms_opt(hh1, m1, 0), NaiveTime::from_hms_opt(hh2, m2, 0))
+                        {
+                            return Some((remove_span(input, idx, l1 + cl + l2), t1, t2));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

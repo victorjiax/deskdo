@@ -160,6 +160,7 @@ pub struct DeskDoApp {
 
     // Taskbar Calendar Flyout state
     pub flyout_open: bool,
+    pub flyout_anchor_left: bool,
     pub flyout_style_applied: bool,
     pub flyout_opened_at: Option<Instant>,
     pub flyout_closed_at: Option<Instant>,
@@ -224,6 +225,7 @@ pub struct DeskDoApp {
     pub widget_boot_size: [f32; 2],
     pub quadrant_boot_pos: [f32; 2],
     pub quadrant_boot_size: [f32; 2],
+    pub mini_pomodoro_boot_pos: [f32; 2],
     pub widget_last_size: [i32; 2],
     pub quadrant_last_size: [i32; 2],
     pub widget_drag_anchor: Option<(i32, i32, i32, i32)>,
@@ -243,6 +245,8 @@ pub struct DeskDoApp {
     pub applied_widget_theme:
         Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
     pub applied_quadrant_theme:
+        Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
+    pub applied_mini_pomodoro_theme:
         Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
     pub applied_main_opacity: Option<f32>,
     pub dwm_backdrop_active: bool,
@@ -386,6 +390,9 @@ impl DeskDoApp {
         let quadrant_boot_pos =
             sanitize_boot_pos(config.quadrant_widget.pos, quadrant_boot_size, 370.0);
         config.quadrant_widget.pos = quadrant_boot_pos;
+        let mini_pomodoro_boot_pos =
+            sanitize_boot_pos(config.mini_pomodoro_pos, [262.0, 58.0], 24.0);
+        config.mini_pomodoro_pos = mini_pomodoro_boot_pos;
         let initial_weather_query = if !config.weather.auto_location {
             config.weather.city_name.clone()
         } else {
@@ -453,6 +460,7 @@ impl DeskDoApp {
             weather_status_msg: None,
             last_weather_refresh: None,
             flyout_open: start_flyout,
+            flyout_anchor_left: false,
             flyout_style_applied: false,
             flyout_opened_at: if start_flyout { Some(Instant::now()) } else { None },
             flyout_closed_at: None,
@@ -508,6 +516,7 @@ impl DeskDoApp {
             widget_boot_size,
             quadrant_boot_pos,
             quadrant_boot_size,
+            mini_pomodoro_boot_pos,
             widget_last_size: [widget_boot_size[0] as i32, widget_boot_size[1] as i32],
             quadrant_last_size: [quadrant_boot_size[0] as i32, quadrant_boot_size[1] as i32],
             widget_drag_anchor: None,
@@ -520,6 +529,7 @@ impl DeskDoApp {
             applied_main_theme: None,
             applied_widget_theme: None,
             applied_quadrant_theme: None,
+            applied_mini_pomodoro_theme: None,
             applied_main_opacity: None,
             dwm_backdrop_active: false,
             applied_ui_zoom: None,
@@ -2211,12 +2221,15 @@ impl DeskDoApp {
                 }
                 PlatformEvent::ToggleTaskbarCalendar => {
                     if self.config.taskbar_calendar.enabled {
+                        self.flyout_anchor_left = false;
                         taskbar_flyout::toggle_flyout(self);
                         ctx.request_repaint();
                     }
                 }
                 PlatformEvent::TaskbarCapsuleClicked => {
                     if self.config.taskbar_calendar.enabled {
+                        self.flyout_anchor_left = self.config.taskbar_capsule.dock
+                            == crate::config::TaskbarCapsuleDock::TaskbarLeft;
                         taskbar_flyout::toggle_flyout(self);
                         ctx.request_repaint();
                     } else {

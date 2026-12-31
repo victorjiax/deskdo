@@ -781,7 +781,7 @@ pub fn soft_badge(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, color: Colo
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
                     paint_icon(ui.painter(), r, ic, color);
                 }
-                ui.label(RichText::new(text).size(11.0).color(color));
+                ui.label(RichText::new(text).size(11.5).color(color));
             });
         });
 }
@@ -1012,7 +1012,7 @@ pub fn render_widget_resize_move_hud(
                         };
                         ui.label(
                             RichText::new(status_text)
-                                .size(10.5)
+                                .size(11.5)
                                 .strong()
                                 .color(if snap_fb.snapped_to_other_widget {
                                     p.accent
@@ -1231,7 +1231,7 @@ pub fn section_group_header(
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::symmetric(6, 1))
             .show(ui, |ui| {
-                ui.label(RichText::new(count.to_string()).size(10.5).strong().color(color));
+                ui.label(RichText::new(count.to_string()).size(11.5).strong().color(color));
             });
         ui.add_space(4.0);
         let avail = ui.available_width().max(12.0);
@@ -1760,7 +1760,7 @@ pub fn time_picker_popup_button(
 
             ui.label(
                 RichText::new(if is_zh { "小时" } else { "Hour" })
-                    .size(10.5)
+                    .size(11.5)
                     .color(p.muted),
             );
             for row in 0..4 {
@@ -1797,7 +1797,7 @@ pub fn time_picker_popup_button(
             ui.add_space(4.0);
             ui.label(
                 RichText::new(if is_zh { "分钟" } else { "Minute" })
-                    .size(10.5)
+                    .size(11.5)
                     .color(p.muted),
             );
             for row in 0..2 {

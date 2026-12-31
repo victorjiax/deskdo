@@ -24,7 +24,11 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
         platform::primary_work_area_logical().unwrap_or((0.0, 0.0, 1280.0, 760.0));
     let h = FLYOUT_HEIGHT.min((wh - 28.0).max(420.0));
     let w = FLYOUT_WIDTH.min((ww - 24.0).max(320.0));
-    let x = (wx + ww - w - 12.0).max(wx + 8.0);
+    let x = if app.flyout_anchor_left {
+        wx + 12.0
+    } else {
+        (wx + ww - w - 12.0).max(wx + 8.0)
+    };
     let y = (wy + wh - h - 12.0).max(wy + 8.0);
 
     let vp_id = egui::ViewportId::from_hash_of("deskdo_taskbar_calendar_flyout");
@@ -523,7 +527,13 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     let start_t =
                                         app.flyout_quick_time.or(parsed.time);
                                     let all_day = start_t.is_none();
-                                    let end_t = start_t.map(|st| st + Duration::hours(1));
+                                    let end_t = if app.flyout_quick_time.is_none() {
+                                        parsed.end_time
+                                    } else {
+                                        None
+                                    }
+                                    .or_else(|| start_t.map(|st| st + Duration::hours(1)));
+                                    let end_d = parsed.end_date.map(|d| d.max(ev_date));
                                     let cal_id = app
                                         .cache
                                         .calendars
@@ -539,9 +549,9 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     };
                                     let enqueue = platform::has_saved_tokens()
                                         && !app.config.calendar_read_only;
-                                    app.cache.add_calendar_event(
-                                        cal_id, title, None, ev_date, start_t, end_t, all_day,
-                                        enqueue,
+                                    app.cache.add_calendar_event_range(
+                                        cal_id, title, None, ev_date, end_d, start_t, end_t,
+                                        all_day, enqueue,
                                     );
                                     app.flyout_quick_time = None;
                                     app.save_cache();
@@ -617,11 +627,20 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                 )
                                                 .truncate(),
                                             );
-                                            ui.horizontal(|ui| {
+                                            ui.horizontal_wrapped(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
+                                                let mut meta = ev.time_label();
+                                                if let Some(span) =
+                                                    ev.day_span_label(sel, i18n.is_zh())
+                                                {
+                                                    if !meta.is_empty() {
+                                                        meta.push_str(" · ");
+                                                    }
+                                                    meta.push_str(&span);
+                                                }
                                                 ui.label(
-                                                    RichText::new(ev.time_label())
-                                                        .size(10.5)
+                                                    RichText::new(meta)
+                                                        .size(12.0)
                                                         .color(p.muted),
                                                 );
                                                 if let Some((cd_txt, is_now)) = &cd {
@@ -633,7 +652,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                         .show(ui, |ui| {
                                                             ui.label(
                                                                 RichText::new(cd_txt)
-                                                                    .size(9.5)
+                                                                    .size(11.5)
                                                                     .strong()
                                                                     .color(badge_c),
                                                             );

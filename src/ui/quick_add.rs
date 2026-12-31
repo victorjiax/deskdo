@@ -201,7 +201,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                                         "选择清单（↑/↓ 切换 · Enter/Tab 确认 · Esc 取消）",
                                         "Pick List (↑/↓ move · Enter/Tab select · Esc cancel)",
                                     ))
-                                    .size(10.5)
+                                    .size(12.0)
                                     .color(p.muted),
                                 );
                             });
@@ -314,12 +314,23 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             ui.add_space(4.0);
             ui.label(
                 RichText::new(i18n.pick(
-                    "支持自然语言：14:30开会 · 明天9点 · 2027年3月15日 · 下个月10号 · 每天/工作日/每周 · #清单 · !高",
-                    "Natural language: 14:30 meeting · tomorrow 9am · 2027-03-15 · in 2 weeks · daily · #list · !high",
+                    "支持自然语言：14:00-16:00开会 · 下午2点到4点 · 1月3日到1月5日出差 · 每天/工作日/每周 · #清单 · !高",
+                    "Natural language: 14:00-16:00 meeting · 2pm-4pm · 1/3-1/5 trip · daily · #list · !high",
                 ))
-                .size(10.5)
+                .size(12.0)
                 .color(p.muted),
             );
+
+            let effective_end_date = app
+                .quick_add
+                .manual_end_date
+                .or(parsed.end_date)
+                .and_then(|ed| effective_date.map(|sd| ed.max(sd)).filter(|&d| d > effective_date.unwrap_or(today)));
+            let effective_end_time = if app.quick_add.manual_time.is_none() {
+                parsed.end_time
+            } else {
+                None
+            };
 
             ui.add_space(6.0);
             egui::Frame::NONE
@@ -332,27 +343,27 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(i18n.pick("识别结果：", "Detected:"))
-                                .size(11.5)
+                                .size(12.0)
                                 .color(p.muted),
                         );
                         if !parsed.clean_title.is_empty() {
                             soft_badge(ui, None, &parsed.clean_title, p.text);
                         }
                         if let Some(d) = effective_date {
-                            soft_badge(
-                                ui,
-                                Some(Icon::Calendar),
-                                &d.format("%Y-%m-%d").to_string(),
-                                p.accent,
-                            );
+                            let d_lbl = if let Some(ed) = effective_end_date {
+                                format!("{} ~ {}", d.format("%Y-%m-%d"), ed.format("%m-%d"))
+                            } else {
+                                d.format("%Y-%m-%d").to_string()
+                            };
+                            soft_badge(ui, Some(Icon::Calendar), &d_lbl, p.accent);
                         }
                         if let Some(t) = effective_time {
-                            soft_badge(
-                                ui,
-                                Some(Icon::Clock),
-                                &t.format("%H:%M").to_string(),
-                                p.warning,
-                            );
+                            let t_lbl = if let Some(et) = effective_end_time {
+                                format!("{}–{}", t.format("%H:%M"), et.format("%H:%M"))
+                            } else {
+                                t.format("%H:%M").to_string()
+                            };
+                            soft_badge(ui, Some(Icon::Clock), &t_lbl, p.warning);
                         }
                         if !app.quick_add.create_as_event {
                             if effective_recurrence != TaskRecurrence::None {
@@ -745,7 +756,16 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         .or_else(|| app.cache.calendars.first().map(|c| c.id.clone()))
                         .unwrap_or_else(|| "primary".to_string());
                     let date = effective_date.unwrap_or(today);
-                    let end_date = app.quick_add.manual_end_date.map(|d| d.max(date));
+                    let end_date = app
+                        .quick_add
+                        .manual_end_date
+                        .or(parsed.end_date)
+                        .map(|d| d.max(date));
+                    let end_time = if app.quick_add.manual_time.is_none() {
+                        parsed.end_time
+                    } else {
+                        None
+                    };
                     let all_day = effective_time.is_none();
                     app.cache.add_calendar_event_range(
                         cal_id,
@@ -754,7 +774,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         date,
                         end_date,
                         effective_time,
-                        None,
+                        end_time,
                         all_day,
                         enqueue,
                     );

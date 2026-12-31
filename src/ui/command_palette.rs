@@ -485,7 +485,7 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             } else {
                                 "↑↓ Navigate · Enter Run · Esc Close"
                             })
-                            .size(11.0)
+                            .size(12.0)
                             .color(p.muted),
                         );
                     });

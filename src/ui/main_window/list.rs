@@ -866,7 +866,7 @@ pub(super) fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palett
                     "↑↓ 选择 · Space 完成 · Enter 详情 · P 置顶 · F 专注",
                     "↑↓ Nav · Space Done · Enter Edit · P Pin · F Focus",
                 ))
-                .size(10.5)
+                .size(11.5)
                 .color(p.muted),
             );
         });
@@ -1725,7 +1725,7 @@ pub(super) fn render_task_card(
                                     i18n.pick("明天", "Tmrw")
                                 };
                                 let post_btn = egui::Button::new(
-                                    RichText::new(post_lbl).size(10.5).color(p.text_secondary),
+                                    RichText::new(post_lbl).size(11.5).color(p.text_secondary),
                                 )
                                 .fill(p.sidebar_bg)
                                 .stroke(Stroke::new(1.0_f32, p.hairline))
@@ -1773,7 +1773,7 @@ pub(super) fn render_task_card(
                                         i18n.pick("子任务", "Sub"),
                                         subtasks.len()
                                     ))
-                                    .size(10.5)
+                                    .size(11.5)
                                     .color(if done_cnt == subtasks.len() {
                                         p.success
                                     } else {
@@ -1784,7 +1784,7 @@ pub(super) fn render_task_card(
                             if let Some(src) = &task.assignment_source {
                                 ui.label(
                                     RichText::new(src)
-                                        .size(10.5)
+                                        .size(11.5)
                                         .color(Color32::from_rgb(56, 189, 248)),
                                 );
                             }

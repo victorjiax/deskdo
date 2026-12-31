@@ -1121,11 +1121,20 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                             open_ev = true;
                                                         }
                                                         ui.horizontal(|ui| {
+                                                            let mut ev_meta = ev.time_label();
+                                                            if let Some(span) =
+                                                                ev.day_span_label(sel, i18n.is_zh())
+                                                            {
+                                                                if !ev_meta.is_empty() {
+                                                                    ev_meta.push_str(" · ");
+                                                                }
+                                                                ev_meta.push_str(&span);
+                                                            }
                                                             ui.add(
                                                                 egui::Label::new(
-                                                                    RichText::new(ev.time_label())
+                                                                    RichText::new(ev_meta)
                                                                         .size(discrete_font_size(
-                                                                            10.5 * scale,
+                                                                            11.5 * scale,
                                                                         ))
                                                                         .color(p.muted),
                                                                 )
@@ -1716,7 +1725,13 @@ fn render_widget_bottom_quick_add(
                         };
                         let start_t = app.widget_quick_time.or(parsed.time);
                         let all_day = start_t.is_none();
-                        let end_t = start_t.map(|st| st + Duration::hours(1));
+                        let end_t = if app.widget_quick_time.is_none() {
+                            parsed.end_time
+                        } else {
+                            None
+                        }
+                        .or_else(|| start_t.map(|st| st + Duration::hours(1)));
+                        let end_d = parsed.end_date.map(|d| d.max(ev_date));
                         let cal_id = app
                             .cache
                             .calendars
@@ -1732,8 +1747,8 @@ fn render_widget_bottom_quick_add(
                         };
                         let enqueue =
                             crate::platform::has_saved_tokens() && !app.config.calendar_read_only;
-                        app.cache.add_calendar_event(
-                            cal_id, title, None, ev_date, start_t, end_t, all_day, enqueue,
+                        app.cache.add_calendar_event_range(
+                            cal_id, title, None, ev_date, end_d, start_t, end_t, all_day, enqueue,
                         );
                         app.widget_selected_date = ev_date;
                         app.widget_calendar_month =
