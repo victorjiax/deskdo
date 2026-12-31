@@ -195,6 +195,7 @@ impl<'a> GoogleTasksClient<'a> {
         local_priorities: &HashMap<String, TaskPriority>,
         local_quadrants: &HashMap<String, crate::model::TaskQuadrant>,
         local_reminder_times: &HashMap<String, NaiveTime>,
+        local_pinned_ids: &std::collections::HashSet<String>,
     ) -> Result<Vec<TaskItem>, TasksApiError> {
         let mut tasks = Vec::new();
         let mut page_token: Option<String> = None;
@@ -268,6 +269,8 @@ impl<'a> GoogleTasksClient<'a> {
                 let recurrence =
                     crate::storage::extract_recurrence_from_notes(item.notes.as_deref())
                         .unwrap_or(crate::model::TaskRecurrence::None);
+                let pinned = crate::storage::extract_pinned_from_notes(item.notes.as_deref())
+                    || local_pinned_ids.contains(&item.id);
                 let assignment_source = item
                     .assignment_info
                     .and_then(|a| a.surface_type)
@@ -303,6 +306,7 @@ impl<'a> GoogleTasksClient<'a> {
                     priority,
                     quadrant,
                     recurrence,
+                    pinned,
                     assignment_source,
                     deleted: false,
                     is_local_only: false,

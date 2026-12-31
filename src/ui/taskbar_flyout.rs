@@ -309,6 +309,29 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     } else {
                                         Palette::with_alpha(p.muted, 0.50)
                                     };
+                                    if app.config.show_holiday_badges {
+                                        if let Some(hk) = crate::lunar::legal_holiday_badge(d) {
+                                            let hc = if is_today {
+                                                Palette::with_alpha(Color32::WHITE, 0.90)
+                                            } else {
+                                                match hk {
+                                                    crate::lunar::HolidayKind::Rest => {
+                                                        Color32::from_rgb(16, 185, 129)
+                                                    }
+                                                    crate::lunar::HolidayKind::Work => {
+                                                        Color32::from_rgb(245, 158, 11)
+                                                    }
+                                                }
+                                            };
+                                            ui.painter().text(
+                                                Pos2::new(inner.right() - 2.0, inner.top() + 5.5),
+                                                egui::Align2::RIGHT_CENTER,
+                                                hk.short_label(i18n.is_zh()),
+                                                egui::FontId::proportional(7.5),
+                                                hc,
+                                            );
+                                        }
+                                    }
                                     ui.painter().text(
                                         Pos2::new(
                                             inner.center().x,

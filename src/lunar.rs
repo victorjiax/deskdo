@@ -252,3 +252,67 @@ pub fn lunar_header_label(date: NaiveDate) -> Option<String> {
     }
     Some(out)
 }
+
+/// Offline China State Council statutory holiday / makeup workday marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HolidayKind {
+    /// Statutory public holiday rest day ("休")
+    Rest,
+    /// Weekend makeup workday ("班")
+    Work,
+}
+
+impl HolidayKind {
+    pub fn short_label(self, is_zh: bool) -> &'static str {
+        match (self, is_zh) {
+            (HolidayKind::Rest, true) => "休",
+            (HolidayKind::Work, true) => "班",
+            (HolidayKind::Rest, false) => "Off",
+            (HolidayKind::Work, false) => "Work",
+        }
+    }
+}
+
+/// Offline 2026–2027 China statutory holiday & makeup workday schedule (zero network, ~300 bytes).
+pub fn legal_holiday_badge(date: NaiveDate) -> Option<HolidayKind> {
+    let key = (date.year(), date.month(), date.day());
+    match key {
+        // ── 2026 Statutory Holidays (Official State Council Schedule) ──
+        // New Year: Jan 1–3 rest; Jan 4 (Sun) work
+        (2026, 1, 1..=3) => Some(HolidayKind::Rest),
+        (2026, 1, 4) => Some(HolidayKind::Work),
+        // Spring Festival: Feb 15–23 rest; Feb 14 (Sat) & Feb 28 (Sat) work
+        (2026, 2, 15..=23) => Some(HolidayKind::Rest),
+        (2026, 2, 14) | (2026, 2, 28) => Some(HolidayKind::Work),
+        // Qingming: Apr 4–6 rest
+        (2026, 4, 4..=6) => Some(HolidayKind::Rest),
+        // Labor Day: May 1–5 rest; May 9 (Sat) work
+        (2026, 5, 1..=5) => Some(HolidayKind::Rest),
+        (2026, 5, 9) => Some(HolidayKind::Work),
+        // Dragon Boat: Jun 19–21 rest
+        (2026, 6, 19..=21) => Some(HolidayKind::Rest),
+        // Mid-Autumn: Sep 25–27 rest
+        (2026, 9, 25..=27) => Some(HolidayKind::Rest),
+        // National Day: Oct 1–7 rest; Sep 20 (Sun) & Oct 10 (Sat) work
+        (2026, 10, 1..=7) => Some(HolidayKind::Rest),
+        (2026, 9, 20) | (2026, 10, 10) => Some(HolidayKind::Work),
+
+        // ── 2027 Statutory Holidays ──
+        // New Year: Jan 1–3 rest
+        (2027, 1, 1..=3) => Some(HolidayKind::Rest),
+        // Spring Festival (CNY Feb 6): Feb 5–11 rest; Feb 14 (Sun) work
+        (2027, 2, 5..=11) => Some(HolidayKind::Rest),
+        (2027, 2, 14) => Some(HolidayKind::Work),
+        // Qingming: Apr 3–5 rest
+        (2027, 4, 3..=5) => Some(HolidayKind::Rest),
+        // Labor Day: May 1–5 rest
+        (2027, 5, 1..=5) => Some(HolidayKind::Rest),
+        // Dragon Boat (Jun 9): Jun 9 rest
+        (2027, 6, 9) => Some(HolidayKind::Rest),
+        // Mid-Autumn (Sep 15): Sep 15 rest
+        (2027, 9, 15) => Some(HolidayKind::Rest),
+        // National Day: Oct 1–7 rest
+        (2027, 10, 1..=7) => Some(HolidayKind::Rest),
+        _ => None,
+    }
+}

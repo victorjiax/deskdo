@@ -147,17 +147,33 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             id: "view:calendar".into(),
             icon: Icon::Calendar,
             title: i18n.pick("切换到「日历」视图", "Switch to Calendar View").into(),
-            subtitle: i18n.pick("月/周视图同屏查看日程与未安排待办", "Month/Week calendar + unscheduled").into(),
+            subtitle: i18n.pick("月/周/日时间轴查看日程与未安排待办", "Month/Week/Day calendar + unscheduled").into(),
             shortcut: String::new(),
             keywords: "view calendar 日历 月视图 周视图".into(),
+        },
+        CommandItem {
+            id: "view:calendar_day".into(),
+            icon: Icon::CalendarDay,
+            title: i18n.pick("打开日历「日时间轴」视图", "Open Calendar Day Timeline").into(),
+            subtitle: i18n.pick("24 小时垂直时间轴、实时红线与点击时段新建", "24h timeline with current-time line").into(),
+            shortcut: String::new(),
+            keywords: "day timeline schedule 日视图 时间轴 日程".into(),
         },
         CommandItem {
             id: "view:focus".into(),
             icon: Icon::Focus,
             title: i18n.pick("切换到「番茄专注」视图", "Switch to Focus View").into(),
-            subtitle: i18n.pick("打开发光专注钟与近 7 日专注统计", "Open Focus dial & 7-day trend").into(),
+            subtitle: i18n.pick("打开发光专注钟、每日目标环与 7 日趋势", "Open Focus dial, daily goal & 7-day trend").into(),
             shortcut: "Ctrl+5".into(),
             keywords: "view focus pomodoro 番茄 专注 统计".into(),
+        },
+        CommandItem {
+            id: "act:toggle_mini_pomo".into(),
+            icon: Icon::Clock,
+            title: i18n.pick("显示 / 隐藏悬浮迷你番茄条", "Toggle Floating Mini Pomodoro Bar").into(),
+            subtitle: i18n.pick("在屏幕角落常驻极简倒计时圆环条", "Compact always-on-top focus bar").into(),
+            shortcut: String::new(),
+            keywords: "mini pomodoro float focus bar 悬浮 迷你 番茄".into(),
         },
         CommandItem {
             id: "act:check_update".into(),
@@ -491,7 +507,15 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             "view:board" => app.active_tab = MainTab::Board,
             "view:matrix" => app.active_tab = MainTab::Matrix,
             "view:calendar" => app.active_tab = MainTab::Calendar,
+            "view:calendar_day" => {
+                app.active_tab = MainTab::Calendar;
+                app.calendar_mode = crate::model::CalendarLayoutMode::Day;
+            }
             "view:focus" => app.active_tab = MainTab::Focus,
+            "act:toggle_mini_pomo" => {
+                app.config.show_mini_pomodoro_widget = !app.config.show_mini_pomodoro_widget;
+                app.save_config();
+            }
             "act:check_update" => {
                 app.show_settings = true;
                 app.settings_tab = crate::ui::SettingsTab::Data;

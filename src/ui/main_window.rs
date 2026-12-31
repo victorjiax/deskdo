@@ -1252,34 +1252,40 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
 
             if let Some(undo) = app.pending_undo.clone() {
                 let secs_left = (undo.expires_at - Utc::now()).num_seconds().max(0);
+                let (verb, badge_col, badge_icon) = match undo.kind {
+                    crate::model::UndoKind::StatusChange(_) => {
+                        (i18n.pick("已完成", "Completed"), p.success, Icon::Check)
+                    }
+                    crate::model::UndoKind::TaskDeleted => {
+                        (i18n.pick("已删除", "Deleted"), p.danger, Icon::Trash)
+                    }
+                };
                 egui::Frame::NONE
                     .fill(p.card_bg)
-                    .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.success, 0.55)))
+                    .stroke(Stroke::new(1.0_f32, Palette::with_alpha(badge_col, 0.55)))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::symmetric(14, 7))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            paint_icon(ui.painter(), ir, Icon::Check, p.success);
+                            paint_icon(ui.painter(), ir, badge_icon, badge_col);
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!(
-                                        "{}「{}」 ({}s)",
-                                        i18n.pick("已完成", "Completed"),
-                                        undo.task_title,
-                                        secs_left
+                                        "{verb}「{}」 ({secs_left}s)",
+                                        undo.task_title
                                     ))
                                     .size(12.5),
                                 )
                                 .wrap(),
                             );
-                            if ui
-                                .button(
-                                    RichText::new(i18n.pick("撤销", "Undo"))
-                                        .color(p.accent)
-                                        .strong(),
-                                )
-                                .clicked()
+                            if pill_chip(
+                                ui,
+                                i18n.pick("撤销 (Ctrl+Z)", "Undo (Ctrl+Z)"),
+                                true,
+                                p,
+                            )
+                            .clicked()
                             {
                                 app.apply_undo();
                             }
@@ -1616,15 +1622,16 @@ fn render_focus_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
 
                     ui.add_space(16.0);
 
-                    // Duration preset chips (horizontally centered)
+                    // Duration preset chips (horizontally centered: 15m / 25m / 45m / 60m / 5m Break)
                     ui.horizontal(|ui| {
-                        let presets_w = 224.0_f32;
+                        let presets_w = 270.0_f32;
                         ui.add_space(((inner_w - presets_w) * 0.5).max(0.0));
-                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.x = 5.0;
                         for (mins, is_brk, lbl) in [
                             (15u64, false, "15m"),
                             (25u64, false, "25m"),
                             (45u64, false, "45m"),
+                            (60u64, false, "60m"),
                             (5u64, true, i18n.pick("5m 休息", "5m Break")),
                         ] {
                             let active = app.pomodoro.is_break == is_brk
@@ -1713,8 +1720,151 @@ fn render_focus_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: 
                         .clicked()
                         {
                             app.pomodoro.reset();
+                            app.sync_tray_tooltip();
                         }
                     });
+
+                    ui.add_space(12.0);
+
+                    // Daily Focus Goal Ring + Goal Adjuster + Floating Mini Pomodoro Bar toggle
+                    let goal = app.config.daily_focus_goal_pomodoros.max(1);
+                    let goal_ratio = (today_sessions as f32 / goal as f32).clamp(0.0, 1.0);
+                    egui::Frame::NONE
+                        .fill(p.sidebar_bg)
+                        .stroke(Stroke::new(1.0_f32, p.hairline))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let (gr, _) =
+                                    ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                                let gc = gr.center();
+                                let gr_rad = 10.5_f32;
+                                ui.painter().circle_stroke(
+                                    gc,
+                                    gr_rad,
+                                    Stroke::new(2.8_f32, p.hairline),
+                                );
+                                let segs = (goal_ratio * 32.0).round() as usize;
+                                if segs > 0 {
+                                    let pts: Vec<Pos2> = (0..=segs)
+                                        .map(|k| {
+                                            let a = -std::f32::consts::FRAC_PI_2
+                                                + (k as f32 / 32.0) * std::f32::consts::TAU;
+                                            Pos2::new(gc.x + gr_rad * a.cos(), gc.y + gr_rad * a.sin())
+                                        })
+                                        .collect();
+                                    ui.painter().add(egui::Shape::line(
+                                        pts,
+                                        Stroke::new(
+                                            2.8_f32,
+                                            if today_sessions as u32 >= goal {
+                                                p.success
+                                            } else {
+                                                p.accent
+                                            },
+                                        ),
+                                    ));
+                                }
+                                ui.painter().text(
+                                    gc,
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("{}%", (goal_ratio * 100.0).round() as u32),
+                                    egui::FontId::proportional(7.5),
+                                    p.text,
+                                );
+
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.label(
+                                        RichText::new(if i18n.is_zh() {
+                                            format!("今日目标 {today_sessions}/{goal} 番茄")
+                                        } else {
+                                            format!("Daily Goal {today_sessions}/{goal} sessions")
+                                        })
+                                        .size(11.5)
+                                        .strong()
+                                        .color(p.text),
+                                    );
+                                    ui.label(
+                                        RichText::new(if today_sessions as u32 >= goal {
+                                            i18n.pick("已达成今日专注目标！", "Daily focus goal reached!")
+                                        } else {
+                                            i18n.pick("保持节奏，稳步推进", "Stay in flow")
+                                        })
+                                        .size(10.0)
+                                        .color(if today_sessions as u32 >= goal {
+                                            p.success
+                                        } else {
+                                            p.muted
+                                        }),
+                                    );
+                                });
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        if pill_chip(
+                                            ui,
+                                            if app.config.show_mini_pomodoro_widget {
+                                                i18n.pick("悬浮条 ✓", "Mini Bar ✓")
+                                            } else {
+                                                i18n.pick("悬浮条", "Mini Bar")
+                                            },
+                                            app.config.show_mini_pomodoro_widget,
+                                            p,
+                                        )
+                                        .on_hover_text(i18n.pick(
+                                            "切换始终置顶的极简悬浮番茄条",
+                                            "Toggle always-on-top floating Mini Pomodoro Bar",
+                                        ))
+                                        .clicked()
+                                        {
+                                            app.config.show_mini_pomodoro_widget =
+                                                !app.config.show_mini_pomodoro_widget;
+                                            app.save_config();
+                                        }
+                                        if compact_chip_button(
+                                            ui,
+                                            None,
+                                            "+",
+                                            22.0,
+                                            12.0,
+                                            p.card_bg,
+                                            p.card_hover,
+                                            p.text,
+                                            Stroke::new(1.0_f32, p.hairline),
+                                        )
+                                        .clicked()
+                                        {
+                                            app.config.daily_focus_goal_pomodoros =
+                                                (app.config.daily_focus_goal_pomodoros + 1).min(24);
+                                            app.save_config();
+                                        }
+                                        if compact_chip_button(
+                                            ui,
+                                            None,
+                                            "−",
+                                            22.0,
+                                            12.0,
+                                            p.card_bg,
+                                            p.card_hover,
+                                            p.text,
+                                            Stroke::new(1.0_f32, p.hairline),
+                                        )
+                                        .clicked()
+                                        {
+                                            app.config.daily_focus_goal_pomodoros =
+                                                app.config.daily_focus_goal_pomodoros.saturating_sub(1).max(1);
+                                            app.save_config();
+                                        }
+                                    },
+                                );
+                            });
+                        });
                 });
             });
 
@@ -3873,6 +4023,34 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
                 }
             }
 
+            // Multi-select batch mode toggle pill
+            if app.sidebar_filter != SidebarFilter::Archive {
+                let batch_active = app.batch_select_mode || !app.selected_task_ids.is_empty();
+                let batch_lbl = if !app.selected_task_ids.is_empty() {
+                    if i18n.is_zh() {
+                        format!("多选 ({})", app.selected_task_ids.len())
+                    } else {
+                        format!("Select ({})", app.selected_task_ids.len())
+                    }
+                } else {
+                    i18n.pick("多选", "Select").to_string()
+                };
+                if pill_chip(ui, &batch_lbl, batch_active, p)
+                    .on_hover_text(i18n.pick(
+                        "开启多选模式（也支持 Ctrl+点击卡片快速多选）",
+                        "Toggle multi-select batch actions (or Ctrl+Click cards)",
+                    ))
+                    .clicked()
+                {
+                    if batch_active {
+                        app.batch_select_mode = false;
+                        app.selected_task_ids.clear();
+                    } else {
+                        app.batch_select_mode = true;
+                    }
+                }
+            }
+
             // Lightweight Task Sort Toggle Pill (Smart / DueDate / Priority / Quadrant)
             if app.sidebar_filter != SidebarFilter::Archive {
                 let sort_lbl = format!(
@@ -4331,6 +4509,213 @@ fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: N
     }
 
     let is_archive = app.sidebar_filter == SidebarFilter::Archive;
+
+    if !is_archive && (app.batch_select_mode || !app.selected_task_ids.is_empty()) {
+        let sel_ids: Vec<String> = app.selected_task_ids.iter().cloned().collect();
+        let sel_cnt = sel_ids.len();
+        egui::Frame::NONE
+            .fill(p.accent_soft)
+            .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.45)))
+            .corner_radius(CornerRadius::same(11))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    ui.label(
+                        RichText::new(if i18n.is_zh() {
+                            format!("已选 {sel_cnt} 项")
+                        } else {
+                            format!("{sel_cnt} selected")
+                        })
+                        .size(12.0)
+                        .strong()
+                        .color(p.accent),
+                    );
+                    if compact_chip_button(
+                        ui,
+                        None,
+                        i18n.pick("全选", "All"),
+                        22.0,
+                        11.0,
+                        p.card_bg,
+                        p.card_hover,
+                        p.text,
+                        Stroke::new(1.0_f32, p.hairline),
+                    )
+                    .clicked()
+                    {
+                        for t in top_overdue.iter().chain(top_items.iter()) {
+                            app.selected_task_ids.insert(t.id.clone());
+                        }
+                    }
+                    if sel_cnt > 0 {
+                        if compact_chip_button(
+                            ui,
+                            None,
+                            i18n.pick("→ 今天", "→ Today"),
+                            22.0,
+                            11.0,
+                            p.card_bg,
+                            p.card_hover,
+                            p.text,
+                            Stroke::new(1.0_f32, p.hairline),
+                        )
+                        .clicked()
+                        {
+                            let n = app.cache.batch_set_due_date(
+                                &sel_ids,
+                                Some(today),
+                                platform::has_saved_tokens(),
+                            );
+                            app.selected_task_ids.clear();
+                            app.batch_select_mode = false;
+                            app.save_cache();
+                            app.trigger_sync();
+                            app.set_banner(if i18n.is_zh() {
+                                format!("已将 {n} 项任务移至今天")
+                            } else {
+                                format!("Moved {n} tasks to Today")
+                            });
+                        }
+                        if compact_chip_button(
+                            ui,
+                            None,
+                            i18n.pick("→ 明天", "→ Tmrw"),
+                            22.0,
+                            11.0,
+                            p.card_bg,
+                            p.card_hover,
+                            p.text,
+                            Stroke::new(1.0_f32, p.hairline),
+                        )
+                        .clicked()
+                        {
+                            let n = app.cache.batch_set_due_date(
+                                &sel_ids,
+                                Some(today + Duration::days(1)),
+                                platform::has_saved_tokens(),
+                            );
+                            app.selected_task_ids.clear();
+                            app.batch_select_mode = false;
+                            app.save_cache();
+                            app.trigger_sync();
+                            app.set_banner(if i18n.is_zh() {
+                                format!("已将 {n} 项任务移至明天")
+                            } else {
+                                format!("Moved {n} tasks to Tomorrow")
+                            });
+                        }
+                        let list_opts: Vec<(String, String, Option<Color32>)> = app
+                            .cache
+                            .task_lists
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, l)| {
+                                (l.id.clone(), l.title.clone(), Some(list_dot_color(idx, p)))
+                            })
+                            .collect();
+                        if let Some(target_list_id) = crate::ui::components::modern_dropdown(
+                            ui,
+                            "batch_move_list_dd",
+                            "",
+                            i18n.pick("移动到清单", "Move List"),
+                            None,
+                            &list_opts,
+                            110.0,
+                            p,
+                        ) {
+                            let n = app.cache.batch_move_to_list(
+                                &sel_ids,
+                                &target_list_id,
+                                platform::has_saved_tokens(),
+                            );
+                            app.selected_task_ids.clear();
+                            app.batch_select_mode = false;
+                            app.save_cache();
+                            app.trigger_sync();
+                            app.set_banner(if i18n.is_zh() {
+                                format!("已将 {n} 项任务移动到目标清单")
+                            } else {
+                                format!("Moved {n} tasks to list")
+                            });
+                        }
+                        if compact_chip_button(
+                            ui,
+                            Some(Icon::Check),
+                            i18n.pick("完成", "Complete"),
+                            22.0,
+                            11.0,
+                            Palette::with_alpha(p.success, 0.16),
+                            Palette::with_alpha(p.success, 0.28),
+                            p.success,
+                            Stroke::NONE,
+                        )
+                        .clicked()
+                        {
+                            let n = app
+                                .cache
+                                .batch_complete_tasks(&sel_ids, platform::has_saved_tokens());
+                            app.selected_task_ids.clear();
+                            app.batch_select_mode = false;
+                            app.save_cache();
+                            app.trigger_sync();
+                            app.set_banner(if i18n.is_zh() {
+                                format!("已批量完成 {n} 项任务")
+                            } else {
+                                format!("Completed {n} tasks")
+                            });
+                        }
+                        if compact_chip_button(
+                            ui,
+                            Some(Icon::Trash),
+                            i18n.pick("删除", "Delete"),
+                            22.0,
+                            11.0,
+                            Palette::with_alpha(p.danger, 0.16),
+                            Palette::with_alpha(p.danger, 0.28),
+                            p.danger,
+                            Stroke::NONE,
+                        )
+                        .clicked()
+                        {
+                            let n = app
+                                .cache
+                                .batch_delete_tasks(&sel_ids, platform::has_saved_tokens());
+                            app.selected_task_ids.clear();
+                            app.batch_select_mode = false;
+                            app.save_cache();
+                            app.trigger_sync();
+                            app.set_banner(if i18n.is_zh() {
+                                format!("已批量删除 {n} 项任务（可在归档中恢复）")
+                            } else {
+                                format!("Deleted {n} tasks (restorable from Archive)")
+                            });
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if compact_chip_button(
+                            ui,
+                            Some(Icon::Close),
+                            i18n.pick("退出多选", "Done"),
+                            22.0,
+                            11.0,
+                            p.card_bg,
+                            p.card_hover,
+                            p.muted,
+                            Stroke::new(1.0_f32, p.hairline),
+                        )
+                        .clicked()
+                        {
+                            app.batch_select_mode = false;
+                            app.selected_task_ids.clear();
+                        }
+                    });
+                });
+            });
+        ui.add_space(6.0);
+    }
+
     egui::ScrollArea::vertical()
         .id_salt("main_task_list_scroll")
         .show(ui, |ui| {
@@ -4442,12 +4827,25 @@ fn render_task_card(
     let mut child_acted = false;
     let mut open_this_task = false;
 
+    let batch_selected = app.selected_task_ids.contains(&task.id);
+    let ctrl_held = ui.input(|i| i.modifiers.ctrl);
+
     let frame_resp = egui::Frame::NONE
-        .fill(if selected { p.card_hover } else { p.card_bg })
+        .fill(if batch_selected {
+            p.accent_soft
+        } else if selected {
+            p.card_hover
+        } else {
+            p.card_bg
+        })
         .stroke(Stroke::new(
-            1.0_f32,
-            if selected {
+            if batch_selected { 1.4_f32 } else { 1.0_f32 },
+            if batch_selected {
+                p.accent
+            } else if selected {
                 Palette::with_alpha(p.accent, 0.65)
+            } else if task.pinned && !is_archive {
+                Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.45)
             } else {
                 p.hairline
             },
@@ -4470,6 +4868,33 @@ fn render_task_card(
                         app.save_cache();
                         app.trigger_all_syncs();
                     }
+                } else if app.batch_select_mode || !app.selected_task_ids.is_empty() {
+                    let (box_r, box_resp) =
+                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    ui.painter().rect(
+                        box_r,
+                        CornerRadius::same(5),
+                        if batch_selected { p.accent } else { p.sidebar_bg },
+                        Stroke::new(
+                            1.3_f32,
+                            if batch_selected { p.accent } else { p.border },
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    if batch_selected {
+                        paint_icon(ui.painter(), box_r.shrink(3.0), Icon::Check, Color32::WHITE);
+                    }
+                    if box_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if box_resp.clicked() {
+                        child_acted = true;
+                        if batch_selected {
+                            app.selected_task_ids.remove(&task.id);
+                        } else {
+                            app.selected_task_ids.insert(task.id.clone());
+                        }
+                    }
                 } else {
                     let ring = priority_color(task.priority, p);
                     if circular_checkbox(ui, task.is_completed(), ring, p.accent, 18.0) {
@@ -4482,17 +4907,18 @@ fn render_task_card(
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 2.0;
 
-                    // Main compact row: Left = Title, Right = Time pill + List Category dot + Hover actions
+                    // Main compact row: Left = Title, Right = Time pill + List Category dot + Pin + Hover actions
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
 
-                        // Reserve compact right column for Time + Category (+ Hover actions)
+                        // Reserve compact right column for Time + Category (+ Pin + Hover actions)
                         let has_date = task.due_date.is_some();
                         let has_list = !list_name.is_empty();
                         let meta_w = (if has_date { 76.0 } else { 0.0 })
                             + (if has_list { 72.0 } else { 0.0 })
+                            + (if task.pinned && !is_archive { 24.0 } else { 0.0 })
                             + (if !is_archive && (card_hovered || selected) {
-                                98.0
+                                122.0
                             } else {
                                 0.0
                             });
@@ -4599,19 +5025,29 @@ fn render_task_card(
                                             },
                                         );
                                         if ui
+                                            .button(if task.pinned {
+                                                i18n.pick("取消星标置顶", "Unpin task")
+                                            } else {
+                                                i18n.pick("★ 星标置顶", "★ Pin to top")
+                                            })
+                                            .clicked()
+                                        {
+                                            app.cache.toggle_task_pin(
+                                                &task.id,
+                                                platform::has_saved_tokens(),
+                                            );
+                                            app.save_cache();
+                                            app.trigger_all_syncs();
+                                            ui.close_menu();
+                                        }
+                                        if ui
                                             .button(
                                                 RichText::new(i18n.pick("删除任务", "Delete"))
                                                     .color(p.danger),
                                             )
                                             .clicked()
                                         {
-                                            app.cache.delete_task(
-                                                &task.id,
-                                                platform::has_saved_tokens()
-                                                   ,
-                                            );
-                                            app.save_cache();
-                                            app.trigger_all_syncs();
+                                            app.delete_task_with_undo(&task.id, 8);
                                             ui.close_menu();
                                         }
                                     });
@@ -4619,7 +5055,7 @@ fn render_task_card(
                             },
                         );
 
-                        // Right-aligned Time pill + List category + Hover quick actions
+                        // Right-aligned Time pill + List category + Star/Pin + Hover quick actions
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
 
@@ -4688,6 +5124,41 @@ fn render_task_card(
                                 });
                             }
 
+                            // 2b. Star/Pin button (always visible when pinned; appears on hover otherwise)
+                            if !is_archive && (task.pinned || card_hovered || selected) {
+                                let star_col = if task.pinned {
+                                    Color32::from_rgb(245, 158, 11)
+                                } else {
+                                    p.muted
+                                };
+                                if icon_button(
+                                    ui,
+                                    if task.pinned {
+                                        Icon::StarFilled
+                                    } else {
+                                        Icon::Star
+                                    },
+                                    20.0,
+                                    star_col,
+                                    Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.14),
+                                    if task.pinned {
+                                        i18n.pick("取消星标置顶", "Unpin task")
+                                    } else {
+                                        i18n.pick("星标置顶（同步 Google Tasks）", "Pin to top")
+                                    },
+                                )
+                                .clicked()
+                                {
+                                    child_acted = true;
+                                    app.cache.toggle_task_pin(
+                                        &task.id,
+                                        platform::has_saved_tokens(),
+                                    );
+                                    app.save_cache();
+                                    app.trigger_all_syncs();
+                                }
+                            }
+
                             // 3. Hover quick actions (Delete / Focus / Postpone)
                             if !is_archive && (card_hovered || selected) {
                                 if icon_button(
@@ -4696,25 +5167,12 @@ fn render_task_card(
                                     20.0,
                                     p.danger,
                                     Palette::with_alpha(p.danger, 0.14),
-                                    i18n.pick("删除任务", "Delete task"),
+                                    i18n.pick("删除任务（支持 8 秒内撤销）", "Delete task (undoable)"),
                                 )
                                 .clicked()
                                 {
                                     child_acted = true;
-                                    app.cache.delete_task(
-                                        &task.id,
-                                        platform::has_saved_tokens()
-                                           ,
-                                    );
-                                    if app
-                                        .edit_draft
-                                        .as_ref()
-                                        .is_some_and(|d| d.task_id == task.id)
-                                    {
-                                        app.edit_draft = None;
-                                    }
-                                    app.save_cache();
-                                    app.trigger_all_syncs();
+                                    app.delete_task_with_undo(&task.id, 8);
                                 }
                                 if icon_button(
                                     ui,
@@ -4767,8 +5225,7 @@ fn render_task_card(
                                     app.cache.set_task_due_date(
                                         &task.id,
                                         Some(target_d),
-                                        platform::has_saved_tokens()
-                                           ,
+                                        platform::has_saved_tokens(),
                                     );
                                     app.save_cache();
                                     app.trigger_all_syncs();
@@ -4859,12 +5316,21 @@ fn render_task_card(
             });
         });
 
-    // Clicking ANYWHERE on the task card surface (not handled by a child button) opens complete task details!
+    // Clicking ANYWHERE on the task card surface (not handled by a child button) opens complete task details
+    // (or toggles batch selection when in multi-select mode / holding Ctrl!).
     if open_this_task || (!child_acted && frame_resp.response.interact(Sense::click()).clicked()) {
-        app.edit_draft = Some(TaskEditDraft::from_task(task));
-        app.event_edit_draft = None;
-        app.readonly_event_detail = None;
-        app.subtask_input.clear();
+        if !is_archive && (ctrl_held || app.batch_select_mode || !app.selected_task_ids.is_empty()) {
+            if batch_selected {
+                app.selected_task_ids.remove(&task.id);
+            } else {
+                app.selected_task_ids.insert(task.id.clone());
+            }
+        } else {
+            app.edit_draft = Some(TaskEditDraft::from_task(task));
+            app.event_edit_draft = None;
+            app.readonly_event_detail = None;
+            app.subtask_input.clear();
+        }
     }
 }
 
@@ -5598,16 +6064,35 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
     let month = app.main_calendar_month;
 
     ui.horizontal(|ui| {
-        let header = if app.calendar_mode == CalendarLayoutMode::Week {
-            let ws = week_start_date(app.main_selected_date, app.config.week_starts_monday);
-            let we = ws + Duration::days(6);
-            format!("{} – {}", ws.format("%m/%d"), we.format("%m/%d"))
-        } else if i18n.is_zh() {
-            format!("{}年 {:02}月", month.year(), month.month())
-        } else {
-            month.format("%B %Y").to_string()
+        let header = match app.calendar_mode {
+            CalendarLayoutMode::Week => {
+                let ws = week_start_date(app.main_selected_date, app.config.week_starts_monday);
+                let we = ws + Duration::days(6);
+                format!("{} – {}", ws.format("%m/%d"), we.format("%m/%d"))
+            }
+            CalendarLayoutMode::Day => {
+                let sel = app.main_selected_date;
+                if i18n.is_zh() {
+                    format!(
+                        "{}年{:02}月{:02}日 · {}",
+                        sel.year(),
+                        sel.month(),
+                        sel.day(),
+                        i18n.weekday_cn_or_en(sel.weekday())
+                    )
+                } else {
+                    sel.format("%a, %b %d, %Y").to_string()
+                }
+            }
+            CalendarLayoutMode::Month => {
+                if i18n.is_zh() {
+                    format!("{}年 {:02}月", month.year(), month.month())
+                } else {
+                    month.format("%B %Y").to_string()
+                }
+            }
         };
-        ui.label(RichText::new(header).size(21.0).strong().color(p.text));
+        ui.label(RichText::new(header).size(20.0).strong().color(p.text));
         ui.add_space(10.0);
 
         egui::Frame::NONE
@@ -5628,16 +6113,28 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                     )
                     .clicked()
                     {
-                        if app.calendar_mode == CalendarLayoutMode::Week {
-                            app.main_selected_date -= Duration::days(7);
-                            app.main_calendar_month = NaiveDate::from_ymd_opt(
-                                app.main_selected_date.year(),
-                                app.main_selected_date.month(),
-                                1,
-                            )
-                            .unwrap_or(month);
-                        } else {
-                            app.main_calendar_month = shift_month(month, -1);
+                        match app.calendar_mode {
+                            CalendarLayoutMode::Week => {
+                                app.main_selected_date -= Duration::days(7);
+                                app.main_calendar_month = NaiveDate::from_ymd_opt(
+                                    app.main_selected_date.year(),
+                                    app.main_selected_date.month(),
+                                    1,
+                                )
+                                .unwrap_or(month);
+                            }
+                            CalendarLayoutMode::Day => {
+                                app.main_selected_date -= Duration::days(1);
+                                app.main_calendar_month = NaiveDate::from_ymd_opt(
+                                    app.main_selected_date.year(),
+                                    app.main_selected_date.month(),
+                                    1,
+                                )
+                                .unwrap_or(month);
+                            }
+                            CalendarLayoutMode::Month => {
+                                app.main_calendar_month = shift_month(month, -1);
+                            }
                         }
                         app.trigger_sync();
                     }
@@ -5668,16 +6165,28 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                     )
                     .clicked()
                     {
-                        if app.calendar_mode == CalendarLayoutMode::Week {
-                            app.main_selected_date += Duration::days(7);
-                            app.main_calendar_month = NaiveDate::from_ymd_opt(
-                                app.main_selected_date.year(),
-                                app.main_selected_date.month(),
-                                1,
-                            )
-                            .unwrap_or(month);
-                        } else {
-                            app.main_calendar_month = shift_month(month, 1);
+                        match app.calendar_mode {
+                            CalendarLayoutMode::Week => {
+                                app.main_selected_date += Duration::days(7);
+                                app.main_calendar_month = NaiveDate::from_ymd_opt(
+                                    app.main_selected_date.year(),
+                                    app.main_selected_date.month(),
+                                    1,
+                                )
+                                .unwrap_or(month);
+                            }
+                            CalendarLayoutMode::Day => {
+                                app.main_selected_date += Duration::days(1);
+                                app.main_calendar_month = NaiveDate::from_ymd_opt(
+                                    app.main_selected_date.year(),
+                                    app.main_selected_date.month(),
+                                    1,
+                                )
+                                .unwrap_or(month);
+                            }
+                            CalendarLayoutMode::Month => {
+                                app.main_calendar_month = shift_month(month, 1);
+                            }
                         }
                         app.trigger_sync();
                     }
@@ -5703,7 +6212,7 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.allocate_ui_with_layout(
-                Vec2::new(150.0, 32.0),
+                Vec2::new(208.0, 32.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     segmented_tabs(
@@ -5712,12 +6221,17 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                             (
                                 CalendarLayoutMode::Month,
                                 Icon::Calendar,
-                                i18n.pick("月视图", "Month"),
+                                i18n.pick("月", "Month"),
                             ),
                             (
                                 CalendarLayoutMode::Week,
                                 Icon::Board,
-                                i18n.pick("周视图", "Week"),
+                                i18n.pick("周", "Week"),
+                            ),
+                            (
+                                CalendarLayoutMode::Day,
+                                Icon::CalendarDay,
+                                i18n.pick("日", "Day"),
                             ),
                         ],
                         &mut app.calendar_mode,
@@ -5848,6 +6362,14 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
         render_week_calendar_view(app, ui, p, today);
         return;
     }
+    if app.calendar_mode == CalendarLayoutMode::Day {
+        render_day_timeline_view(app, ui, p, today);
+        return;
+    }
+
+    let mut dropped_schedule: Option<(String, NaiveDate)> = None;
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    let pointer_released = !ui.input(|i| i.pointer.primary_down());
 
     let avail = ui.available_size();
     let gap = 12.0;
@@ -5924,7 +6446,18 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                     Vec2::new(cell_w, cell_h),
                                     Sense::click(),
                                 );
-                                if resp.clicked() {
+                                let drag_hover = app.calendar_drag_task_id.is_some()
+                                    && pointer_pos.is_some_and(|pos| rect.contains(pos));
+                                if drag_hover && pointer_released {
+                                    if let Some(tid) = app.calendar_drag_task_id.clone() {
+                                        dropped_schedule = Some((tid, day));
+                                    }
+                                }
+                                if resp.double_clicked() {
+                                    app.main_selected_date = day;
+                                    app.quick_add.manual_date = Some(day);
+                                    app.open_quick_add(true);
+                                } else if resp.clicked() {
                                     app.main_selected_date = day;
                                     // Return right panel to the newly selected day's full agenda
                                     app.edit_draft = None;
@@ -5932,7 +6465,9 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                     app.readonly_event_detail = None;
                                 }
 
-                                let fill = if is_selected {
+                                let fill = if drag_hover {
+                                    Palette::with_alpha(p.accent, 0.22)
+                                } else if is_selected {
                                     p.accent_soft
                                 } else if resp.hovered() {
                                     p.card_hover
@@ -5955,11 +6490,11 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                         Stroke::new(1.0_f32, p.hairline),
                                     );
                                 }
-                                if is_selected {
+                                if drag_hover || is_selected {
                                     ui.painter().rect_stroke(
                                         rect.shrink(0.5),
                                         CornerRadius::same(4),
-                                        Stroke::new(1.4_f32, p.accent),
+                                        Stroke::new(if drag_hover { 1.8_f32 } else { 1.4_f32 }, p.accent),
                                         StrokeKind::Inside,
                                     );
                                 }
@@ -5990,7 +6525,9 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                     egui::FontId::proportional(11.0),
                                     num_col,
                                 );
-                                if app.config.show_lunar_calendar && rect.width() >= 58.0 {
+
+                                // Non-overlapping lunar sublabel beside day number
+                                if app.config.show_lunar_calendar && rect.width() >= 66.0 {
                                     if let Some((lunar_txt, is_fest)) =
                                         crate::lunar::lunar_cell_label(day)
                                     {
@@ -6002,13 +6539,44 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                             Palette::with_alpha(p.muted, 0.72)
                                         };
                                         ui.painter().text(
-                                            Pos2::new(rect.right() - 5.0, rect.top() + 11.0),
-                                            egui::Align2::RIGHT_CENTER,
+                                            Pos2::new(rect.left() + 24.0, rect.top() + 11.0),
+                                            egui::Align2::LEFT_CENTER,
                                             lunar_txt,
-                                            egui::FontId::proportional(9.5),
+                                            egui::FontId::proportional(9.0),
                                             l_col,
                                         );
                                     }
+                                }
+
+                                // Top-right: statutory Rest (休) / Workday (班) micro-badge or subtle count
+                                let holiday_kind = if app.config.show_holiday_badges {
+                                    crate::lunar::legal_holiday_badge(day)
+                                } else {
+                                    None
+                                };
+                                if let Some(hk) = holiday_kind {
+                                    let (bg_c, fg_c) = match hk {
+                                        crate::lunar::HolidayKind::Rest => (
+                                            Palette::with_alpha(Color32::from_rgb(16, 185, 129), if in_month { 0.20 } else { 0.10 }),
+                                            if in_month { Color32::from_rgb(16, 185, 129) } else { Palette::with_alpha(Color32::from_rgb(16, 185, 129), 0.50) },
+                                        ),
+                                        crate::lunar::HolidayKind::Work => (
+                                            Palette::with_alpha(Color32::from_rgb(245, 158, 11), if in_month { 0.22 } else { 0.10 }),
+                                            if in_month { Color32::from_rgb(245, 158, 11) } else { Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.50) },
+                                        ),
+                                    };
+                                    let badge_r = Rect::from_min_max(
+                                        Pos2::new(rect.right() - 18.0, rect.top() + 4.0),
+                                        Pos2::new(rect.right() - 4.0, rect.top() + 18.0),
+                                    );
+                                    ui.painter().rect_filled(badge_r, CornerRadius::same(4), bg_c);
+                                    ui.painter().text(
+                                        badge_r.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        hk.short_label(i18n.is_zh()),
+                                        egui::FontId::proportional(8.5),
+                                        fg_c,
+                                    );
                                 }
 
                                 let day_events: Vec<_> = app
@@ -6034,7 +6602,7 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                     .collect();
                                 let total_items = day_events.len() + day_tasks.len();
 
-                                if total_items > 0 {
+                                if total_items > 0 && holiday_kind.is_none() {
                                     ui.painter().text(
                                         Pos2::new(rect.right() - 5.0, rect.top() + 11.0),
                                         egui::Align2::RIGHT_CENTER,
@@ -6220,12 +6788,20 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                     .strong()
                                     .color(p.text),
                             );
-                            let sub = if sel == today {
-                                i18n.pick("今天 · 完整日程与待办", "Today · Full Agenda & Tasks")
+                            let sub = if app.config.show_lunar_calendar {
+                                crate::lunar::lunar_header_label(sel).unwrap_or_else(|| {
+                                    if sel == today {
+                                        i18n.pick("今天 · 完整日程与待办", "Today · Full Agenda & Tasks").to_string()
+                                    } else {
+                                        i18n.pick("点击任意项原地查看详情", "Click any item for details").to_string()
+                                    }
+                                })
+                            } else if sel == today {
+                                i18n.pick("今天 · 完整日程与待办", "Today · Full Agenda & Tasks").to_string()
                             } else if sel == today + Duration::days(1) {
-                                i18n.pick("明天 · 完整日程与待办", "Tomorrow · Full Agenda")
+                                i18n.pick("明天 · 完整日程与待办", "Tomorrow · Full Agenda").to_string()
                             } else {
-                                i18n.pick("点击任意项原地查看详情", "Click any item for details")
+                                i18n.pick("点击任意项原地查看详情", "Click any item for details").to_string()
                             };
                             ui.label(RichText::new(sub).size(11.0).color(p.muted));
                         });
@@ -6285,6 +6861,7 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                             for ev in day_events {
                                 let col = app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
                                 let is_ics = ev.id.starts_with("ics:") || ev.calendar_id.starts_with("ics:");
+                                let meeting_url = ev.meeting_url();
                                 let ev_selected = app
                                     .event_edit_draft
                                     .as_ref()
@@ -6317,31 +6894,57 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                                             ui.vertical(|ui| {
                                                 ui.set_width(ui.available_width());
                                                 ui.spacing_mut().item_spacing.y = 3.0;
-                                                let ev_resp = ui
-                                                    .add(
-                                                        egui::Label::new(
-                                                            RichText::new(&ev.summary)
-                                                                .strong()
-                                                                .size(12.5)
-                                                                .color(p.text),
+                                                ui.horizontal(|ui| {
+                                                    let ev_resp = ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                RichText::new(&ev.summary)
+                                                                    .strong()
+                                                                    .size(12.5)
+                                                                    .color(p.text),
+                                                            )
+                                                            .wrap()
+                                                            .sense(Sense::click()),
                                                         )
-                                                        .wrap()
-                                                        .sense(Sense::click()),
-                                                    )
-                                                    .on_hover_text(if is_ics {
-                                                        i18n.pick(
-                                                            "点击查看 Outlook / ICS 日程详情与会议链接",
-                                                            "Click to view Outlook / ICS details & meeting link",
-                                                        )
-                                                    } else {
-                                                        i18n.pick(
-                                                            "点击编辑或删除此日程",
-                                                            "Click to edit or delete event",
-                                                        )
-                                                    });
-                                                if ev_resp.clicked() {
-                                                    ev_clicked = true;
-                                                }
+                                                        .on_hover_text(if is_ics {
+                                                            i18n.pick(
+                                                                "点击查看 Outlook / ICS 日程详情与会议链接",
+                                                                "Click to view Outlook / ICS details & meeting link",
+                                                            )
+                                                        } else {
+                                                            i18n.pick(
+                                                                "点击编辑或删除此日程",
+                                                                "Click to edit or delete event",
+                                                            )
+                                                        });
+                                                    if ev_resp.clicked() {
+                                                        ev_clicked = true;
+                                                    }
+                                                    if let Some(url) = meeting_url {
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if icon_button(
+                                                                    ui,
+                                                                    Icon::Video,
+                                                                    20.0,
+                                                                    col,
+                                                                    Palette::with_alpha(col, 0.14),
+                                                                    i18n.pick(
+                                                                        "一键加入视频会议",
+                                                                        "Join meeting",
+                                                                    ),
+                                                                )
+                                                                .clicked()
+                                                                {
+                                                                    let _ = open::that(&url);
+                                                                }
+                                                            },
+                                                        );
+                                                    }
+                                                });
                                                 let mut meta = ev.time_label();
                                                 if is_ics {
                                                     meta.push_str(" · Outlook/ICS");
@@ -6498,35 +7101,65 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                             ui.spacing_mut().item_spacing.y = 5.0;
                             let schedule_lbl = format!("→ {}", sel.format("%m/%d"));
                             for t in unscheduled.iter().take(15) {
+                                let is_dragging_this =
+                                    app.calendar_drag_task_id.as_deref() == Some(t.id.as_str());
                                 egui::Frame::NONE
-                                    .fill(p.card_bg)
-                                    .stroke(Stroke::new(1.0_f32, p.hairline))
+                                    .fill(if is_dragging_this { p.accent_soft } else { p.card_bg })
+                                    .stroke(Stroke::new(
+                                        if is_dragging_this { 1.2_f32 } else { 1.0_f32 },
+                                        if is_dragging_this { p.accent } else { p.hairline },
+                                    ))
                                     .corner_radius(CornerRadius::same(8))
                                     .inner_margin(Margin::symmetric(8, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.spacing_mut().item_spacing.x = 5.0;
+                                            let (grip_r, grip_resp) = ui.allocate_exact_size(
+                                                Vec2::splat(15.0),
+                                                Sense::drag(),
+                                            );
+                                            paint_icon(
+                                                ui.painter(),
+                                                grip_r.shrink(1.0),
+                                                Icon::Grip,
+                                                if grip_resp.hovered() || is_dragging_this {
+                                                    p.accent
+                                                } else {
+                                                    p.muted
+                                                },
+                                            );
+                                            if grip_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                                            }
+                                            if grip_resp.drag_started_by(egui::PointerButton::Primary) {
+                                                app.calendar_drag_task_id = Some(t.id.clone());
+                                            }
+                                            grip_resp.on_hover_text(i18n.pick(
+                                                "拖拽到左侧日历格即可排期",
+                                                "Drag onto a calendar day to schedule",
+                                            ));
+
                                             let ring = priority_color(t.priority, p);
                                             if circular_checkbox(ui, false, ring, p.accent, 15.0) {
                                                 app.toggle_task_complete(&t.id, 5);
                                             }
                                             ui.allocate_ui_with_layout(
-                                                Vec2::new((ui.available_width() - 62.0).max(60.0), 0.0),
+                                                Vec2::new((ui.available_width() - 62.0).max(56.0), 0.0),
                                                 egui::Layout::top_down(egui::Align::LEFT),
                                                 |ui| {
-                                                    if ui
-                                                        .add(
-                                                            egui::Label::new(
-                                                                RichText::new(&t.title)
-                                                                    .size(12.0)
-                                                                    .color(p.text),
-                                                            )
-                                                            .wrap()
-                                                            .sense(Sense::click()),
+                                                    let lbl_resp = ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&t.title)
+                                                                .size(12.0)
+                                                                .color(p.text),
                                                         )
-                                                        .clicked()
-                                                    {
+                                                        .wrap()
+                                                        .sense(Sense::click_and_drag()),
+                                                    );
+                                                    if lbl_resp.drag_started_by(egui::PointerButton::Primary) {
+                                                        app.calendar_drag_task_id = Some(t.id.clone());
+                                                    } else if lbl_resp.clicked() {
                                                         app.edit_draft =
                                                             Some(TaskEditDraft::from_task(t));
                                                         app.event_edit_draft = None;
@@ -6571,6 +7204,49 @@ fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, toda
                 });
             });
     });
+
+    // Floating drag preview ghost & drop resolution for calendar drag-to-schedule
+    if let Some((tid, target_day)) = dropped_schedule {
+        if app.cache.set_task_due_date(&tid, Some(target_day), platform::has_saved_tokens()) {
+            app.main_selected_date = target_day;
+            app.save_cache();
+            app.trigger_sync();
+            let msg = if i18n.is_zh() {
+                format!("已将任务排期至 {}", target_day.format("%m月%d日"))
+            } else {
+                format!("Scheduled task to {}", target_day.format("%b %d"))
+            };
+            app.set_banner(msg);
+        }
+        app.calendar_drag_task_id = None;
+    } else if pointer_released && app.calendar_drag_task_id.is_some() {
+        app.calendar_drag_task_id = None;
+    } else if let (Some(drag_id), Some(pos)) = (app.calendar_drag_task_id.as_deref(), pointer_pos) {
+        if let Some(t) = app.cache.tasks.iter().find(|x| x.id == drag_id) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let ghost_pos = Pos2::new(pos.x + 12.0, pos.y - 12.0);
+            let title: String = t.title.chars().take(18).collect();
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("cal_drag_ghost"),
+            ));
+            let text_galley = painter.layout_no_wrap(
+                title,
+                egui::FontId::proportional(11.5),
+                Color32::WHITE,
+            );
+            let box_rect = Rect::from_min_size(
+                ghost_pos,
+                Vec2::new(text_galley.size().x + 20.0, 24.0),
+            );
+            painter.rect_filled(box_rect, CornerRadius::same(8), p.accent);
+            painter.galley(
+                Pos2::new(box_rect.left() + 10.0, box_rect.center().y - text_galley.size().y * 0.5),
+                text_galley,
+                Color32::WHITE,
+            );
+        }
+    }
 }
 
 fn week_start_date(date: NaiveDate, monday_first: bool) -> NaiveDate {
@@ -6593,6 +7269,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
             let day = start + Duration::days(i as i64);
             let is_today = day == today;
             let is_sel = day == app.main_selected_date;
+            let is_wk = matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun);
 
             egui::Frame::NONE
                 .fill(if is_sel { p.accent_soft } else { p.card_bg })
@@ -6609,12 +7286,46 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
 
                     let hdr = ui
                         .horizontal(|ui| {
-                            ui.label(RichText::new(weekdays[i]).size(11.0).color(p.muted));
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(
+                                RichText::new(weekdays[i])
+                                    .size(11.0)
+                                    .color(if is_wk { p.accent } else { p.muted }),
+                            );
                             let day_rt = RichText::new(format!("{}/{}", day.month(), day.day()))
                                 .size(12.0)
                                 .strong()
-                                .color(if is_today { p.accent } else { p.text });
+                                .color(if is_today {
+                                    p.accent
+                                } else if is_wk {
+                                    Palette::with_alpha(p.accent, 0.90)
+                                } else {
+                                    p.text
+                                });
                             ui.label(day_rt);
+                            if app.config.show_holiday_badges {
+                                if let Some(hk) = crate::lunar::legal_holiday_badge(day) {
+                                    let (bg_c, fg_c) = match hk {
+                                        crate::lunar::HolidayKind::Rest => (
+                                            Palette::with_alpha(Color32::from_rgb(16, 185, 129), 0.20),
+                                            Color32::from_rgb(16, 185, 129),
+                                        ),
+                                        crate::lunar::HolidayKind::Work => (
+                                            Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.22),
+                                            Color32::from_rgb(245, 158, 11),
+                                        ),
+                                    };
+                                    let (br, _) = ui.allocate_exact_size(Vec2::new(15.0, 14.0), Sense::hover());
+                                    ui.painter().rect_filled(br, CornerRadius::same(4), bg_c);
+                                    ui.painter().text(
+                                        br.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        hk.short_label(i18n.is_zh()),
+                                        egui::FontId::proportional(8.5),
+                                        fg_c,
+                                    );
+                                }
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if icon_button(
                                     ui,
@@ -6622,19 +7333,34 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                     18.0,
                                     p.muted,
                                     p.card_hover,
-                                    i18n.pick("为当天快速添加", "Quick-add for this day"),
+                                    i18n.pick("为当天新建日程或待办", "Add event/task for this day"),
                                 )
                                 .clicked()
                                 {
                                     app.main_selected_date = day;
                                     app.quick_add.manual_date = Some(day);
-                                    app.open_quick_add(false);
+                                    app.open_quick_add(true);
                                 }
                             });
                         })
                         .response;
-                    if hdr.interact(Sense::click()).clicked() {
+                    let hdr_click = hdr.interact(Sense::click());
+                    if hdr_click.double_clicked() {
                         app.main_selected_date = day;
+                        app.quick_add.manual_date = Some(day);
+                        app.open_quick_add(true);
+                    } else if hdr_click.clicked() {
+                        app.main_selected_date = day;
+                    }
+
+                    if app.config.show_lunar_calendar {
+                        if let Some((lunar_txt, is_fest)) = crate::lunar::lunar_cell_label(day) {
+                            ui.label(
+                                RichText::new(lunar_txt)
+                                    .size(9.5)
+                                    .color(if is_fest { p.accent } else { p.muted }),
+                            );
+                        }
                     }
 
                     ui.add_space(4.0);
@@ -6669,6 +7395,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                         .readonly_event_detail
                                         .as_ref()
                                         .is_some_and(|d| d.id == ev.id);
+                                let meeting_url = ev.meeting_url();
                                 let mut clicked = false;
                                 let wf = egui::Frame::NONE
                                     .fill(Palette::with_alpha(col, if ev_selected { 0.28 } else { 0.16 }))
@@ -6706,9 +7433,30 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                         if ev_resp.clicked() {
                                             clicked = true;
                                         }
-                                        ui.label(
-                                            RichText::new(ev.time_label()).size(10.0).color(col),
-                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(ev.time_label()).size(10.0).color(col),
+                                            );
+                                            if let Some(url) = meeting_url {
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        if icon_button(
+                                                            ui,
+                                                            Icon::Video,
+                                                            16.0,
+                                                            col,
+                                                            p.card_hover,
+                                                            i18n.pick("一键加入视频会议", "Join meeting"),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            let _ = open::that(&url);
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
                                     });
                                 if clicked || wf.response.interact(Sense::click()).clicked() {
                                     app.edit_draft = None;
@@ -6760,6 +7508,477 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
     });
 }
 
+/// 24-hour vertical Day Timeline view with live current-time indicator line, overlapping-column
+/// event placement, click-hour-to-create, lunar/holiday header, and companion daily task list.
+fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: NaiveDate) {
+    let i18n = app.i18n();
+    let sel = app.main_selected_date;
+    let now_time = Local::now().time();
+    let avail = ui.available_size();
+    let gap = 12.0;
+    let side_w = (avail.x * 0.32).clamp(250.0, 340.0).min((avail.x - gap) * 0.42);
+    let timeline_w = (avail.x - side_w - gap - 2.0).max(320.0);
+    let panel_h = (avail.y - 4.0).max(320.0);
+
+    let day_events: Vec<CalendarEvent> = app
+        .cache
+        .all_events()
+        .filter(|e| {
+            e.occurs_on(sel)
+                && !app.config.hidden_calendar_ids.contains(&e.calendar_id)
+                && event_matches_source_filter(e, app.calendar_source_filter.as_deref())
+        })
+        .cloned()
+        .collect();
+    let all_day_events: Vec<&CalendarEvent> =
+        day_events.iter().filter(|e| e.all_day || e.start_time.is_none()).collect();
+    let mut timed_events: Vec<&CalendarEvent> =
+        day_events.iter().filter(|e| !e.all_day && e.start_time.is_some()).collect();
+    timed_events.sort_by_key(|e| e.start_time);
+
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+
+        // ── Left: 24-Hour Interactive Timeline Card ──
+        egui::Frame::NONE
+            .fill(p.card_bg)
+            .stroke(Stroke::new(1.0_f32, p.glass_rim))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_min_size(Vec2::new(timeline_w - 24.0, panel_h - 20.0));
+                    ui.set_max_size(Vec2::new(timeline_w - 24.0, panel_h - 20.0));
+
+                    // Lunar + Holiday + Hint strip
+                    ui.horizontal(|ui| {
+                        if app.config.show_lunar_calendar {
+                            if let Some(lh) = crate::lunar::lunar_header_label(sel) {
+                                ui.label(RichText::new(lh).size(12.0).color(p.accent));
+                            }
+                        }
+                        if app.config.show_holiday_badges {
+                            if let Some(hk) = crate::lunar::legal_holiday_badge(sel) {
+                                let (bg_c, fg_c) = match hk {
+                                    crate::lunar::HolidayKind::Rest => (
+                                        Palette::with_alpha(Color32::from_rgb(16, 185, 129), 0.18),
+                                        Color32::from_rgb(16, 185, 129),
+                                    ),
+                                    crate::lunar::HolidayKind::Work => (
+                                        Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.20),
+                                        Color32::from_rgb(245, 158, 11),
+                                    ),
+                                };
+                                let label = match (hk, i18n.is_zh()) {
+                                    (crate::lunar::HolidayKind::Rest, true) => "法定休假",
+                                    (crate::lunar::HolidayKind::Work, true) => "调休上班",
+                                    (crate::lunar::HolidayKind::Rest, false) => "Public Holiday",
+                                    (crate::lunar::HolidayKind::Work, false) => "Workday",
+                                };
+                                egui::Frame::NONE
+                                    .fill(bg_c)
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(label).size(10.5).strong().color(fg_c));
+                                    });
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(i18n.pick(
+                                    "点击空白时段快速新建日程",
+                                    "Click any empty hour slot to create an event",
+                                ))
+                                .size(11.0)
+                                .color(p.muted),
+                            );
+                        });
+                    });
+
+                    // All-day strip
+                    if !all_day_events.is_empty() {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(i18n.pick("全天", "All-day"))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(p.muted),
+                            );
+                            for ev in &all_day_events {
+                                let col = app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
+                                let is_ics = ev.id.starts_with("ics:") || ev.calendar_id.starts_with("ics:");
+                                if compact_chip_button(
+                                    ui,
+                                    None,
+                                    &ev.summary,
+                                    22.0,
+                                    11.0,
+                                    Palette::with_alpha(col, 0.18),
+                                    Palette::with_alpha(col, 0.28),
+                                    p.text,
+                                    Stroke::new(1.0_f32, Palette::with_alpha(col, 0.45)),
+                                )
+                                .clicked()
+                                {
+                                    app.edit_draft = None;
+                                    if is_ics {
+                                        app.event_edit_draft = None;
+                                        app.readonly_event_detail = Some((*ev).clone());
+                                    } else {
+                                        app.readonly_event_detail = None;
+                                        app.event_edit_draft = Some(EventEditDraft::from_event(ev));
+                                    }
+                                }
+                            }
+                        });
+                    }
+
+                    ui.add_space(6.0);
+                    paint_hairline(ui, p.hairline);
+                    ui.add_space(4.0);
+
+                    // 24-hour scrollable grid (48px per hour)
+                    let hour_h = 48.0_f32;
+                    let total_h = 24.0 * hour_h;
+                    let gutter_w = 48.0_f32;
+                    let init_scroll_y = if sel == today {
+                        ((now_time.hour() as f32 - 2.0).max(0.0)) * hour_h
+                    } else {
+                        7.5 * hour_h
+                    };
+                    let scroll_init_id = ui.id().with(("day_tl_inited", sel));
+                    let needs_init_scroll = ui.ctx().data_mut(|d| {
+                        let done = d.get_temp::<bool>(scroll_init_id).unwrap_or(false);
+                        if !done {
+                            d.insert_temp(scroll_init_id, true);
+                        }
+                        !done
+                    });
+
+                    let mut scroll = egui::ScrollArea::vertical()
+                        .id_salt(("day_timeline_scroll", sel))
+                        .auto_shrink([false, false]);
+                    if needs_init_scroll {
+                        scroll = scroll.vertical_scroll_offset(init_scroll_y);
+                    }
+                    scroll.show(ui, |ui| {
+                            let grid_width = ui.available_width().max(260.0);
+                            let (canvas_rect, canvas_resp) = ui.allocate_exact_size(
+                                Vec2::new(grid_width, total_h),
+                                Sense::click(),
+                            );
+                            let painter = ui.painter_at(canvas_rect);
+                            let track_left = canvas_rect.left() + gutter_w;
+                            let track_w = (canvas_rect.right() - track_left - 4.0).max(120.0);
+
+                            // Draw 24 hour rows & subtle half-hour lines
+                            for h in 0..24 {
+                                let y = canvas_rect.top() + h as f32 * hour_h;
+                                painter.text(
+                                    Pos2::new(canvas_rect.left() + gutter_w - 8.0, y + 6.0),
+                                    egui::Align2::RIGHT_CENTER,
+                                    format!("{h:02}:00"),
+                                    egui::FontId::proportional(10.5),
+                                    p.muted,
+                                );
+                                painter.line_segment(
+                                    [Pos2::new(track_left, y), Pos2::new(canvas_rect.right(), y)],
+                                    Stroke::new(1.0_f32, p.hairline),
+                                );
+                                let half_y = y + hour_h * 0.5;
+                                painter.line_segment(
+                                    [Pos2::new(track_left, half_y), Pos2::new(canvas_rect.right(), half_y)],
+                                    Stroke::new(0.6_f32, Palette::with_alpha(p.hairline, 0.45)),
+                                );
+                            }
+
+                            // Compute simple greedy side-by-side column lanes for overlapping timed events
+                            let mut lane_ends: Vec<u32> = Vec::new();
+                            let mut placements: Vec<(usize, u32, u32, usize)> = Vec::new();
+                            for (idx, ev) in timed_events.iter().enumerate() {
+                                let st = ev.start_time.unwrap_or_else(|| NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default());
+                                let s_min = st.hour() * 60 + st.minute();
+                                let e_min = ev
+                                    .end_time
+                                    .map(|et| et.hour() * 60 + et.minute())
+                                    .filter(|&em| em > s_min)
+                                    .unwrap_or((s_min + 60).min(24 * 60));
+                                let lane = lane_ends
+                                    .iter()
+                                    .position(|&end| end <= s_min)
+                                    .unwrap_or_else(|| {
+                                        lane_ends.push(0);
+                                        lane_ends.len() - 1
+                                    });
+                                lane_ends[lane] = e_min;
+                                placements.push((idx, s_min, e_min, lane));
+                            }
+                            let total_lanes = lane_ends.len().max(1);
+
+                            let mut clicked_any_event = false;
+                            for (idx, s_min, e_min, lane) in placements {
+                                let ev = timed_events[idx];
+                                let col = app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
+                                let is_ics = ev.id.starts_with("ics:") || ev.calendar_id.starts_with("ics:");
+                                let top_y = canvas_rect.top() + (s_min as f32 / 60.0) * hour_h + 1.0;
+                                let h_px = (((e_min - s_min) as f32 / 60.0) * hour_h - 2.0).max(24.0);
+                                let lane_w = track_w / total_lanes as f32;
+                                let ev_rect = Rect::from_min_size(
+                                    Pos2::new(track_left + lane as f32 * lane_w + 2.0, top_y),
+                                    Vec2::new((lane_w - 6.0).max(40.0), h_px),
+                                );
+                                let ev_id = ui.id().with(("day_tl_ev", &ev.id, idx));
+                                let ev_resp = ui.interact(ev_rect, ev_id, Sense::click());
+                                if ev_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+
+                                let bg = Palette::with_alpha(col, if ev_resp.hovered() { 0.28 } else { 0.18 });
+                                painter.rect(
+                                    ev_rect,
+                                    CornerRadius::same(8),
+                                    bg,
+                                    Stroke::new(1.0_f32, Palette::with_alpha(col, 0.55)),
+                                    StrokeKind::Inside,
+                                );
+                                // Crisp 3px left color rail
+                                let rail = Rect::from_min_max(
+                                    ev_rect.left_top(),
+                                    Pos2::new(ev_rect.left() + 3.5, ev_rect.bottom()),
+                                );
+                                painter.rect_filled(
+                                    rail,
+                                    CornerRadius { nw: 8, ne: 0, sw: 8, se: 0 },
+                                    col,
+                                );
+
+                                // Countdown + title + time inside event block
+                                let mut title_line = ev.summary.clone();
+                                if let Some((cd, _)) = ev.countdown_badge(today, now_time, i18n.is_zh()) {
+                                    if sel == today {
+                                        title_line = format!("{title_line} · {cd}");
+                                    }
+                                }
+                                let text_left = ev_rect.left() + 9.0;
+                                painter.text(
+                                    Pos2::new(text_left, ev_rect.top() + 11.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    title_line,
+                                    egui::FontId::proportional(11.5),
+                                    p.text,
+                                );
+                                if h_px >= 36.0 {
+                                    painter.text(
+                                        Pos2::new(text_left, ev_rect.top() + 25.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        ev.time_label(),
+                                        egui::FontId::proportional(10.0),
+                                        col,
+                                    );
+                                }
+                                if let Some(url) = ev.meeting_url() {
+                                    let btn_rect = Rect::from_min_size(
+                                        Pos2::new(ev_rect.right() - 22.0, ev_rect.top() + 4.0),
+                                        Vec2::splat(18.0),
+                                    );
+                                    let btn_resp = ui.interact(
+                                        btn_rect,
+                                        ev_id.with("join"),
+                                        Sense::click(),
+                                    );
+                                    paint_icon(
+                                        &painter,
+                                        btn_rect.shrink(2.0),
+                                        Icon::Video,
+                                        if btn_resp.hovered() { Color32::WHITE } else { col },
+                                    );
+                                    if btn_resp
+                                        .on_hover_text(i18n.pick("一键加入会议", "Join meeting"))
+                                        .clicked()
+                                    {
+                                        clicked_any_event = true;
+                                        let _ = open::that(&url);
+                                    }
+                                }
+
+                                if ev_resp.clicked() && !clicked_any_event {
+                                    clicked_any_event = true;
+                                    app.edit_draft = None;
+                                    if is_ics {
+                                        app.event_edit_draft = None;
+                                        app.readonly_event_detail = Some(ev.clone());
+                                    } else {
+                                        app.readonly_event_detail = None;
+                                        app.event_edit_draft = Some(EventEditDraft::from_event(ev));
+                                    }
+                                }
+                            }
+
+                            // Glowing red current-time indicator line when viewing today
+                            if sel == today {
+                                let now_mins = now_time.hour() as f32 * 60.0 + now_time.minute() as f32;
+                                let now_y = canvas_rect.top() + (now_mins / 60.0) * hour_h;
+                                let red = Color32::from_rgb(239, 68, 68);
+                                painter.circle_filled(Pos2::new(track_left, now_y), 4.0, red);
+                                painter.line_segment(
+                                    [Pos2::new(track_left, now_y), Pos2::new(canvas_rect.right(), now_y)],
+                                    Stroke::new(1.6_f32, red),
+                                );
+                            }
+
+                            // Click empty time slot -> open Quick Add prefilled with date & hour!
+                            if !clicked_any_event && canvas_resp.clicked() {
+                                if let Some(pos) = canvas_resp.interact_pointer_pos() {
+                                    if pos.x >= track_left {
+                                        let rel_y = (pos.y - canvas_rect.top()).max(0.0);
+                                        let hour = ((rel_y / hour_h).floor() as u32).min(23);
+                                        app.quick_add.manual_date = Some(sel);
+                                        app.quick_add.manual_time =
+                                            NaiveTime::from_hms_opt(hour, 0, 0);
+                                        app.open_quick_add(true);
+                                    }
+                                }
+                            }
+                        });
+                });
+            });
+
+        // ── Right: Selected Day Tasks & Quick Add Card ──
+        egui::Frame::NONE
+            .fill(p.card_bg)
+            .stroke(Stroke::new(1.0_f32, p.glass_rim))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::symmetric(12, 12))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_min_size(Vec2::new(side_w - 24.0, panel_h - 24.0));
+                    ui.set_max_size(Vec2::new(side_w - 24.0, panel_h - 24.0));
+
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(i18n.pick("当日待办", "Day Tasks"))
+                                .size(13.5)
+                                .strong()
+                                .color(p.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if surface_button(
+                                ui,
+                                Some(Icon::Plus),
+                                i18n.pick("新建日程", "Event"),
+                                true,
+                                p,
+                            )
+                            .clicked()
+                            {
+                                app.quick_add.manual_date = Some(sel);
+                                app.open_quick_add(true);
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    paint_hairline(ui, p.hairline);
+                    ui.add_space(8.0);
+
+                    let day_tasks: Vec<TaskItem> = app
+                        .cache
+                        .sorted_tasks_by(app.task_sort_mode, |t| t.is_due_on(sel))
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    egui::ScrollArea::vertical()
+                        .id_salt(("day_timeline_tasks_scroll", sel))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if day_tasks.is_empty() {
+                                render_vector_empty_state(
+                                    ui,
+                                    Icon::CheckCircle,
+                                    i18n.pick("当日暂无待办", "No tasks for this day"),
+                                    i18n.pick(
+                                        "点击左侧空白时间格或上方按钮快速安排",
+                                        "Click any timeline slot or button above to schedule",
+                                    ),
+                                    p,
+                                );
+                            } else {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                for t in &day_tasks {
+                                    egui::Frame::NONE
+                                        .fill(p.sidebar_bg)
+                                        .stroke(Stroke::new(1.0_f32, p.hairline))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin::symmetric(9, 7))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                let ring = quadrant_color(t.quadrant, p);
+                                                if circular_checkbox(
+                                                    ui,
+                                                    t.is_completed(),
+                                                    ring,
+                                                    p.accent,
+                                                    15.0,
+                                                ) {
+                                                    app.toggle_task_complete(&t.id, 5);
+                                                }
+                                                let mut rt = RichText::new(&t.title).size(12.0);
+                                                if t.is_completed() {
+                                                    rt = rt.strikethrough().color(p.muted);
+                                                } else {
+                                                    rt = rt.color(p.text);
+                                                }
+                                                if ui
+                                                    .add(egui::Label::new(rt).wrap().sense(Sense::click()))
+                                                    .clicked()
+                                                {
+                                                    app.edit_draft = Some(TaskEditDraft::from_task(t));
+                                                    app.event_edit_draft = None;
+                                                    app.readonly_event_detail = None;
+                                                }
+                                            });
+                                        });
+                                }
+                            }
+                        });
+                });
+            });
+    });
+}
+
+/// Crisp pure-vector empty state illustration card for List, Board, and Calendar views.
+fn render_vector_empty_state(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    subtitle: &str,
+    p: Palette,
+) {
+    ui.add_space(22.0);
+    ui.vertical_centered(|ui| {
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
+        ui.painter().circle_filled(r.center(), 22.0, p.accent_soft);
+        ui.painter().circle_stroke(
+            r.center(),
+            22.0,
+            Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.35)),
+        );
+        paint_icon(
+            ui.painter(),
+            Rect::from_center_size(r.center(), Vec2::splat(20.0)),
+            icon,
+            p.accent,
+        );
+        ui.add_space(8.0);
+        ui.label(RichText::new(title).size(13.5).strong().color(p.text));
+        ui.add_space(2.0);
+        ui.label(RichText::new(subtitle).size(11.5).color(p.muted));
+    });
+    ui.add_space(16.0);
+}
+
 fn render_toolbar_search(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, width: f32) {
     let i18n = app.i18n();
     egui::Frame::NONE
@@ -6804,6 +8023,13 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
     let mut save_clicked = false;
     let mut delete_clicked = false;
 
+    let is_pinned = app
+        .cache
+        .tasks
+        .iter()
+        .find(|t| t.id == draft.task_id)
+        .is_some_and(|t| t.pinned);
+
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(i18n.pick("任务详情", "Task Details"))
@@ -6812,6 +8038,7 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
                 .color(p.text),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             if icon_button(ui, Icon::Close, 24.0, p.muted, p.card_hover, "").clicked() {
                 keep_open = false;
             }
@@ -6827,6 +8054,43 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
             {
                 app.pomodoro
                     .focus_on_task_with_id(Some(draft.task_id.clone()), draft.title.clone());
+                app.sync_tray_tooltip();
+            }
+            if icon_button(
+                ui,
+                if is_pinned { Icon::StarFilled } else { Icon::Star },
+                24.0,
+                if is_pinned {
+                    Color32::from_rgb(245, 158, 11)
+                } else {
+                    p.muted
+                },
+                Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.14),
+                if is_pinned {
+                    i18n.pick("取消星标置顶", "Unpin task")
+                } else {
+                    i18n.pick("星标置顶", "Pin to top")
+                },
+            )
+            .clicked()
+            {
+                app.cache
+                    .toggle_task_pin(&draft.task_id, platform::has_saved_tokens());
+                app.save_cache();
+                app.trigger_all_syncs();
+            }
+            if icon_button(
+                ui,
+                Icon::Copy,
+                24.0,
+                p.muted,
+                p.card_hover,
+                i18n.pick("复制任务标题", "Copy title"),
+            )
+            .clicked()
+            {
+                ui.ctx().copy_text(draft.title.clone());
+                app.set_banner(i18n.pick("已复制任务标题", "Copied task title").to_string());
             }
         });
     });
@@ -6840,44 +8104,52 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
 
-            ui.label(RichText::new(i18n.pick("标题", "Title")).size(11.5).color(p.muted));
-            ui.add(egui::TextEdit::singleline(&mut draft.title).desired_width(f32::INFINITY));
+            egui::Frame::NONE
+                .fill(p.sidebar_bg)
+                .stroke(Stroke::new(1.0_f32, p.hairline))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(i18n.pick("标题", "Title")).size(11.0).color(p.muted));
+                    ui.add(egui::TextEdit::singleline(&mut draft.title).desired_width(f32::INFINITY));
 
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(i18n.pick("所属清单（支持跨清单移动）", "Task List"))
-                    .size(11.5)
-                    .color(p.muted),
-            );
-            let list_opts: Vec<(String, String, Option<Color32>)> = app
-                .cache
-                .task_lists
-                .iter()
-                .enumerate()
-                .map(|(idx, l)| (l.id.clone(), l.title.clone(), Some(list_dot_color(idx, p))))
-                .collect();
-            let (current_list_title, current_list_dot) = list_opts
-                .iter()
-                .find(|(id, _, _)| id == &draft.list_id)
-                .map(|(_, title, dot)| (title.clone(), *dot))
-                .unwrap_or_else(|| {
-                    (
-                        i18n.pick("默认清单", "Default").to_string(),
-                        Some(p.accent),
-                    )
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(i18n.pick("所属清单（支持跨清单移动）", "Task List"))
+                            .size(11.0)
+                            .color(p.muted),
+                    );
+                    let list_opts: Vec<(String, String, Option<Color32>)> = app
+                        .cache
+                        .task_lists
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, l)| (l.id.clone(), l.title.clone(), Some(list_dot_color(idx, p))))
+                        .collect();
+                    let (current_list_title, current_list_dot) = list_opts
+                        .iter()
+                        .find(|(id, _, _)| id == &draft.list_id)
+                        .map(|(_, title, dot)| (title.clone(), *dot))
+                        .unwrap_or_else(|| {
+                            (
+                                i18n.pick("默认清单", "Default").to_string(),
+                                Some(p.accent),
+                            )
+                        });
+                    if let Some(next_id) = crate::ui::components::modern_dropdown(
+                        ui,
+                        "deskdo_detail_list_picker",
+                        &draft.list_id,
+                        &current_list_title,
+                        current_list_dot,
+                        &list_opts,
+                        ui.available_width(),
+                        p,
+                    ) {
+                        draft.list_id = next_id;
+                    }
                 });
-            if let Some(next_id) = crate::ui::components::modern_dropdown(
-                ui,
-                "deskdo_detail_list_picker",
-                &draft.list_id,
-                &current_list_title,
-                current_list_dot,
-                &list_opts,
-                ui.available_width(),
-                p,
-            ) {
-                draft.list_id = next_id;
-            }
 
             ui.add_space(8.0);
             ui.label(
@@ -7292,10 +8564,7 @@ fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette)
         app.trigger_all_syncs();
         keep_open = false;
     } else if delete_clicked {
-        let enqueue = platform::has_saved_tokens();
-        app.cache.delete_task(&draft.task_id, enqueue);
-        app.save_cache();
-        app.trigger_all_syncs();
+        app.delete_task_with_undo(&draft.task_id, 8);
         keep_open = false;
     }
 

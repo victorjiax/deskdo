@@ -50,6 +50,7 @@ pub fn build_demo_data() -> CachedData {
             priority: TaskPriority::High,
             quadrant: TaskQuadrant::Q1UrgentImportant,
             recurrence: TaskRecurrence::None,
+            pinned: true,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -69,6 +70,7 @@ pub fn build_demo_data() -> CachedData {
             priority: TaskPriority::High,
             quadrant: TaskQuadrant::Q1UrgentImportant,
             recurrence: TaskRecurrence::None,
+            pinned: false,
             assignment_source: Some("Google Docs".to_string()),
             deleted: false,
             is_local_only: true,
@@ -88,6 +90,7 @@ pub fn build_demo_data() -> CachedData {
             priority: TaskPriority::Medium,
             quadrant: TaskQuadrant::Q2NotUrgentImportant,
             recurrence: TaskRecurrence::None,
+            pinned: false,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -107,6 +110,7 @@ pub fn build_demo_data() -> CachedData {
             priority: TaskPriority::Low,
             quadrant: TaskQuadrant::Q4Neither,
             recurrence: TaskRecurrence::None,
+            pinned: false,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -126,6 +130,7 @@ pub fn build_demo_data() -> CachedData {
             priority: TaskPriority::Medium,
             quadrant: TaskQuadrant::Q3UrgentNotImportant,
             recurrence: TaskRecurrence::None,
+            pinned: false,
             assignment_source: Some("Google Chat".to_string()),
             deleted: false,
             is_local_only: true,
@@ -145,6 +150,7 @@ pub fn build_demo_data() -> CachedData {
             priority: TaskPriority::Medium,
             quadrant: TaskQuadrant::Q2NotUrgentImportant,
             recurrence: TaskRecurrence::None,
+            pinned: false,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -164,6 +170,7 @@ pub fn build_demo_data() -> CachedData {
             priority: TaskPriority::Low,
             quadrant: TaskQuadrant::Q2NotUrgentImportant,
             recurrence: TaskRecurrence::None,
+            pinned: false,
             assignment_source: None,
             deleted: false,
             is_local_only: true,
@@ -296,11 +303,15 @@ pub fn build_demo_data() -> CachedData {
     let mut local_priorities = HashMap::new();
     let mut local_quadrants = HashMap::new();
     let mut local_reminder_times = HashMap::new();
+    let mut local_pinned_ids = std::collections::HashSet::new();
     for t in &tasks {
         local_priorities.insert(t.id.clone(), t.priority);
         local_quadrants.insert(t.id.clone(), t.quadrant);
         if let Some(rt) = t.reminder_time {
             local_reminder_times.insert(t.id.clone(), rt);
+        }
+        if t.pinned {
+            local_pinned_ids.insert(t.id.clone());
         }
     }
 
@@ -315,6 +326,7 @@ pub fn build_demo_data() -> CachedData {
         local_quadrants,
         local_reminder_times,
         local_recurrences: HashMap::new(),
+        local_pinned_ids,
         pending_ops: Vec::new(),
         last_sync_utc: None,
         account_email: None,

@@ -222,6 +222,8 @@ pub struct TaskItem {
     pub quadrant: TaskQuadrant,
     #[serde(default)]
     pub recurrence: TaskRecurrence,
+    #[serde(default)]
+    pub pinned: bool,
     pub assignment_source: Option<String>,
     pub deleted: bool,
     pub is_local_only: bool,
@@ -287,6 +289,39 @@ impl CalendarEvent {
                 _ => String::new(),
             }
         }
+    }
+
+    /// Extracts a direct video-meeting join URL (Google Meet, Teams, Zoom, Feishu, Tencent Meeting, DingTalk)
+    /// from `html_link`, `location`, or `description` if present.
+    pub fn meeting_url(&self) -> Option<String> {
+        let is_meeting = |u: &str| {
+            let low = u.to_ascii_lowercase();
+            low.contains("meet.google.com/")
+                || low.contains("teams.microsoft.com/")
+                || low.contains("teams.live.com/")
+                || low.contains("zoom.us/")
+                || low.contains("meeting.tencent.com/")
+                || low.contains("vc.feishu.cn/")
+                || low.contains("meetings.feishu.cn/")
+                || low.contains("dingtalk.com/")
+                || low.contains("webex.com/")
+        };
+        if let Some(link) = &self.html_link {
+            if is_meeting(link) {
+                return Some(link.clone());
+            }
+        }
+        for field in [self.location.as_deref(), self.description.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            for tok in field.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '(' | ')')) {
+                if (tok.starts_with("https://") || tok.starts_with("http://")) && is_meeting(tok) {
+                    return Some(tok.trim_end_matches(['.', ',', ';']).to_string());
+                }
+            }
+        }
+        None
     }
 
     /// Returns `Some((badge_text, is_ongoing))` when a timed event on `now_date` is currently
@@ -437,6 +472,7 @@ pub struct CachedData {
     pub local_quadrants: HashMap<String, TaskQuadrant>,
     pub local_reminder_times: HashMap<String, NaiveTime>,
     pub local_recurrences: HashMap<String, TaskRecurrence>,
+    pub local_pinned_ids: std::collections::HashSet<String>,
     pub pending_ops: Vec<PendingOpRecord>,
     pub last_sync_utc: Option<DateTime<Utc>>,
     pub account_email: Option<String>,
@@ -500,6 +536,7 @@ pub enum CalendarLayoutMode {
     #[default]
     Month,
     Week,
+    Day,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -513,11 +550,17 @@ pub enum SidebarFilter {
     List(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoKind {
+    StatusChange(TaskStatus),
+    TaskDeleted,
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingUndo {
     pub task_id: String,
     pub task_title: String,
-    pub previous_status: TaskStatus,
+    pub kind: UndoKind,
     pub expires_at: DateTime<Utc>,
 }
 

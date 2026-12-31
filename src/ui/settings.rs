@@ -1242,6 +1242,24 @@ fn render_appearance_tab(
 
             if toggle_switch_row(
                 ui,
+                &mut app.config.show_holiday_badges,
+                i18n.pick("日历显示中国法定节假日「休/班」微标", "Show statutory holiday Rest/Work badges"),
+                p,
+            ) {
+                app.save_config();
+            }
+
+            if toggle_switch_row(
+                ui,
+                &mut app.config.show_mini_pomodoro_widget,
+                i18n.pick("显示悬浮迷你番茄专注条（始终置顶）", "Show floating Mini Pomodoro Bar (always on top)"),
+                p,
+            ) {
+                app.save_config();
+            }
+
+            if toggle_switch_row(
+                ui,
                 &mut app.config.show_sidebar_today_overview,
                 i18n.pick("侧边栏显示「今日概览」", "Show sidebar Today Overview"),
                 p,

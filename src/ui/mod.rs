@@ -4,6 +4,7 @@ pub mod desktop_widget;
 pub mod icon;
 pub mod icons;
 pub mod main_window;
+pub mod mini_pomodoro;
 pub mod quadrant_widget;
 pub mod quick_add;
 pub mod settings;
@@ -16,7 +17,7 @@ use crate::i18n::I18n;
 use crate::model::{
     CachedData, CalendarEvent, CalendarLayoutMode, MainTab, PendingUndo, PomodoroState,
     SidebarFilter, SyncStatus, TaskPriority, TaskQuadrant, TaskRecurrence, TaskSortMode,
-    TaskStatus,
+    TaskStatus, UndoKind,
 };
 use crate::platform::{self, PlatformEvent, QUADRANT_WIDGET_WINDOW_TITLE, WIDGET_WINDOW_TITLE};
 use crate::storage::LocalStore;
@@ -113,6 +114,10 @@ pub struct DeskDoApp {
     pub command_palette_focus: bool,
     pub command_palette_index: usize,
     pub board_drag_task_id: Option<String>,
+    pub calendar_drag_task_id: Option<String>,
+    pub quadrant_widget_drag_task_id: Option<String>,
+    pub batch_select_mode: bool,
+    pub selected_task_ids: HashSet<String>,
     pub show_oauth_wizard: bool,
     pub oauth_json_paste: String,
     pub data_dir_input: String,
@@ -346,6 +351,10 @@ impl DeskDoApp {
             command_palette_focus: false,
             command_palette_index: 0,
             board_drag_task_id: None,
+            calendar_drag_task_id: None,
+            quadrant_widget_drag_task_id: None,
+            batch_select_mode: false,
+            selected_task_ids: HashSet::new(),
             show_oauth_wizard: false,
             oauth_json_paste: String::new(),
             data_dir_input,
@@ -931,6 +940,7 @@ impl DeskDoApp {
             local_priorities: self.cache.local_priorities.clone(),
             local_quadrants: self.cache.local_quadrants.clone(),
             local_reminder_times: self.cache.local_reminder_times.clone(),
+            local_pinned_ids: self.cache.local_pinned_ids.clone(),
             pending_ops: self.cache.pending_ops.clone(),
         }
     }
@@ -1131,7 +1141,7 @@ impl DeskDoApp {
                 self.pending_undo = Some(PendingUndo {
                     task_id: task_id.to_string(),
                     task_title: title,
-                    previous_status: prev,
+                    kind: UndoKind::StatusChange(prev),
                     expires_at: Utc::now() + Duration::seconds(undo_seconds),
                 });
             } else if self
@@ -1147,15 +1157,116 @@ impl DeskDoApp {
         }
     }
 
-    pub fn apply_undo(&mut self) {
-        if let Some(undo) = self.pending_undo.take() {
-            let enqueue = platform::has_saved_tokens();
-            let _ = self
-                .cache
-                .set_task_status(&undo.task_id, undo.previous_status, enqueue);
+    /// Soft-deletes a task and displays an Undo toast (and supports `Ctrl+Z`) so accidental deletions
+    /// can be cleanly reversed before or after sync.
+    pub fn delete_task_with_undo(&mut self, task_id: &str, undo_seconds: i64) {
+        let Some(title) = self
+            .cache
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id && !t.deleted)
+            .map(|t| t.title.clone())
+        else {
+            return;
+        };
+        let enqueue = platform::has_saved_tokens();
+        if self.cache.delete_task(task_id, enqueue) {
+            if self
+                .edit_draft
+                .as_ref()
+                .is_some_and(|d| d.task_id == task_id)
+            {
+                self.edit_draft = None;
+            }
+            self.selected_task_ids.remove(task_id);
+            self.pending_undo = Some(PendingUndo {
+                task_id: task_id.to_string(),
+                task_title: title,
+                kind: UndoKind::TaskDeleted,
+                expires_at: Utc::now() + Duration::seconds(undo_seconds),
+            });
             self.save_cache();
             if enqueue {
                 self.trigger_sync();
+            }
+        }
+    }
+
+    pub fn apply_undo(&mut self) {
+        if let Some(undo) = self.pending_undo.take() {
+            let enqueue = platform::has_saved_tokens();
+            match undo.kind {
+                UndoKind::StatusChange(prev) => {
+                    let _ = self.cache.set_task_status(&undo.task_id, prev, enqueue);
+                }
+                UndoKind::TaskDeleted => {
+                    let _ = self.cache.undo_delete_task(&undo.task_id, enqueue);
+                }
+            }
+            self.save_cache();
+            if enqueue {
+                self.trigger_sync();
+            }
+        }
+    }
+
+    /// Opens the main workspace and jumps directly into the right Task Detail Drawer for `task_id`.
+    pub fn open_task_in_main(&mut self, ctx: &egui::Context, task_id: &str) {
+        if let Some(task) = self.cache.tasks.iter().find(|t| t.id == task_id).cloned() {
+            self.active_tab = MainTab::List;
+            self.sidebar_filter = SidebarFilter::List(task.list_id.clone());
+            self.event_edit_draft = None;
+            self.readonly_event_detail = None;
+            self.edit_draft = Some(TaskEditDraft::from_task(&task));
+            self.show_and_focus_main(ctx);
+        }
+    }
+
+    /// Opens the main workspace Calendar view and opens the Event Detail Drawer for `ev`.
+    pub fn open_event_in_main(&mut self, ctx: &egui::Context, ev: &CalendarEvent) {
+        self.active_tab = MainTab::Calendar;
+        self.main_selected_date = ev.start_date;
+        self.main_calendar_month =
+            NaiveDate::from_ymd_opt(ev.start_date.year(), ev.start_date.month(), 1)
+                .unwrap_or(ev.start_date);
+        self.edit_draft = None;
+        let is_ics = ev.id.starts_with("ics:") || ev.calendar_id.starts_with("ics:");
+        if is_ics {
+            self.event_edit_draft = None;
+            self.readonly_event_detail = Some(ev.clone());
+        } else {
+            self.readonly_event_detail = None;
+            self.event_edit_draft = Some(EventEditDraft::from_event(ev));
+        }
+        self.show_and_focus_main(ctx);
+    }
+
+    /// Advances any calendar selection still parked on `prev_day` forward to `cur_day` on midnight rollover
+    /// (and updates the visible month when crossing a month boundary).
+    pub fn advance_dates_on_day_rollover(&mut self, prev_day: NaiveDate, cur_day: NaiveDate) {
+        let cur_month = NaiveDate::from_ymd_opt(cur_day.year(), cur_day.month(), 1).unwrap_or(cur_day);
+        if self.main_selected_date == prev_day {
+            self.main_selected_date = cur_day;
+            if self.main_calendar_month.month() != cur_day.month()
+                || self.main_calendar_month.year() != cur_day.year()
+            {
+                self.main_calendar_month = cur_month;
+            }
+        }
+        if self.widget_selected_date == prev_day {
+            self.widget_selected_date = cur_day;
+            if self.widget_calendar_month.month() != cur_day.month()
+                || self.widget_calendar_month.year() != cur_day.year()
+            {
+                self.widget_calendar_month = cur_month;
+            }
+        }
+        if self.flyout_selected_date == prev_day {
+            self.flyout_selected_date = cur_day;
+            if self.flyout_calendar_month.month() != cur_day.month()
+                || self.flyout_calendar_month.year() != cur_day.year()
+            {
+                self.flyout_calendar_month = cur_month;
             }
         }
     }
@@ -1693,6 +1804,14 @@ impl DeskDoApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::R)) {
             self.trigger_all_syncs();
         }
+        if self.pending_undo.is_some()
+            && !ctx.wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Z))
+        {
+            self.apply_undo();
+            let msg = self.i18n().pick("已撤销上一步操作", "Action undone").to_string();
+            self.set_banner(msg);
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if self.command_palette_open {
                 self.command_palette_open = false;
@@ -1710,6 +1829,9 @@ impl DeskDoApp {
                 self.event_edit_draft = None;
             } else if self.edit_draft.is_some() {
                 self.edit_draft = None;
+            } else if self.batch_select_mode || !self.selected_task_ids.is_empty() {
+                self.batch_select_mode = false;
+                self.selected_task_ids.clear();
             }
         }
     }
@@ -1875,11 +1997,15 @@ impl eframe::App for DeskDoApp {
             platform::trim_process_working_set();
         }
 
-        // Daily midnight rollover cleanup so `notified_reminders` never grows across weeks
+        // Daily midnight / sleep rollover cleanup: advance selections parked on yesterday to today
+        // and clear reminder dedup state so notifications never grow stale across days.
         let cur_day = Local::now().date_naive();
         if cur_day != self.last_reminder_day {
+            let prev_day = self.last_reminder_day;
             self.last_reminder_day = cur_day;
             self.notified_reminders.clear();
+            self.advance_dates_on_day_rollover(prev_day, cur_day);
+            self.sync_tray_tooltip();
         }
 
         // Pomodoro 1-second timer tick (only schedules repaint while actively running!)
@@ -2074,6 +2200,16 @@ impl eframe::App for DeskDoApp {
 
         // 4. Native Win32 Embedded Taskbar Capsule (WS_CHILD inside Shell_TrayWnd, 0 KB RAM when off)
         taskbar_capsule::sync_embedded_taskbar_capsule(self, ctx, palette);
+
+        // 5. Optional Floating Mini Pomodoro Bar (always-on-top compact focus capsule, 0 KB when off)
+        if self.config.show_mini_pomodoro_widget {
+            mini_pomodoro::render_mini_pomodoro_viewport(self, ctx, palette);
+        }
+
+        // Low-frequency 30s background safety wakeup: guarantees desktop reminders, auto-sync,
+        // weather refresh, midnight rollover, and live countdown badges still fire reliably even
+        // when the main window is hidden in tray and the taskbar capsule is disabled (~0% CPU).
+        ctx.request_repaint_after(StdDuration::from_secs(30));
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

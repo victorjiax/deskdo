@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.4.9
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.4.9");
+    // 1. Version incremented cleanly to 0.5.0
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.5.0");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -1106,5 +1106,135 @@ fn e2e_v049_lunar_calendar_countdown_and_config_defaults() {
     assert!(!reloaded.enable_reminder_sound);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn e2e_v050_holidays_pin_undo_delete_batch_and_meeting_url() {
+    use deskdo::config::AppConfig;
+    use deskdo::lunar::{legal_holiday_badge, HolidayKind};
+    use deskdo::model::{CachedData, CalendarEvent, CalendarLayoutMode, PendingOp, TaskPriority};
+    use deskdo::storage::{extract_pinned_from_notes, strip_metadata_from_notes};
+
+    // 1. Offline 2026-2027 China statutory holiday Rest (休) & Workday (班) lookup
+    assert_eq!(
+        legal_holiday_badge(NaiveDate::from_ymd_opt(2026, 2, 17).unwrap()),
+        Some(HolidayKind::Rest)
+    );
+    assert_eq!(
+        legal_holiday_badge(NaiveDate::from_ymd_opt(2026, 2, 14).unwrap()),
+        Some(HolidayKind::Work)
+    );
+    assert_eq!(
+        legal_holiday_badge(NaiveDate::from_ymd_opt(2026, 10, 1).unwrap()),
+        Some(HolidayKind::Rest)
+    );
+    assert_eq!(
+        legal_holiday_badge(NaiveDate::from_ymd_opt(2026, 10, 10).unwrap()),
+        Some(HolidayKind::Work)
+    );
+    assert_eq!(
+        legal_holiday_badge(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()),
+        Some(HolidayKind::Rest)
+    );
+    assert_eq!(
+        legal_holiday_badge(NaiveDate::from_ymd_opt(2026, 3, 12).unwrap()),
+        None
+    );
+
+    // 2. Pinned/starred task floats to top and syncs [★] cleanly in Google Tasks notes
+    let mut cache = CachedData::new_local_empty();
+    let list_id = cache.task_lists[0].id.clone();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    let t1 = cache.add_task(
+        list_id.clone(),
+        "普通高优任务".into(),
+        None,
+        Some(today),
+        None,
+        TaskPriority::High,
+        None,
+        true,
+    );
+    let t2 = cache.add_task(
+        list_id.clone(),
+        "置顶关键任务".into(),
+        Some("重要备注".into()),
+        Some(today + chrono::Duration::days(3)),
+        None,
+        TaskPriority::Low,
+        None,
+        true,
+    );
+    assert_eq!(cache.toggle_task_pin(&t2.id, true), Some(true));
+    let pinned_task = cache.tasks.iter().find(|t| t.id == t2.id).unwrap();
+    assert!(pinned_task.pinned);
+    assert!(extract_pinned_from_notes(pinned_task.notes.as_deref()));
+    assert_eq!(
+        strip_metadata_from_notes(pinned_task.notes.as_deref()).as_deref(),
+        Some("重要备注")
+    );
+    let sorted = cache.sorted_tasks(|t| t.is_active());
+    assert_eq!(sorted[0].id, t2.id, "Pinned task must always float to top");
+
+    // 3. Soft-delete + undo_delete_task restores item and cancels queued remote DeleteTask
+    cache.pending_ops.clear();
+    assert!(cache.delete_task(&t1.id, true));
+    assert!(cache.tasks.iter().find(|t| t.id == t1.id).unwrap().deleted);
+    assert!(cache.pending_ops.iter().any(|op| matches!(
+        &op.op,
+        PendingOp::DeleteTask { task_id, .. } if task_id == &t1.id
+    )));
+    assert!(cache.undo_delete_task(&t1.id, true));
+    assert!(!cache.tasks.iter().find(|t| t.id == t1.id).unwrap().deleted);
+    assert!(!cache.pending_ops.iter().any(|op| matches!(
+        &op.op,
+        PendingOp::DeleteTask { task_id, .. } if task_id == &t1.id
+    )));
+
+    // 4. Batch operations (due date, move list, complete, delete)
+    let work_list = cache.add_task_list("工作".into(), true);
+    let t3 = cache.add_task(list_id.clone(), "批量A".into(), None, None, None, TaskPriority::Medium, None, true);
+    let t4 = cache.add_task(list_id.clone(), "批量B".into(), None, None, None, TaskPriority::Medium, None, true);
+    let ids = vec![t3.id.clone(), t4.id.clone()];
+    assert_eq!(cache.batch_set_due_date(&ids, Some(today), true), 2);
+    assert_eq!(cache.batch_move_to_list(&ids, &work_list.id, true), 2);
+    assert!(cache.tasks.iter().filter(|t| ids.contains(&t.id)).all(|t| t.list_id == work_list.id && t.due_date == Some(today)));
+    assert_eq!(cache.batch_complete_tasks(&ids, true), 2);
+    assert!(cache.tasks.iter().filter(|t| ids.contains(&t.id)).all(|t| t.is_completed()));
+    assert_eq!(cache.batch_delete_tasks(&ids, true), 2);
+    assert!(cache.tasks.iter().filter(|t| ids.contains(&t.id)).all(|t| t.deleted));
+
+    // 5. Video meeting URL auto-detection (Google Meet / Zoom / Teams / Tencent Meeting)
+    let ev = CalendarEvent {
+        id: "ev-meet".into(),
+        calendar_id: "primary".into(),
+        summary: "架构评审".into(),
+        description: Some("Join here: https://meet.google.com/abc-defg-hij".into()),
+        location: None,
+        html_link: None,
+        color_hex: "#10B981".into(),
+        all_day: false,
+        start_date: today,
+        end_date: today,
+        start_time: NaiveTime::from_hms_opt(10, 0, 0),
+        end_time: NaiveTime::from_hms_opt(11, 0, 0),
+        start_rfc3339: None,
+        end_rfc3339: None,
+    };
+    assert_eq!(
+        ev.meeting_url().as_deref(),
+        Some("https://meet.google.com/abc-defg-hij")
+    );
+
+    // 6. CalendarLayoutMode::Day & v0.5.0 config defaults + sanitize
+    assert_ne!(CalendarLayoutMode::Day, CalendarLayoutMode::Month);
+    let mut cfg = AppConfig::default();
+    assert!(cfg.show_holiday_badges);
+    assert_eq!(cfg.daily_focus_goal_pomodoros, 4);
+    assert!(!cfg.show_mini_pomodoro_widget);
+    cfg.daily_focus_goal_pomodoros = 99;
+    cfg.sanitize();
+    assert_eq!(cfg.daily_focus_goal_pomodoros, 24);
+}
+
 
 

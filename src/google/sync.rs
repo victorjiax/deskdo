@@ -21,6 +21,7 @@ pub struct SyncRequestContext {
     pub local_priorities: HashMap<String, TaskPriority>,
     pub local_quadrants: HashMap<String, crate::model::TaskQuadrant>,
     pub local_reminder_times: HashMap<String, NaiveTime>,
+    pub local_pinned_ids: HashSet<String>,
     pub pending_ops: Vec<PendingOpRecord>,
 }
 
@@ -864,6 +865,7 @@ async fn perform_full_sync(
                         &ctx.local_priorities,
                         &ctx.local_quadrants,
                         &ctx.local_reminder_times,
+                        &ctx.local_pinned_ids,
                     )
                     .await
                 {

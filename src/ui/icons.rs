@@ -48,6 +48,9 @@ pub enum Icon {
     Sort,
     CalendarDay,
     Download,
+    Star,
+    StarFilled,
+    Video,
 }
 
 /// Paints razor-sharp anti-aliased vector icons directly via `egui::Painter`
@@ -510,6 +513,52 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.line_segment([Pos2::new(tray_l, c.y + s * 0.18), Pos2::new(tray_l, tray_y)], stroke);
             painter.line_segment([Pos2::new(tray_l, tray_y), Pos2::new(tray_r, tray_y)], stroke);
             painter.line_segment([Pos2::new(tray_r, tray_y), Pos2::new(tray_r, c.y + s * 0.18)], stroke);
+        }
+        Icon::Star | Icon::StarFilled => {
+            let outer_r = s * 0.42;
+            let inner_r = s * 0.19;
+            let mut pts = Vec::with_capacity(10);
+            for k in 0..10 {
+                let angle = -PI * 0.5 + (k as f32) * (PI / 5.0);
+                let r = if k % 2 == 0 { outer_r } else { inner_r };
+                pts.push(Pos2::new(c.x + r * angle.cos(), c.y + r * angle.sin()));
+            }
+            if matches!(icon, Icon::StarFilled) {
+                painter.add(eframe::egui::Shape::convex_polygon(
+                    pts.clone(),
+                    color,
+                    Stroke::NONE,
+                ));
+                // Also fill 5 star triangles from center so concave star tips render solidly!
+                for k in 0..5 {
+                    let p_prev = pts[(k * 2 + 9) % 10];
+                    let p_tip = pts[k * 2];
+                    let p_next = pts[k * 2 + 1];
+                    painter.add(eframe::egui::Shape::convex_polygon(
+                        vec![c, p_prev, p_tip, p_next],
+                        color,
+                        Stroke::NONE,
+                    ));
+                }
+            } else {
+                pts.push(pts[0]);
+                painter.add(eframe::egui::Shape::line(pts, stroke));
+            }
+        }
+        Icon::Video => {
+            let body = Rect::from_min_max(
+                Pos2::new(c.x - s * 0.40, c.y - s * 0.26),
+                Pos2::new(c.x + s * 0.14, c.y + s * 0.26),
+            );
+            painter.rect_stroke(body, CornerRadius::same(3), stroke, StrokeKind::Middle);
+            let lens = vec![
+                Pos2::new(c.x + s * 0.16, c.y - s * 0.10),
+                Pos2::new(c.x + s * 0.40, c.y - s * 0.24),
+                Pos2::new(c.x + s * 0.40, c.y + s * 0.24),
+                Pos2::new(c.x + s * 0.16, c.y + s * 0.10),
+                Pos2::new(c.x + s * 0.16, c.y - s * 0.10),
+            ];
+            painter.add(eframe::egui::Shape::line(lens, stroke));
         }
     }
 }

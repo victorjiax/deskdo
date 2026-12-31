@@ -332,6 +332,14 @@ pub struct AppConfig {
     pub week_starts_monday: bool,
     /// Show offline Chinese lunar dates, festivals & 24 solar terms on calendar views.
     pub show_lunar_calendar: bool,
+    /// Show offline China statutory holiday Rest (休) / Workday (班) micro-badges on calendar cells.
+    pub show_holiday_badges: bool,
+    /// Daily Pomodoro focus session target shown as a progress ring in Focus view.
+    pub daily_focus_goal_pomodoros: u32,
+    /// Show the compact always-on-top floating Mini Pomodoro bar.
+    pub show_mini_pomodoro_widget: bool,
+    /// Saved screen position `[x, y]` for the floating Mini Pomodoro bar.
+    pub mini_pomodoro_pos: [f32; 2],
     /// Load native Windows Segoe UI + Microsoft YaHei TrueType fonts for crisp HiDPI rendering.
     /// Defaults to true on Windows; falls back to embedded lightweight Noto Sans SC subset.
     pub use_full_system_font: bool,
@@ -425,6 +433,7 @@ impl AppConfig {
         };
         self.taskbar_capsule.rotate_secs = self.taskbar_capsule.rotate_secs.clamp(3, 60);
         self.taskbar_capsule.offset_x = self.taskbar_capsule.offset_x.clamp(-240, 240);
+        self.daily_focus_goal_pomodoros = self.daily_focus_goal_pomodoros.clamp(1, 24);
     }
 }
 
@@ -445,6 +454,10 @@ impl Default for AppConfig {
             show_completed_tasks: false,
             week_starts_monday: true,
             show_lunar_calendar: true,
+            show_holiday_badges: true,
+            daily_focus_goal_pomodoros: 4,
+            show_mini_pomodoro_widget: false,
+            mini_pomodoro_pos: [1040.0, 24.0],
             use_full_system_font: cfg!(windows),
             main_window_opacity: 1.0,
             ui_zoom: 1.0,

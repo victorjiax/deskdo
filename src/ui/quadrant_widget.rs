@@ -11,8 +11,8 @@ use crate::ui::icons::Icon;
 use crate::ui::DeskDoApp;
 use chrono::{Duration, Local, Utc};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Margin, Order, RichText, Sense, Stroke, Vec2,
-    ViewportBuilder, ViewportId,
+    self, Align2, Color32, CornerRadius, Margin, Order, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, Vec2, ViewportBuilder, ViewportId,
 };
 
 pub fn quadrant_color(q: TaskQuadrant, p: Palette) -> Color32 {
@@ -347,9 +347,13 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                             ui.add_space(6.0);
                         }
 
-                        // Optional 3-second undo bar
+                        // Optional undo bar (for task completion OR deletion)
                         if let Some(undo) = app.pending_undo.clone() {
                             let secs = (undo.expires_at - Utc::now()).num_seconds().max(0);
+                            let verb = match undo.kind {
+                                crate::model::UndoKind::StatusChange(_) => i18n.pick("已完成", "Done"),
+                                crate::model::UndoKind::TaskDeleted => i18n.pick("已删除", "Deleted"),
+                            };
                             egui::Frame::NONE
                                 .fill(p.accent_soft)
                                 .corner_radius(CornerRadius::same(8))
@@ -358,10 +362,8 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(format!(
-                                                "{}「{}」({}s)",
-                                                i18n.pick("已完成", "Done"),
-                                                undo.task_title,
-                                                secs
+                                                "{verb}「{}」({secs}s)",
+                                                undo.task_title
                                             ))
                                             .size(discrete_font_size(11.0 * scale))
                                             .color(p.text),
@@ -381,7 +383,11 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                             ui.add_space(6.0);
                         }
 
-                        // ── Full-Height 2×2 Eisenhower Matrix Grid (clean, zero bottom clutter!) ──
+                        // ── Full-Height 2×2 Eisenhower Matrix Grid (with live cross-quadrant drag & drop!) ──
+                        let q_ptr = wctx.input(|i| i.pointer.hover_pos());
+                        let q_released = !wctx.input(|i| i.pointer.primary_down());
+                        let mut dropped_quad: Option<(String, TaskQuadrant)> = None;
+
                         let sp_y = ui.spacing().item_spacing.y;
                         let grid_h = (ui.available_height() - 2.0).max(180.0);
                         let row_h = ((grid_h - 6.0 - sp_y) * 0.5).max(84.0);
@@ -409,7 +415,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                         .cloned()
                                         .collect();
 
-                                    egui::Frame::NONE
+                                    let cell_frame = egui::Frame::NONE
                                         .fill(card_fill)
                                         .stroke(Stroke::new(
                                             if is_target { 1.4_f32 } else { 1.0_f32 },
@@ -512,6 +518,10 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                     } else {
                                                         ui.spacing_mut().item_spacing.y = 4.0;
                                                         for t in tasks {
+                                                            let is_dragging = app
+                                                                .quadrant_widget_drag_task_id
+                                                                .as_deref()
+                                                                == Some(t.id.as_str());
                                                             let row_resp = ui
                                                                 .horizontal_top(|ui| {
                                                                     if circular_checkbox(
@@ -522,7 +532,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                         15.5 * scale,
                                                                     ) {
                                                                         app.toggle_task_complete(
-                                                                            &t.id, 3,
+                                                                            &t.id, 5,
                                                                         );
                                                                     }
                                                                     let mut rt = RichText::new(
@@ -531,19 +541,52 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                     .size(discrete_font_size(
                                                                         11.5 * scale,
                                                                     ))
-                                                                    .color(p.text);
+                                                                    .color(if is_dragging {
+                                                                        q_col
+                                                                    } else {
+                                                                        p.text
+                                                                    });
                                                                     if t.is_overdue(today) {
                                                                         rt = rt.color(p.danger);
                                                                     }
-                                                                    ui.add(
-                                                                        egui::Label::new(rt)
-                                                                            .wrap()
-                                                                            .sense(Sense::click()),
-                                                                    )
+                                                                    let lbl = ui
+                                                                        .add(
+                                                                            egui::Label::new(rt)
+                                                                                .wrap()
+                                                                                .sense(
+                                                                                    Sense::click_and_drag(),
+                                                                                ),
+                                                                        )
+                                                                        .on_hover_text(i18n.pick(
+                                                                            "点击在主窗编辑，拖拽可跨象限移动",
+                                                                            "Click to edit in main window; drag to move quadrant",
+                                                                        ));
+                                                                    if lbl.drag_started_by(
+                                                                        egui::PointerButton::Primary,
+                                                                    ) {
+                                                                        app.quadrant_widget_drag_task_id =
+                                                                            Some(t.id.clone());
+                                                                    } else if lbl.clicked() {
+                                                                        app.open_task_in_main(
+                                                                            ctx, &t.id,
+                                                                        );
+                                                                    }
+                                                                    lbl
                                                                 })
                                                                 .inner;
 
                                                             row_resp.context_menu(|ui| {
+                                                                if ui
+                                                                    .button(i18n.pick(
+                                                                        "在主窗编辑",
+                                                                        "Edit in Main",
+                                                                    ))
+                                                                    .clicked()
+                                                                {
+                                                                    app.open_task_in_main(ctx, &t.id);
+                                                                    ui.close_menu();
+                                                                }
+                                                                ui.separator();
                                                                 ui.label(
                                                                     RichText::new(i18n.pick(
                                                                         "移动到象限（同步 Google）",
@@ -585,17 +628,9 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                     )
                                                                     .clicked()
                                                                 {
-                                                                    app.cache
-                                                                        .delete_task(&t.id, crate::platform::has_saved_tokens());
-                                                                    if app
-                                                                        .edit_draft
-                                                                        .as_ref()
-                                                                        .is_some_and(|d| d.task_id == t.id)
-                                                                    {
-                                                                        app.edit_draft = None;
-                                                                    }
-                                                                    app.save_cache();
-                                                                    app.trigger_sync();
+                                                                    app.delete_task_with_undo(
+                                                                        &t.id, 8,
+                                                                    );
                                                                     ui.close_menu();
                                                                 }
                                                             });
@@ -603,10 +638,71 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                     }
                                                 });
                                         });
+
+                                    // Highlight target quadrant while dragging a task across quadrants
+                                    let cell_rect = cell_frame.response.rect;
+                                    if let Some(drag_id) = app.quadrant_widget_drag_task_id.as_deref() {
+                                        if q_ptr.is_some_and(|pos| cell_rect.contains(pos)) {
+                                            cols[ci].painter().rect(
+                                                cell_rect.shrink(0.5),
+                                                CornerRadius::same(11),
+                                                Palette::with_alpha(q_col, 0.12),
+                                                Stroke::new(1.8_f32, q_col),
+                                                StrokeKind::Inside,
+                                            );
+                                            if q_released {
+                                                dropped_quad = Some((drag_id.to_string(), q));
+                                            }
+                                        }
+                                    }
                                 }
                             });
                             if ri == 0 {
                                 ui.add_space(6.0);
+                            }
+                        }
+
+                        // Resolve drop or render floating drag preview ghost pill
+                        if let Some((tid, target_q)) = dropped_quad {
+                            app.cache.set_task_quadrant(
+                                &tid,
+                                target_q,
+                                crate::platform::has_saved_tokens(),
+                            );
+                            app.save_cache();
+                            app.trigger_sync();
+                            ctx.request_repaint();
+                            app.quadrant_widget_drag_task_id = None;
+                        } else if q_released && app.quadrant_widget_drag_task_id.is_some() {
+                            app.quadrant_widget_drag_task_id = None;
+                        } else if let (Some(drag_id), Some(pos)) =
+                            (app.quadrant_widget_drag_task_id.as_deref(), q_ptr)
+                        {
+                            if let Some(t) = app.cache.tasks.iter().find(|x| x.id == drag_id) {
+                                wctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                                let title: String = t.title.chars().take(16).collect();
+                                let painter = wctx.layer_painter(egui::LayerId::new(
+                                    Order::Tooltip,
+                                    egui::Id::new("qwidget_drag_ghost"),
+                                ));
+                                let galley = painter.layout_no_wrap(
+                                    title,
+                                    egui::FontId::proportional(11.0),
+                                    Color32::WHITE,
+                                );
+                                let box_r = Rect::from_min_size(
+                                    Pos2::new(pos.x + 10.0, pos.y - 12.0),
+                                    Vec2::new(galley.size().x + 16.0, 22.0),
+                                );
+                                painter.rect_filled(box_r, CornerRadius::same(7), p.accent);
+                                painter.galley(
+                                    Pos2::new(
+                                        box_r.left() + 8.0,
+                                        box_r.center().y - galley.size().y * 0.5,
+                                    ),
+                                    galley,
+                                    Color32::WHITE,
+                                );
                             }
                         }
                     });
@@ -849,7 +945,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                     peer_title,
                     app.widget_snap_enabled,
                     app.config.quadrant_widget.locked,
-                    drag_trigger,
+                    drag_trigger && app.quadrant_widget_drag_task_id.is_none(),
                     &mut app.quadrant_drag_anchor,
                 );
                 app.quadrant_snap_feedback = snap_fb;
