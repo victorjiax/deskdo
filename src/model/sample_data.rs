@@ -365,6 +365,7 @@ pub fn build_demo_data() -> CachedData {
         calendars,
         events,
         ics_events: Vec::new(),
+        deleted_event_ids: HashMap::new(),
         pomodoro_history: Vec::new(),
         habits,
         local_priorities,

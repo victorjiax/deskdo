@@ -232,7 +232,12 @@ pub struct DeskDoApp {
     pub quadrant_snap_feedback: platform::SnapFeedback,
     pub widget_hud_until: Option<Instant>,
     pub quadrant_hud_until: Option<Instant>,
-    pub applied_main_theme: Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
+    pub applied_main_theme: Option<(
+        crate::config::ThemePreset,
+        crate::config::AccentPreset,
+        bool,
+        crate::config::WindowBackdrop,
+    )>,
     pub applied_widget_theme:
         Option<(crate::config::ThemePreset, crate::config::AccentPreset, bool)>,
     pub applied_quadrant_theme:
@@ -295,6 +300,14 @@ impl DeskDoApp {
         #[allow(unused_mut)]
         let mut config = store.load_config();
         let _ = fallback_notice.as_deref();
+        // Migrate any legacy plaintext DAV password out of config.json into OS Credential Manager (DPAPI),
+        // or hydrate runtime memory from Credential Manager (never persisted back to plaintext JSON).
+        if !config.dav.password.is_empty() {
+            let _ = platform::save_dav_password(&config.dav.password);
+            let _ = store.save_config(&config);
+        } else if let Ok(Some(saved_pw)) = platform::load_dav_password() {
+            config.dav.password = saved_pw;
+        }
         #[cfg(windows)]
         {
             config.start_with_windows = platform::is_autostart_enabled();
@@ -339,6 +352,7 @@ impl DeskDoApp {
         let sanitize_boot_pos = |pos: [f32; 2], size: [f32; 2], fallback_offset_x: f32| -> [f32; 2] {
             let (wx, wy, ww, wh) =
                 platform::primary_work_area_logical().unwrap_or((0.0, 0.0, 1280.0, 760.0));
+            let primary_rect = (wx, wy, wx + ww, wy + wh);
             let invalid = !pos[0].is_finite()
                 || !pos[1].is_finite()
                 || pos[0] <= -10_000.0
@@ -350,14 +364,12 @@ impl DeskDoApp {
                 let y = (wy + 32.0).min((wy + wh - size[1]).max(wy + 16.0));
                 [x, y]
             } else {
-                // Keep within vertical visible bounds if on the primary monitor
-                let mut x = pos[0];
-                let mut y = pos[1];
-                if x >= wx - 40.0 && x <= wx + ww + 40.0 {
-                    x = x.clamp(wx + 8.0, (wx + ww - 96.0).max(wx + 8.0));
-                    y = y.clamp(wy + 8.0, (wy + wh - 64.0).max(wy + 8.0));
-                }
-                [x, y]
+                platform::clamp_widget_pos_to_screen(
+                    pos,
+                    size,
+                    platform::virtual_desktop_bounds_logical(),
+                    primary_rect,
+                )
             }
         };
         let widget_boot_size = config.widget.size;
@@ -1144,11 +1156,15 @@ impl DeskDoApp {
     }
 
     fn build_local_api_snapshot(&self) -> crate::local_api::LocalApiSnapshot {
+        let today = Local::now().date_naive();
+        let is_zh = self.i18n().is_zh();
         crate::local_api::LocalApiSnapshot {
             version: env!("CARGO_PKG_VERSION").to_string(),
             task_lists: self.cache.task_lists.clone(),
             tasks: self.cache.tasks.clone(),
             events: self.cache.all_events().cloned().collect(),
+            habits: self.cache.habits.clone(),
+            weekly_markdown: self.cache.export_weekly_markdown(today, is_zh),
             pomodoro_running: self.pomodoro.running,
             pomodoro_remaining_secs: self.pomodoro.remaining_secs,
             pomodoro_task_title: self.pomodoro.task_title.clone(),
@@ -1201,6 +1217,58 @@ impl DeskDoApp {
                         changed = true;
                     }
                 }
+                crate::local_api::LocalApiCommand::AddEvent {
+                    summary,
+                    date,
+                    start_time,
+                    end_time,
+                    description,
+                } => {
+                    let ev_date =
+                        NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").unwrap_or(today);
+                    let st = start_time
+                        .as_deref()
+                        .and_then(|s| NaiveTime::parse_from_str(s.trim(), "%H:%M").ok());
+                    let et = end_time
+                        .as_deref()
+                        .and_then(|s| NaiveTime::parse_from_str(s.trim(), "%H:%M").ok())
+                        .or_else(|| st.map(|t| t + chrono::Duration::hours(1)));
+                    let all_day = st.is_none();
+                    let cal_id = self
+                        .cache
+                        .calendars
+                        .iter()
+                        .find(|c| c.primary)
+                        .or_else(|| self.cache.calendars.first())
+                        .map(|c| c.id.clone())
+                        .unwrap_or_else(|| "local_calendar".to_string());
+                    self.cache.add_calendar_event(
+                        cal_id,
+                        summary.clone(),
+                        description,
+                        ev_date,
+                        st,
+                        et,
+                        all_day,
+                        enqueue,
+                    );
+                    changed = true;
+                    let msg = if self.i18n().is_zh() {
+                        format!("本地 API 已创建日程：{summary}")
+                    } else {
+                        format!("Created event via Local API: {summary}")
+                    };
+                    self.set_banner(msg);
+                }
+                crate::local_api::LocalApiCommand::ToggleHabit { habit_id, date } => {
+                    let d = date
+                        .as_deref()
+                        .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+                        .unwrap_or(today);
+                    if self.cache.toggle_habit_on_date(&habit_id, d).is_some() {
+                        changed = true;
+                    }
+                }
                 crate::local_api::LocalApiCommand::StartPomodoro { task_id } => {
                     if let Some(tid) = task_id {
                         if let Some(t) = self.cache.tasks.iter().find(|t| t.id == tid) {
@@ -1228,7 +1296,7 @@ impl DeskDoApp {
         self.push_local_api_snapshot();
     }
 
-    /// Exports tasks/events/timesheet into `<data_dir>/exports/` in standard formats (`todo_txt`, `csv`, `ics`, `weekly_md`).
+    /// Exports tasks/events/timesheet/full backup into `<data_dir>/exports/`.
     pub fn export_interop_file(&mut self, kind: &str) {
         let export_dir = self.store.data_dir().join("exports");
         if let Err(e) = std::fs::create_dir_all(&export_dir) {
@@ -1255,6 +1323,14 @@ impl DeskDoApp {
                 format!("deskdo_weekly_{stamp}.md"),
                 self.cache.export_weekly_markdown(today, is_zh),
             ),
+            "full_backup" => match crate::interop::export_full_backup_json(&self.config, &self.cache)
+            {
+                Ok(json) => (format!("deskdo_backup_{stamp}.json"), json),
+                Err(e) => {
+                    self.set_banner(format!("生成快照失败：{e}"));
+                    return;
+                }
+            },
             _ => return,
         };
         let path = export_dir.join(&fname);
@@ -1272,7 +1348,7 @@ impl DeskDoApp {
         }
     }
 
-    /// Imports tasks or events from a user-selected `todo.txt`, `.csv`, or `.ics` file.
+    /// Imports tasks, events, or restores a complete DeskDo backup snapshot from disk.
     pub fn import_interop_file(&mut self, kind: &str, path: &std::path::Path) {
         let Ok(raw) = std::fs::read_to_string(path) else {
             self.set_banner(
@@ -1282,6 +1358,34 @@ impl DeskDoApp {
             );
             return;
         };
+        if kind == "full_backup" {
+            match crate::interop::parse_full_backup_json(&raw) {
+                Ok(mut snap) => {
+                    // Preserve runtime DAV password from Credential Manager since backups never contain plaintext secrets
+                    if snap.config.dav.password.is_empty() {
+                        snap.config.dav.password = self.config.dav.password.clone();
+                    }
+                    self.config = snap.config;
+                    self.cache = snap.cache;
+                    self.applied_main_theme = None;
+                    self.applied_main_opacity = None;
+                    self.applied_ui_zoom = None;
+                    self.save_config();
+                    self.save_cache();
+                    self.sync_tray_tooltip();
+                    self.set_banner(
+                        self.i18n()
+                            .pick(
+                                "已完整恢复 DeskDo 便携快照（配置 + 清单 + 任务 + 习惯 + 日程）",
+                                "Restored full DeskDo backup snapshot",
+                            )
+                            .to_string(),
+                    );
+                }
+                Err(e) => self.set_banner(e),
+            }
+            return;
+        }
         let enqueue = platform::has_saved_tokens();
         let count = match kind {
             "todo_txt" => crate::interop::import_todo_txt(&mut self.cache, &raw, enqueue),
@@ -1836,6 +1940,9 @@ impl DeskDoApp {
                     }
                     if let Some(habits) = outcome.merged_habits {
                         self.cache.habits = habits;
+                    }
+                    if let Some(tombstones) = outcome.merged_deleted_event_ids {
+                        self.cache.deleted_event_ids = tombstones;
                     }
                     if !outcome.caldav_events.is_empty() {
                         self.cache
@@ -2550,12 +2657,21 @@ impl eframe::App for DeskDoApp {
         }
 
         let palette = self.palette();
-        let theme_key = (self.config.theme, self.config.accent, palette.is_dark);
+        let theme_key = (
+            self.config.theme,
+            self.config.accent,
+            palette.is_dark,
+            self.config.window_backdrop,
+        );
         if self.applied_main_theme != Some(theme_key) {
             palette.apply_to_ctx(ctx);
             let _ = platform::apply_main_window_chrome(
                 palette.is_dark,
                 (palette.bg.r(), palette.bg.g(), palette.bg.b()),
+            );
+            let _ = platform::apply_main_window_backdrop(
+                self.config.window_backdrop.dwm_mode(),
+                palette.is_dark,
             );
             self.mini_pomodoro_style_applied = false;
             self.applied_main_theme = Some(theme_key);

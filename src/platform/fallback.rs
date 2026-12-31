@@ -221,3 +221,49 @@ pub fn pick_open_file_path(
     None
 }
 
+fn dav_secret_path() -> PathBuf {
+    LocalStore::default_dir().join("dav_secret.key")
+}
+
+pub fn save_dav_password(password: &str) -> Result<(), String> {
+    let path = dav_secret_path();
+    if password.is_empty() {
+        return delete_dav_password();
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(&path, password.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn load_dav_password() -> Result<Option<String>, String> {
+    let path = dav_secret_path();
+    if !path.exists() {
+        return Ok(None);
+    }
+    fs::read_to_string(&path).map(Some).map_err(|e| e.to_string())
+}
+
+pub fn delete_dav_password() -> Result<(), String> {
+    let path = dav_secret_path();
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn virtual_desktop_bounds_logical() -> Option<(f32, f32, f32, f32)> {
+    Some((0.0, 0.0, 1280.0, 760.0))
+}
+
+pub fn apply_main_window_backdrop(_mode: u8, _is_dark: bool) -> bool {
+    false
+}
+
+

@@ -180,7 +180,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         .clicked()
                     {
                         app.show_and_focus_main(ctx);
-                        ui.close_menu();
+                        ui.close();
                     }
                     ui.menu_button(i18n.pick("视图模式（月 / 周 / 天）", "View Mode"), |ui| {
                         for (mode, lbl) in [
@@ -194,7 +194,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             {
                                 app.config.widget.view_mode = mode;
                                 app.save_config();
-                                ui.close_menu();
+                                ui.close();
                             }
                         }
                     });
@@ -207,7 +207,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         app.config.widget.locked = !app.config.widget.locked;
                         app.widget_style_applied = false;
                         app.save_config();
-                        ui.close_menu();
+                        ui.close();
                     }
                     let bar_lbl = if app.config.widget.hide_top_bar {
                         i18n.pick("显示顶栏", "Show Top Bar")
@@ -217,7 +217,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                     if ui.button(bar_lbl).clicked() {
                         app.config.widget.hide_top_bar = !app.config.widget.hide_top_bar;
                         app.save_config();
-                        ui.close_menu();
+                        ui.close();
                     }
                     let hover_lbl = if app.config.widget.hover_reveal_top_bar {
                         i18n.pick("关闭悬停显隐顶栏", "Disable Hover-Reveal Top Bar")
@@ -228,7 +228,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                         app.config.widget.hover_reveal_top_bar =
                             !app.config.widget.hover_reveal_top_bar;
                         app.save_config();
-                        ui.close_menu();
+                        ui.close();
                     }
                     ui.separator();
                     ui.menu_button(i18n.pick("切换主题", "Switch Theme"), |ui| {
@@ -239,13 +239,13 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                             {
                                 app.config.theme = preset;
                                 app.save_config();
-                                ui.close_menu();
+                                ui.close();
                             }
                         }
                     });
                     if ui.button(i18n.sync_now()).clicked() {
                         app.trigger_all_syncs();
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
 
@@ -1233,15 +1233,39 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         .into_iter()
                                         .cloned()
                                         .collect();
+                                    let mut done_for_day: Vec<_> = app
+                                        .cache
+                                        .tasks
+                                        .iter()
+                                        .filter(|t| {
+                                            t.parent_id.is_none()
+                                                && crate::ui::quadrant_widget::is_task_completed_today(
+                                                    t, sel,
+                                                )
+                                        })
+                                        .cloned()
+                                        .collect();
+                                    done_for_day.sort_by(|a, b| {
+                                        b.completed_at
+                                            .cmp(&a.completed_at)
+                                            .then_with(|| a.title.cmp(&b.title))
+                                    });
 
-                                    if widget_tasks.is_empty() {
+                                    if widget_tasks.is_empty() && done_for_day.is_empty() {
                                         ui.label(
                                             RichText::new(i18n.pick("暂无待办", "All clear"))
-                                                .size(discrete_font_size(11.5 * scale))
+                                                .size(discrete_font_size(12.0 * scale))
                                                 .color(p.muted),
                                         );
                                     } else {
                                         ui.spacing_mut().item_spacing.y = 5.0;
+                                        if widget_tasks.is_empty() {
+                                            ui.label(
+                                                RichText::new(i18n.pick("待办已清空", "All caught up"))
+                                                    .size(discrete_font_size(12.0 * scale))
+                                                    .color(Palette::with_alpha(p.muted, 0.65)),
+                                            );
+                                        }
                                         for t in widget_tasks {
                                             let row_resp = ui
                                                 .horizontal_top(|ui| {
@@ -1258,7 +1282,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                     ui.vertical(|ui| {
                                                         ui.spacing_mut().item_spacing.y = 2.0;
                                                         let mut rt = RichText::new(&t.title)
-                                                            .size(discrete_font_size(12.0 * scale))
+                                                            .size(discrete_font_size(12.5 * scale))
                                                             .color(p.text);
                                                         if t.is_overdue(today) {
                                                             rt = rt.color(p.danger);
@@ -1313,7 +1337,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                     .clicked()
                                                 {
                                                     app.open_task_in_main(ctx, &t.id);
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                                 if ui
                                                     .button(
@@ -1323,9 +1347,77 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                     .clicked()
                                                 {
                                                     app.delete_task_with_undo(&t.id, 8);
-                                                    ui.close_menu();
+                                                    ui.close();
                                                 }
                                             });
+                                        }
+
+                                        if !done_for_day.is_empty() {
+                                            ui.add_space(5.0);
+                                            let (div_r, _) = ui.allocate_exact_size(
+                                                Vec2::new(ui.available_width(), 1.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().line_segment(
+                                                [div_r.left_center(), div_r.right_center()],
+                                                Stroke::new(
+                                                    1.0_f32,
+                                                    Palette::with_alpha(p.border, 0.72),
+                                                ),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.label(
+                                                RichText::new(if is_zh {
+                                                    format!(
+                                                        "{} · {}",
+                                                        if sel == today { "今日已完成" } else { "当日已完成" },
+                                                        done_for_day.len()
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{} · {}",
+                                                        if sel == today { "Done today" } else { "Completed" },
+                                                        done_for_day.len()
+                                                    )
+                                                })
+                                                .size(discrete_font_size(11.0 * scale))
+                                                .color(Palette::with_alpha(p.muted, 0.85)),
+                                            );
+                                            for t in done_for_day {
+                                                ui.horizontal_top(|ui| {
+                                                    if circular_checkbox(
+                                                        ui,
+                                                        true,
+                                                        p.accent,
+                                                        p.accent,
+                                                        16.0 * scale,
+                                                    ) {
+                                                        app.toggle_task_complete(&t.id, 5);
+                                                    }
+                                                    let lbl = ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                RichText::new(&t.title)
+                                                                    .size(discrete_font_size(
+                                                                        12.0 * scale,
+                                                                    ))
+                                                                    .strikethrough()
+                                                                    .color(Palette::with_alpha(
+                                                                        p.muted, 0.78,
+                                                                    )),
+                                                            )
+                                                            .wrap()
+                                                            .sense(Sense::click()),
+                                                        )
+                                                        .on_hover_text(i18n.pick(
+                                                            "点击左侧勾选框可还原；点击标题在主窗查看",
+                                                            "Click checkbox to restore; click title to open in main window",
+                                                        ));
+                                                    if lbl.clicked() {
+                                                        app.open_task_in_main(ctx, &t.id);
+                                                    }
+                                                });
+                                            }
                                         }
                                     }
                                 }

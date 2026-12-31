@@ -654,3 +654,67 @@ pub fn pick_open_file_path(
     None
 }
 
+/// Returns the combined multi-monitor virtual desktop bounding box `(left, top, right, bottom)`
+/// in logical coordinates so widgets on secondary monitors are preserved, while widgets orphaned
+/// by a disconnected external monitor can be clamped cleanly back onto a visible display.
+pub fn virtual_desktop_bounds_logical() -> Option<(f32, f32, f32, f32)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if vw <= 0 || vh <= 0 {
+            return None;
+        }
+        let dpi = GetDpiForSystem();
+        let scale = if dpi >= 72 { dpi as f32 / 96.0 } else { 1.0 };
+        Some((
+            vx as f32 / scale,
+            vy as f32 / scale,
+            (vx + vw) as f32 / scale,
+            (vy + vh) as f32 / scale,
+        ))
+    }
+}
+
+/// Applies native Windows 11 22H2+ DWM system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE = 38`)
+/// to the main DeskDo window (0 KB heap RAM; silently no-ops on Windows 10 / older builds).
+/// `mode`: `0` = Standard solid, `1` = Mica (`DWMSBT_MAINWINDOW`), `2` = Acrylic (`DWMSBT_TRANSIENTWINDOW`).
+pub fn apply_main_window_backdrop(mode: u8, is_dark: bool) -> bool {
+    if super::tray::is_main_window_cloaked() {
+        return false;
+    }
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+    // DWMSBT_NONE = 1, DWMSBT_MAINWINDOW (Mica) = 2, DWMSBT_TRANSIENTWINDOW (Acrylic) = 3
+    let backdrop: i32 = match mode {
+        1 => 2,
+        2 => 3,
+        _ => 1,
+    };
+    unsafe {
+        let hwnd = find_widget_hwnd(MAIN_WINDOW_TITLE);
+        if hwnd.is_null() {
+            return false;
+        }
+        let dark_val: i32 = if is_dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark_val as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let hr = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&backdrop as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        hr == 0
+    }
+}
+
+

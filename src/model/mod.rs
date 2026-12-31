@@ -557,6 +557,8 @@ pub struct CachedData {
     pub calendars: Vec<CalendarInfo>,
     pub events: Vec<CalendarEvent>,
     pub ics_events: Vec<CalendarEvent>,
+    #[serde(default)]
+    pub deleted_event_ids: HashMap<String, DateTime<Utc>>,
     pub pomodoro_history: Vec<PomodoroRecord>,
     pub habits: Vec<HabitItem>,
     pub local_priorities: HashMap<String, TaskPriority>,

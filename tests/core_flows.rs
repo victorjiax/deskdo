@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.6.0
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.6.0");
+    // 1. Version incremented cleanly to 0.7.0
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.0");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -1437,6 +1437,7 @@ fn e2e_v060_habits_interop_dav_and_local_mcp_api() {
         tasks: vec![],
         events: vec![],
         habits: vec![],
+        deleted_event_ids: Default::default(),
     };
     let merged = merge_webdav_snapshot(&cache, &remote);
     assert_eq!(merged.habits.len(), 1);
@@ -1454,10 +1455,12 @@ END:VCALENDAR</cal:calendar-data></d:prop></d:propstat></d:response></d:multista
 
     // 4. Localhost REST API & MCP JSON-RPC 2.0
     let snap = Arc::new(RwLock::new(LocalApiSnapshot {
-        version: "0.6.0".into(),
+        version: "0.7.0".into(),
         task_lists: cache.task_lists.clone(),
         tasks: cache.tasks.clone(),
         events: cache.events.clone(),
+        habits: cache.habits.clone(),
+        weekly_markdown: md.clone(),
         pomodoro_running: false,
         pomodoro_remaining_secs: 1500,
         pomodoro_task_title: None,
@@ -1493,6 +1496,239 @@ END:VCALENDAR</cal:calendar-data></d:prop></d:propstat></d:response></d:multista
         other => panic!("unexpected command: {other:?}"),
     }
 }
+
+#[test]
+fn e2e_v070_security_clamping_tombstones_backup_postpone_and_mcp() {
+    use chrono::{Duration, Local, Utc};
+    use deskdo::config::{AppConfig, TaskGroupMode, WindowBackdrop};
+    use deskdo::dav::{merge_webdav_snapshot, WebDavSnapshot};
+    use deskdo::interop::{export_full_backup_json, parse_full_backup_json};
+    use deskdo::local_api::{handle_http_request, LocalApiCommand, LocalApiSnapshot};
+    use deskdo::model::{CachedData, CalendarEvent};
+    use deskdo::platform::clamp_widget_pos_to_screen;
+    use std::collections::HashMap;
+    use std::sync::{Arc, RwLock};
+
+    let today = Local::now().date_naive();
+    let tomorrow = today + Duration::days(1);
+
+    // 1. P0.1: DavConfig::password must NEVER serialize to plaintext JSON, yet deserializes legacy configs
+    let mut cfg = AppConfig::default();
+    cfg.dav.enabled = true;
+    cfg.dav.username = "alice@example.com".into();
+    cfg.dav.password = "super-secret-dav-pass".into();
+    cfg.window_backdrop = WindowBackdrop::Mica;
+    cfg.task_group_mode = TaskGroupMode::Priority;
+    cfg.detail_drawer_width = 380.0;
+    let cfg_json = serde_json::to_string(&cfg).expect("config serializes");
+    assert!(
+        !cfg_json.contains("super-secret-dav-pass"),
+        "DAV password must never appear in serialized config.json"
+    );
+    let legacy_dav_cfg: AppConfig =
+        serde_json::from_str(r#"{"dav":{"enabled":true,"password":"legacy-plaintext-password"}}"#)
+            .expect("legacy config with plaintext password must still deserialize for one-time migration");
+    assert_eq!(legacy_dav_cfg.dav.password, "legacy-plaintext-password");
+
+    // 2. P0.4: Multi-monitor virtual desktop clamping preserves secondary monitors & rescues offscreen widgets
+    let primary = (0.0, 0.0, 1920.0, 1080.0);
+    let dual_bounds = Some((-1920.0, 0.0, 1920.0, 1080.0));
+    assert_eq!(
+        clamp_widget_pos_to_screen([-800.0, 120.0], [380.0, 440.0], dual_bounds, primary),
+        [-800.0, 120.0]
+    );
+    let rescued = clamp_widget_pos_to_screen([2600.0, 1400.0], [400.0, 500.0], Some(primary), primary);
+    assert!(rescued[0] >= 0.0 && rescued[0] <= 1920.0 - 400.0);
+    assert!(rescued[1] >= 0.0 && rescued[1] <= 1080.0 - 500.0);
+
+    // 3. P0.5: WebDAV event deletion tombstones prevent resurrection + prune >30d tombstones & deleted tasks
+    let mut cache = CachedData::default();
+    let list_id = cache.ensure_default_list();
+    let ev_deleted = CalendarEvent {
+        id: "ev-to-delete".into(),
+        calendar_id: "local".into(),
+        summary: "已删会议".into(),
+        description: None,
+        location: None,
+        html_link: None,
+        color_hex: "#10B981".into(),
+        all_day: false,
+        start_date: today,
+        end_date: today,
+        start_time: NaiveTime::from_hms_opt(10, 0, 0),
+        end_time: NaiveTime::from_hms_opt(11, 0, 0),
+        start_rfc3339: None,
+        end_rfc3339: None,
+    };
+    cache.events.push(ev_deleted.clone());
+    assert!(cache.delete_calendar_event("ev-to-delete", false));
+    assert!(cache.deleted_event_ids.contains_key("ev-to-delete"));
+    // Insert an ancient 45-day-old tombstone that must be pruned
+    cache
+        .deleted_event_ids
+        .insert("ev-ancient".into(), Utc::now() - Duration::days(45));
+    let mut old_deleted_task = cache.add_task(
+        list_id.clone(),
+        "45天前删除的旧任务".into(),
+        None,
+        None,
+        None,
+        TaskPriority::Low,
+        None,
+        false,
+    );
+    old_deleted_task.deleted = true;
+    old_deleted_task.updated_at = Utc::now() - Duration::days(45);
+    if let Some(slot) = cache.tasks.iter_mut().find(|t| t.id == old_deleted_task.id) {
+        *slot = old_deleted_task.clone();
+    }
+
+    let remote_with_resurrect = WebDavSnapshot {
+        version: 1,
+        updated_at: Utc::now(),
+        task_lists: vec![],
+        tasks: vec![],
+        events: vec![ev_deleted],
+        habits: vec![],
+        deleted_event_ids: HashMap::new(),
+    };
+    let merged = merge_webdav_snapshot(&cache, &remote_with_resurrect);
+    assert!(
+        !merged.events.iter().any(|e| e.id == "ev-to-delete"),
+        "Deleted event must not resurrect from remote snapshot"
+    );
+    assert!(merged.deleted_event_ids.contains_key("ev-to-delete"));
+    assert!(!merged.deleted_event_ids.contains_key("ev-ancient"));
+    assert!(!merged.tasks.iter().any(|t| t.id == old_deleted_task.id));
+
+    // 4. P2.1: Postpone unfinished today tasks to tomorrow (completed tasks stay on today)
+    let active_today = cache.add_task(
+        list_id.clone(),
+        "今天未完成任务".into(),
+        None,
+        Some(today),
+        None,
+        TaskPriority::High,
+        None,
+        false,
+    );
+    let done_today = cache.add_task(
+        list_id.clone(),
+        "今天已完成任务".into(),
+        None,
+        Some(today),
+        None,
+        TaskPriority::Medium,
+        None,
+        false,
+    );
+    assert!(cache.set_task_status(&done_today.id, TaskStatus::Completed, false).is_some());
+    assert_eq!(cache.postpone_unfinished_today_to_tomorrow(today, false), 1);
+    assert_eq!(
+        cache.tasks.iter().find(|t| t.id == active_today.id).unwrap().due_date,
+        Some(tomorrow)
+    );
+    assert_eq!(
+        cache.tasks.iter().find(|t| t.id == done_today.id).unwrap().due_date,
+        Some(today)
+    );
+
+    // 5. P2.2: Single-file portable FullBackupSnapshot roundtrip (strips plaintext DAV secret)
+    let habit = cache
+        .add_habit("拉伸 10 分钟".into(), "#0EA5E9".into())
+        .expect("habit created");
+    let backup_json = export_full_backup_json(&cfg, &cache).expect("export backup");
+    assert!(!backup_json.contains("super-secret-dav-pass"));
+    let restored = parse_full_backup_json(&backup_json).expect("parse backup");
+    assert_eq!(restored.config.window_backdrop, WindowBackdrop::Mica);
+    assert_eq!(restored.config.task_group_mode, TaskGroupMode::Priority);
+    assert!((restored.config.detail_drawer_width - 380.0).abs() < 0.01);
+    assert_eq!(restored.cache.habits.len(), 1);
+    assert!(restored.config.dav.password.is_empty());
+
+    // 6. P2.3: Extended Local REST API & MCP JSON-RPC 2.0 (events, habits, weekly-report)
+    let md = cache.export_weekly_markdown(today, true);
+    let snap = Arc::new(RwLock::new(LocalApiSnapshot {
+        version: "0.7.0".into(),
+        task_lists: cache.task_lists.clone(),
+        tasks: cache.tasks.clone(),
+        events: cache.events.clone(),
+        habits: cache.habits.clone(),
+        weekly_markdown: md,
+        pomodoro_running: false,
+        pomodoro_remaining_secs: 1500,
+        pomodoro_task_title: None,
+    }));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+
+    let (st_habits, body_habits) = handle_http_request(
+        "GET /api/v1/habits HTTP/1.1\r\nAuthorization: Bearer tok7\r\n\r\n",
+        "tok7",
+        &snap,
+        &tx,
+        &repaint,
+    );
+    assert_eq!(st_habits, "200 OK");
+    assert!(body_habits.contains("拉伸 10 分钟"));
+
+    let (st_report, body_report) = handle_http_request(
+        "GET /api/v1/weekly-report HTTP/1.1\r\nAuthorization: Bearer tok7\r\n\r\n",
+        "tok7",
+        &snap,
+        &tx,
+        &repaint,
+    );
+    assert_eq!(st_report, "200 OK");
+    assert!(body_report.contains("markdown"));
+
+    let rest_add_ev = format!(
+        "POST /api/v1/events HTTP/1.1\r\nAuthorization: Bearer tok7\r\n\r\n{{\"summary\":\"发布评审\",\"date\":\"{}\",\"start_time\":\"15:00\",\"end_time\":\"16:00\"}}",
+        today.format("%Y-%m-%d")
+    );
+    let (st_ev, _) = handle_http_request(&rest_add_ev, "tok7", &snap, &tx, &repaint);
+    assert_eq!(st_ev, "201 Created");
+    match rx.try_recv().expect("REST add_event must enqueue command") {
+        LocalApiCommand::AddEvent { summary, .. } => assert_eq!(summary, "发布评审"),
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    let rest_toggle_h = format!(
+        "POST /api/v1/habits/{}/toggle HTTP/1.1\r\nAuthorization: Bearer tok7\r\n\r\n{{}}",
+        habit.id
+    );
+    let (st_th, _) = handle_http_request(&rest_toggle_h, "tok7", &snap, &tx, &repaint);
+    assert_eq!(st_th, "200 OK");
+    match rx.try_recv().expect("REST toggle_habit must enqueue command") {
+        LocalApiCommand::ToggleHabit { habit_id, .. } => assert_eq!(habit_id, habit.id),
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    let mcp_tools = "POST /mcp HTTP/1.1\r\nAuthorization: Bearer tok7\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}";
+    let (st_list, body_list) = handle_http_request(mcp_tools, "tok7", &snap, &tx, &repaint);
+    assert_eq!(st_list, "200 OK");
+    for tool_name in [
+        "list_events",
+        "add_event",
+        "list_habits",
+        "toggle_habit",
+        "get_weekly_report",
+    ] {
+        assert!(body_list.contains(tool_name), "MCP tools/list missing {tool_name}");
+    }
+
+    let mcp_add_ev = format!(
+        "POST /mcp HTTP/1.1\r\nAuthorization: Bearer tok7\r\n\r\n{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"add_event\",\"arguments\":{{\"summary\":\"MCP 日程\",\"date\":\"{}\"}}}}}}",
+        today.format("%Y-%m-%d")
+    );
+    let (st_mev, _) = handle_http_request(&mcp_add_ev, "tok7", &snap, &tx, &repaint);
+    assert_eq!(st_mev, "200 OK");
+    match rx.try_recv().expect("MCP add_event must enqueue command") {
+        LocalApiCommand::AddEvent { summary, .. } => assert_eq!(summary, "MCP 日程"),
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
 
 
 

@@ -245,6 +245,11 @@ impl Palette {
         visuals.selection.stroke = Stroke::new(1.2_f32, self.accent);
         visuals.hyperlink_color = self.accent;
         visuals.override_text_color = Some(self.text);
+        visuals.text_alpha_from_coverage = if self.is_dark {
+            egui::epaint::AlphaFromCoverage::TwoCoverageMinusCoverageSq
+        } else {
+            egui::epaint::AlphaFromCoverage::Linear
+        };
 
         let inactive_stroke = self.border;
         let control_fill = if self.is_dark {

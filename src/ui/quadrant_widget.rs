@@ -161,7 +161,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                         .clicked()
                     {
                         app.show_and_focus_main(ctx);
-                        ui.close_menu();
+                        ui.close();
                     }
                     let lock_lbl = if app.config.quadrant_widget.locked {
                         i18n.pick("解锁位置与大小", "Unlock Position & Size")
@@ -172,7 +172,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                         app.config.quadrant_widget.locked = !app.config.quadrant_widget.locked;
                         app.quadrant_widget_style_applied = false;
                         app.save_config();
-                        ui.close_menu();
+                        ui.close();
                     }
                     let bar_lbl = if app.config.quadrant_widget.hide_top_bar {
                         i18n.pick("显示顶栏", "Show Top Bar")
@@ -183,7 +183,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                         app.config.quadrant_widget.hide_top_bar =
                             !app.config.quadrant_widget.hide_top_bar;
                         app.save_config();
-                        ui.close_menu();
+                        ui.close();
                     }
                     let hover_lbl = if app.config.quadrant_widget.hover_reveal_top_bar {
                         i18n.pick("关闭悬停显隐顶栏", "Disable Hover-Reveal Top Bar")
@@ -194,7 +194,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                         app.config.quadrant_widget.hover_reveal_top_bar =
                             !app.config.quadrant_widget.hover_reveal_top_bar;
                         app.save_config();
-                        ui.close_menu();
+                        ui.close();
                     }
                     ui.separator();
                     ui.menu_button(i18n.pick("切换主题", "Switch Theme"), |ui| {
@@ -205,13 +205,13 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                             {
                                 app.config.theme = preset;
                                 app.save_config();
-                                ui.close_menu();
+                                ui.close();
                             }
                         }
                     });
                     if ui.button(i18n.sync_now()).clicked() {
                         app.trigger_all_syncs();
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
 
@@ -618,7 +618,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                     .clicked()
                                                                 {
                                                                     app.open_task_in_main(ctx, &t.id);
-                                                                    ui.close_menu();
+                                                                    ui.close();
                                                                 }
                                                                 ui.separator();
                                                                 ui.label(
@@ -649,7 +649,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                             );
                                                                         app.save_cache();
                                                                         app.trigger_sync();
-                                                                        ui.close_menu();
+                                                                        ui.close();
                                                                     }
                                                                 }
                                                                 ui.separator();
@@ -665,7 +665,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                                                     app.delete_task_with_undo(
                                                                         &t.id, 8,
                                                                     );
-                                                                    ui.close_menu();
+                                                                    ui.close();
                                                                 }
                                                             });
                                                         }

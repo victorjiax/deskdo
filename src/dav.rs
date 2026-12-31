@@ -16,6 +16,8 @@ pub struct WebDavSnapshot {
     pub events: Vec<CalendarEvent>,
     #[serde(default)]
     pub habits: Vec<HabitItem>,
+    #[serde(default)]
+    pub deleted_event_ids: HashMap<String, DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone)]
@@ -24,14 +26,19 @@ pub struct DavSyncOutcome {
     pub merged_tasks: Option<Vec<TaskItem>>,
     pub merged_events: Option<Vec<CalendarEvent>>,
     pub merged_habits: Option<Vec<HabitItem>>,
+    pub merged_deleted_event_ids: Option<HashMap<String, DateTime<Utc>>>,
     pub caldav_events: Vec<CalendarEvent>,
     pub summary: String,
     pub synced_at: DateTime<Utc>,
 }
 
 /// Merges local and remote WebDAV snapshots using Last-Write-Wins (`updated_at`) per task/list,
-/// and union-by-date for habits so neither device loses data.
+/// union-by-date for habits, and 30-day tombstones for deleted events & archived soft-deleted tasks
+/// so deleted items never resurrect and `deskdo_sync.json` stays compact.
 pub fn merge_webdav_snapshot(local: &CachedData, remote: &WebDavSnapshot) -> WebDavSnapshot {
+    let now = Utc::now();
+    let prune_cutoff = now - chrono::Duration::days(30);
+
     let mut lists_map: HashMap<String, TaskList> = HashMap::new();
     for l in &remote.task_lists {
         lists_map.insert(l.id.clone(), l.clone());
@@ -57,13 +64,38 @@ pub fn merge_webdav_snapshot(local: &CachedData, remote: &WebDavSnapshot) -> Web
             }
         }
     }
+    // Prune ancient (>30d) soft-deleted task tombstones to keep snapshot lightweight
+    tasks_map.retain(|_, t| !t.deleted || t.updated_at >= prune_cutoff);
+
+    // Merge event deletion tombstones (keep latest timestamp, prune entries older than 30 days)
+    let mut tombstones: HashMap<String, DateTime<Utc>> = HashMap::new();
+    for (id, ts) in remote
+        .deleted_event_ids
+        .iter()
+        .chain(local.deleted_event_ids.iter())
+    {
+        if *ts >= prune_cutoff {
+            tombstones
+                .entry(id.clone())
+                .and_modify(|cur| {
+                    if *ts > *cur {
+                        *cur = *ts;
+                    }
+                })
+                .or_insert(*ts);
+        }
+    }
 
     let mut events_map: HashMap<String, CalendarEvent> = HashMap::new();
     for e in &remote.events {
-        events_map.insert(e.id.clone(), e.clone());
+        if !tombstones.contains_key(&e.id) {
+            events_map.insert(e.id.clone(), e.clone());
+        }
     }
     for e in &local.events {
-        events_map.insert(e.id.clone(), e.clone());
+        if !tombstones.contains_key(&e.id) {
+            events_map.insert(e.id.clone(), e.clone());
+        }
     }
 
     let mut habits_map: HashMap<String, HabitItem> = HashMap::new();
@@ -97,11 +129,12 @@ pub fn merge_webdav_snapshot(local: &CachedData, remote: &WebDavSnapshot) -> Web
 
     WebDavSnapshot {
         version: 1,
-        updated_at: Utc::now(),
+        updated_at: now,
         task_lists,
         tasks,
         events,
         habits,
+        deleted_event_ids: tombstones,
     }
 }
 
@@ -172,6 +205,7 @@ pub async fn sync_dav(
     let mut merged_tasks = None;
     let mut merged_events = None;
     let mut merged_habits = None;
+    let mut merged_deleted_event_ids = None;
     let mut caldav_events = Vec::new();
 
     if !is_caldav {
@@ -200,6 +234,7 @@ pub async fn sync_dav(
                 tasks: local_cache.tasks.clone(),
                 events: local_cache.events.clone(),
                 habits: local_cache.habits.clone(),
+                deleted_event_ids: local_cache.deleted_event_ids.clone(),
             }
         };
 
@@ -231,6 +266,7 @@ pub async fn sync_dav(
         merged_tasks = Some(merged.tasks);
         merged_events = Some(merged.events);
         merged_habits = Some(merged.habits);
+        merged_deleted_event_ids = Some(merged.deleted_event_ids);
     } else {
         // 2. CalDAV REPORT pull + PUT push for local calendar events
         let report_method =
@@ -310,6 +346,7 @@ pub async fn sync_dav(
         merged_tasks,
         merged_events,
         merged_habits,
+        merged_deleted_event_ids,
         caldav_events,
         summary: parts.join(" · "),
         synced_at: Utc::now(),

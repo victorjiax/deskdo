@@ -804,10 +804,11 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                             egui::TextEdit::singleline(&mut app.config.dav.password)
                                 .password(true)
                                 .desired_width(136.0)
-                                .hint_text(soft_hint(i18n.pick("应用专用密码", "App Password"), 11.5, p)),
+                                .hint_text(soft_hint(i18n.pick("应用专用密码（系统加密）", "App Password (encrypted)"), 12.0, p)),
                         )
                         .changed()
                     {
+                        let _ = crate::platform::save_dav_password(&app.config.dav.password);
                         app.save_config();
                     }
                 });
@@ -1322,6 +1323,35 @@ fn render_appearance_tab(
                     app.save_config();
                     app.sync_tray_tooltip();
                 }
+            });
+
+            setting_row(ui, i18n.pick("窗口材质", "Backdrop"), p, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                    for mode in [
+                        crate::config::WindowBackdrop::Solid,
+                        crate::config::WindowBackdrop::Mica,
+                        crate::config::WindowBackdrop::Acrylic,
+                    ] {
+                        if pill_chip(
+                            ui,
+                            mode.label(is_zh),
+                            app.config.window_backdrop == mode,
+                            p,
+                        )
+                        .on_hover_text(i18n.pick(
+                            "Win11 22H2+ 支持原生云母/亚克力材质（Win10 自动保持标准柔光）",
+                            "Native Win11 22H2+ DWM Mica/Acrylic (Win10 falls back to Solid)",
+                        ))
+                        .clicked()
+                            && app.config.window_backdrop != mode
+                        {
+                            app.config.window_backdrop = mode;
+                            app.applied_main_theme = None;
+                            app.save_config();
+                        }
+                    }
+                });
             });
 
             if toggle_switch_row(
@@ -2485,6 +2515,20 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 {
                     app.export_interop_file("weekly_md");
                 }
+                if accent_button(
+                    ui,
+                    Some(Icon::Check),
+                    i18n.pick("导出完整快照 (.json)", "Export Full Backup (.json)"),
+                    p,
+                )
+                .on_hover_text(i18n.pick(
+                    "单文件完整备份配置、任务、日程、习惯与番茄统计（不含 OAuth/WebDAV 密文凭据）",
+                    "Single-file portable backup of config, tasks, events, habits & focus stats (excludes secrets)",
+                ))
+                .clicked()
+                {
+                    app.export_interop_file("full_backup");
+                }
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -2493,7 +2537,10 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     egui::TextEdit::singleline(&mut app.interop_import_path)
                         .desired_width(250.0)
                         .hint_text(soft_hint(
-                            i18n.pick("选择或粘贴 .txt / .csv / .ics 路径", "Path to .txt / .csv / .ics"),
+                            i18n.pick(
+                                "选择或粘贴 .json / .txt / .csv / .ics 路径",
+                                "Path to .json / .txt / .csv / .ics",
+                            ),
                             12.0,
                             p,
                         )),
@@ -2508,9 +2555,9 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                 .clicked()
                 {
                     if let Some(path) = crate::platform::pick_open_file_path(
-                        i18n.pick("选择要导入的任务或日程文件", "Select file to import"),
-                        "DeskDo Import (*.txt;*.csv;*.ics)",
-                        "*.txt;*.csv;*.ics",
+                        i18n.pick("选择要导入的任务、日程或完整备份文件", "Select file to import"),
+                        "DeskDo Import (*.json;*.txt;*.csv;*.ics)",
+                        "*.json;*.txt;*.csv;*.ics",
                     ) {
                         app.interop_import_path = path.to_string_lossy().to_string();
                     }
@@ -2530,6 +2577,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                             .unwrap_or("")
                             .to_ascii_lowercase();
                         let fmt = match ext.as_str() {
+                            "json" => "full_backup",
                             "csv" => "csv",
                             "ics" => "ics",
                             _ => "todo_txt",
@@ -2541,6 +2589,28 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                if surface_button(
+                    ui,
+                    Some(Icon::Sync),
+                    i18n.pick("恢复完整快照 (.json)", "Restore Full Backup (.json)"),
+                    true,
+                    p,
+                )
+                .on_hover_text(i18n.pick(
+                    "从 deskdo_backup_*.json 一键恢复全部配置、任务、日程与习惯（自动保留本机密钥）",
+                    "Restore config, tasks, events & habits from deskdo_backup_*.json (keeps local secrets)",
+                ))
+                .clicked()
+                {
+                    if let Some(path) = crate::platform::pick_open_file_path(
+                        i18n.pick("选择 DeskDo 完整备份快照 (.json)", "Select DeskDo Full Backup (.json)"),
+                        "DeskDo Backup (*.json)",
+                        "*.json",
+                    ) {
+                        app.interop_import_path = path.to_string_lossy().to_string();
+                        app.import_interop_file("full_backup", &path);
+                    }
+                }
                 if surface_button(
                     ui,
                     Some(Icon::Plus),

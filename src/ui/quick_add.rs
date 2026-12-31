@@ -671,7 +671,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         "空格+# 选清单 · Ctrl+Enter 立即创建",
                         "Space+# pick list · Ctrl+Enter to create",
                     ))
-                    .size(11.0)
+                    .size(12.0)
                     .color(p.muted),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

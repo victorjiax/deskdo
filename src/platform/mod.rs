@@ -146,6 +146,40 @@ pub fn compute_magnetic_widget_snap(
     (best_x, best_y, snap_x_edge, snap_y_edge, snapped_other)
 }
 
+/// Ensures a saved desktop widget coordinate `(pos, size)` stays visible inside the current
+/// multi-monitor virtual desktop; if an external display was unplugged and the widget would now
+/// be off-screen, clamps it cleanly back into the primary work area.
+pub fn clamp_widget_pos_to_screen(
+    pos: [f32; 2],
+    size: [f32; 2],
+    virtual_bounds: Option<(f32, f32, f32, f32)>,
+    primary_area: (f32, f32, f32, f32),
+) -> [f32; 2] {
+    let (pl, pt, pr, pb) = primary_area;
+    let w = size[0].max(200.0);
+    let h = size[1].max(200.0);
+    let (vl, vt, vr, vb) = virtual_bounds.unwrap_or(primary_area);
+    let margin = 48.0;
+
+    let x_ok = pos[0].is_finite() && (pos[0] + w > vl + margin) && (pos[0] < vr - margin);
+    let y_ok = pos[1].is_finite() && (pos[1] + h > vt + margin) && (pos[1] < vb - margin);
+    if x_ok && y_ok {
+        return pos;
+    }
+
+    let safe_x = if pos[0].is_finite() {
+        pos[0].clamp(pl + 12.0, (pr - w - 12.0).max(pl + 12.0))
+    } else {
+        (pr - w - 24.0).max(pl + 12.0)
+    };
+    let safe_y = if pos[1].is_finite() {
+        pos[1].clamp(pt + 12.0, (pb - h - 12.0).max(pt + 12.0))
+    } else {
+        pt + 24.0
+    };
+    [safe_x, safe_y]
+}
+
 use std::sync::atomic::{AtomicU8, Ordering};
 
 // 0 = uninitialized, 1 = no tokens, 2 = tokens present
@@ -158,18 +192,20 @@ use self::fallback as imp;
 
 pub use self::imp::{
     acquire_single_instance_or_activate, apply_desktop_widget_window_style,
-    apply_flyout_window_style, apply_main_window_chrome, apply_main_window_opacity,
-    apply_window_round_region, begin_main_window_native_drag, begin_widget_drag_anchor,
-    cleanup_platform_services, detect_system_accent_color, detect_system_dark_mode,
-    detect_system_proxy, detect_taskbar_dark_mode, ensure_autostart_command_current,
+    apply_flyout_window_style, apply_main_window_backdrop, apply_main_window_chrome,
+    apply_main_window_opacity, apply_window_round_region, begin_main_window_native_drag,
+    begin_widget_drag_anchor, cleanup_platform_services, delete_dav_password,
+    detect_system_accent_color, detect_system_dark_mode, detect_system_proxy,
+    detect_taskbar_dark_mode, ensure_autostart_command_current,
     ensure_widget_survives_show_desktop, hide_main_window_to_tray, init_high_dpi,
-    is_autostart_enabled, is_main_window_cloaked, is_main_window_visible, load_font_bytes_shared,
-    match_widget_height_to_peer, pick_open_file_path, play_notification_chime,
-    primary_work_area_logical, restore_and_focus_main_window, send_desktop_notification, set_autostart_enabled,
+    is_autostart_enabled, is_main_window_cloaked, is_main_window_visible, load_dav_password,
+    load_font_bytes_shared, match_widget_height_to_peer, pick_open_file_path,
+    play_notification_chime, primary_work_area_logical, restore_and_focus_main_window,
+    save_dav_password, send_desktop_notification, set_autostart_enabled,
     set_quadrant_pin_watchdog, set_taskbar_clock_intercept, set_tray_click_opens_flyout,
     set_tray_language, set_widget_pin_watchdog, spawn_platform_services, trim_process_working_set,
     update_embedded_taskbar_pill, update_global_hotkeys, update_tray_tooltip,
-    update_widget_drag_anchor,
+    update_widget_drag_anchor, virtual_desktop_bounds_logical,
 };
 
 pub fn save_oauth_tokens(tokens: &crate::google::auth::StoredTokens) -> Result<(), String> {

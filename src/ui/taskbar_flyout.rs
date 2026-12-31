@@ -112,7 +112,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                 date_line.push_str(&l_hdr);
                             }
                         }
-                        ui.label(RichText::new(date_line).size(11.0).color(p.muted));
+                        ui.label(RichText::new(date_line).size(12.0).color(p.muted));
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {

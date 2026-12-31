@@ -508,3 +508,36 @@ pub fn summarize_task_time(tasks: &[&TaskItem]) -> (u32, u32) {
     let spent = tasks.iter().map(|t| t.focused_minutes).sum();
     (est, spent)
 }
+
+/// Complete single-file portable DeskDo backup snapshot (config + task lists + tasks + habits +
+/// Pomodoro history + local events; excludes encrypted OS credentials like OAuth/DAV passwords).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FullBackupSnapshot {
+    pub version: u32,
+    pub app_version: String,
+    pub exported_at: chrono::DateTime<chrono::Utc>,
+    pub config: crate::config::AppConfig,
+    pub cache: CachedData,
+}
+
+pub fn export_full_backup_json(
+    config: &crate::config::AppConfig,
+    cache: &CachedData,
+) -> Result<String, String> {
+    let snap = FullBackupSnapshot {
+        version: 1,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        exported_at: chrono::Utc::now(),
+        config: config.clone(),
+        cache: cache.clone(),
+    };
+    serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())
+}
+
+pub fn parse_full_backup_json(raw: &str) -> Result<FullBackupSnapshot, String> {
+    let mut snap: FullBackupSnapshot =
+        serde_json::from_str(raw).map_err(|e| format!("备份文件格式无效：{e}"))?;
+    snap.config.sanitize();
+    Ok(snap)
+}
+

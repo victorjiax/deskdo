@@ -310,6 +310,61 @@ impl Default for UpdateConfig {
     }
 }
 
+/// Windows 11 22H2+ native DWM backdrop preference (0 KB heap RAM; Win10 gracefully falls back to Solid).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WindowBackdrop {
+    #[default]
+    Solid,
+    Mica,
+    Acrylic,
+}
+
+impl WindowBackdrop {
+    pub fn dwm_mode(self) -> u8 {
+        match self {
+            Self::Solid => 0,
+            Self::Mica => 1,
+            Self::Acrylic => 2,
+        }
+    }
+
+    pub fn label(self, is_zh: bool) -> &'static str {
+        match (self, is_zh) {
+            (Self::Solid, true) => "标准柔光",
+            (Self::Solid, false) => "Solid",
+            (Self::Mica, true) => "Win11 云母",
+            (Self::Mica, false) => "Mica",
+            (Self::Acrylic, true) => "亚克力磨砂",
+            (Self::Acrylic, false) => "Acrylic",
+        }
+    }
+}
+
+/// Optional visual grouping mode for the main Task List view (0 KB extra RAM).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TaskGroupMode {
+    #[default]
+    None,
+    DueBucket,
+    Priority,
+    Quadrant,
+}
+
+impl TaskGroupMode {
+    pub fn label(self, is_zh: bool) -> &'static str {
+        match (self, is_zh) {
+            (Self::None, true) => "不分组",
+            (Self::None, false) => "Flat",
+            (Self::DueBucket, true) => "按日期",
+            (Self::DueBucket, false) => "By Date",
+            (Self::Priority, true) => "按优先级",
+            (Self::Priority, false) => "By Priority",
+            (Self::Quadrant, true) => "按四象限",
+            (Self::Quadrant, false) => "By Quadrant",
+        }
+    }
+}
+
 /// Optional WebDAV (JSON snapshot) / CalDAV (two-way calendar) sync configuration (0 KB RAM when disabled).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -319,6 +374,9 @@ pub struct DavConfig {
     pub mode: String,
     pub server_url: String,
     pub username: String,
+    /// Never serialized to plaintext `config.json`; stored via Windows Credential Manager (DPAPI).
+    /// Still deserialized on load so legacy plaintext configs migrate automatically once.
+    #[serde(default, skip_serializing)]
     pub password: String,
     /// Optional calendar display color for CalDAV events
     pub color_hex: String,
@@ -363,6 +421,10 @@ pub struct AppConfig {
     pub language: Language,
     pub theme: ThemePreset,
     pub accent: AccentPreset,
+    pub window_backdrop: WindowBackdrop,
+    pub task_group_mode: TaskGroupMode,
+    /// User-resizable right inspector / calendar agenda panel width (260..520 logical px).
+    pub detail_drawer_width: f32,
     pub sidebar_collapsed: bool,
     /// Show the compact Today Overview card (progress bar, next event, focus total) in the left sidebar.
     pub show_sidebar_today_overview: bool,
@@ -507,6 +569,11 @@ impl AppConfig {
             }
             self.font_v2_migrated = true;
         }
+        self.detail_drawer_width = if self.detail_drawer_width.is_finite() {
+            self.detail_drawer_width.clamp(260.0, 520.0)
+        } else {
+            332.0
+        };
     }
 }
 
@@ -516,6 +583,9 @@ impl Default for AppConfig {
             language: Language::ZhCn,
             theme: ThemePreset::Dark,
             accent: AccentPreset::Emerald,
+            window_backdrop: WindowBackdrop::Solid,
+            task_group_mode: TaskGroupMode::None,
+            detail_drawer_width: 332.0,
             sidebar_collapsed: false,
             show_sidebar_today_overview: true,
             link_task_open_to_list: false,

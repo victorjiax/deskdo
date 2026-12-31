@@ -1,4 +1,4 @@
-use crate::model::{CalendarEvent, TaskItem, TaskList};
+use crate::model::{CalendarEvent, HabitItem, TaskItem, TaskList};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -14,6 +14,10 @@ pub struct LocalApiSnapshot {
     pub task_lists: Vec<TaskList>,
     pub tasks: Vec<TaskItem>,
     pub events: Vec<CalendarEvent>,
+    #[serde(default)]
+    pub habits: Vec<HabitItem>,
+    #[serde(default)]
+    pub weekly_markdown: String,
     pub pomodoro_running: bool,
     pub pomodoro_remaining_secs: u64,
     pub pomodoro_task_title: Option<String>,
@@ -28,6 +32,17 @@ pub enum LocalApiCommand {
     },
     CompleteTask {
         task_id: String,
+    },
+    AddEvent {
+        summary: String,
+        date: String,
+        start_time: Option<String>,
+        end_time: Option<String>,
+        description: Option<String>,
+    },
+    ToggleHabit {
+        habit_id: String,
+        date: Option<String>,
     },
     StartPomodoro {
         task_id: Option<String>,
@@ -55,9 +70,6 @@ impl LocalApiServer {
         let addr = format!("127.0.0.1:{port}");
         let listener =
             std::net::TcpListener::bind(&addr).map_err(|e| format!("无法绑定 {addr}：{e}"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("设置非阻塞监听失败：{e}"))?;
 
         let snapshot = Arc::new(RwLock::new(initial_snapshot));
         let snap_bg = Arc::clone(&snapshot);
@@ -70,11 +82,13 @@ impl LocalApiServer {
             .name("deskdo-local-api".to_string())
             .stack_size(512 * 1024)
             .spawn(move || {
-                tracing::info!("Local REST/MCP API listening on http://127.0.0.1:{port}");
-                while !stop_bg.load(Ordering::Relaxed) {
+                tracing::info!("Local REST/MCP API listening on http://127.0.0.1:{port} (blocking, 0 idle wakeups)");
+                while !stop_bg.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _peer)) => {
-                            let _ = stream.set_nonblocking(false);
+                            if stop_bg.load(Ordering::Acquire) {
+                                break;
+                            }
                             let _ =
                                 stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                             let _ =
@@ -98,10 +112,10 @@ impl LocalApiServer {
                                 let _ = stream.flush();
                             }
                         }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(std::time::Duration::from_millis(45));
-                        }
                         Err(_) => {
+                            if stop_bg.load(Ordering::Acquire) {
+                                break;
+                            }
                             std::thread::sleep(std::time::Duration::from_millis(120));
                         }
                     }
@@ -127,14 +141,21 @@ impl LocalApiServer {
         }
     }
 
+    fn signal_shutdown(&self) {
+        self.stop_flag.store(true, Ordering::Release);
+        // Wake blocking listener.accept() instantaneously without polling timers
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+        let _ = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(80));
+    }
+
     pub fn stop(self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
+        self.signal_shutdown();
     }
 }
 
 impl Drop for LocalApiServer {
     fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
+        self.signal_shutdown();
     }
 }
 
@@ -323,6 +344,81 @@ pub fn handle_http_request(
             ("200 OK", json!({ "ok": true, "completed_task_id": id }).to_string())
         }
         ("GET", "/api/v1/events") => ("200 OK", json!({ "events": snap.events }).to_string()),
+        ("POST", "/api/v1/events") => {
+            let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let summary = parsed
+                .get("summary")
+                .or_else(|| parsed.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let date = parsed
+                .get("date")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| Local::now().date_naive().format("%Y-%m-%d").to_string());
+            if summary.is_empty() {
+                return (
+                    "400 Bad Request",
+                    json!({ "error": "Field 'summary' is required" }).to_string(),
+                );
+            }
+            let start_time = parsed
+                .get("start_time")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let end_time = parsed
+                .get("end_time")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let description = parsed
+                .get("description")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let _ = cmd_tx.send(LocalApiCommand::AddEvent {
+                summary: summary.clone(),
+                date: date.clone(),
+                start_time,
+                end_time,
+                description,
+            });
+            repaint();
+            (
+                "201 Created",
+                json!({ "ok": true, "queued_event": summary, "date": date }).to_string(),
+            )
+        }
+        ("GET", "/api/v1/habits") => ("200 OK", json!({ "habits": snap.habits }).to_string()),
+        ("POST", p) if p.starts_with("/api/v1/habits/") && p.ends_with("/toggle") => {
+            let id = p
+                .trim_start_matches("/api/v1/habits/")
+                .trim_end_matches("/toggle")
+                .trim_matches('/');
+            if id.is_empty() {
+                return ("400 Bad Request", json!({ "error": "Invalid habit_id" }).to_string());
+            }
+            let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let date = parsed
+                .get("date")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let _ = cmd_tx.send(LocalApiCommand::ToggleHabit {
+                habit_id: id.to_string(),
+                date,
+            });
+            repaint();
+            ("200 OK", json!({ "ok": true, "habit_id": id }).to_string())
+        }
+        ("GET", "/api/v1/weekly-report") => (
+            "200 OK",
+            json!({ "markdown": snap.weekly_markdown }).to_string(),
+        ),
         ("POST", "/api/v1/pomodoro/start") => {
             let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
             let task_id = parsed
@@ -401,6 +497,51 @@ fn handle_mcp_jsonrpc(
                         "properties": { "task_id": { "type": "string" } },
                         "required": ["task_id"]
                     }
+                },
+                {
+                    "name": "list_events",
+                    "description": "List calendar events, optionally filtered by date (YYYY-MM-DD).",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "date": { "type": "string", "description": "Optional YYYY-MM-DD filter" } }
+                    }
+                },
+                {
+                    "name": "add_event",
+                    "description": "Create a calendar event in DeskDo (syncs to Google Calendar if connected).",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "summary": { "type": "string" },
+                            "date": { "type": "string", "description": "YYYY-MM-DD (defaults to today)" },
+                            "start_time": { "type": "string", "description": "Optional HH:MM" },
+                            "end_time": { "type": "string", "description": "Optional HH:MM" },
+                            "description": { "type": "string" }
+                        },
+                        "required": ["summary"]
+                    }
+                },
+                {
+                    "name": "list_habits",
+                    "description": "List daily habits and their check-in dates.",
+                    "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "toggle_habit",
+                    "description": "Toggle daily habit check-in for today or a specified YYYY-MM-DD date.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "habit_id": { "type": "string" },
+                            "date": { "type": "string", "description": "Optional YYYY-MM-DD" }
+                        },
+                        "required": ["habit_id"]
+                    }
+                },
+                {
+                    "name": "get_weekly_report",
+                    "description": "Return DeskDo's weekly Markdown report of completed tasks, focus minutes, and habits.",
+                    "inputSchema": { "type": "object", "properties": {} }
                 },
                 {
                     "name": "start_pomodoro",
@@ -483,6 +624,87 @@ fn handle_mcp_jsonrpc(
                         repaint();
                         json!({ "ok": true, "completed_task_id": task_id }).to_string()
                     }
+                }
+                "list_events" => {
+                    let date_filter = args
+                        .get("date")
+                        .and_then(Value::as_str)
+                        .and_then(|s| chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok());
+                    let events: Vec<&CalendarEvent> = snap
+                        .events
+                        .iter()
+                        .filter(|e| date_filter.is_none_or(|d| e.occurs_on(d)))
+                        .collect();
+                    json!({ "count": events.len(), "events": events }).to_string()
+                }
+                "add_event" => {
+                    let summary = args
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let date = args
+                        .get("date")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| Local::now().date_naive().format("%Y-%m-%d").to_string());
+                    if summary.is_empty() {
+                        json!({ "ok": false, "error": "summary is required" }).to_string()
+                    } else {
+                        let start_time = args
+                            .get("start_time")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        let end_time = args
+                            .get("end_time")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        let description = args
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        let _ = cmd_tx.send(LocalApiCommand::AddEvent {
+                            summary: summary.clone(),
+                            date: date.clone(),
+                            start_time,
+                            end_time,
+                            description,
+                        });
+                        repaint();
+                        json!({ "ok": true, "queued_event": summary, "date": date }).to_string()
+                    }
+                }
+                "list_habits" => json!({ "count": snap.habits.len(), "habits": snap.habits }).to_string(),
+                "toggle_habit" => {
+                    let habit_id = args
+                        .get("habit_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let date = args
+                        .get("date")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    if habit_id.is_empty() {
+                        json!({ "ok": false, "error": "habit_id is required" }).to_string()
+                    } else {
+                        let _ = cmd_tx.send(LocalApiCommand::ToggleHabit {
+                            habit_id: habit_id.clone(),
+                            date,
+                        });
+                        repaint();
+                        json!({ "ok": true, "habit_id": habit_id }).to_string()
+                    }
+                }
+                "get_weekly_report" => {
+                    json!({ "markdown": snap.weekly_markdown }).to_string()
                 }
                 "start_pomodoro" => {
                     let task_id = args.get("task_id").and_then(Value::as_str).map(String::from);

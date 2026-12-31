@@ -272,6 +272,7 @@ impl CachedData {
             }],
             events: Vec::new(),
             ics_events: Vec::new(),
+            deleted_event_ids: Default::default(),
             pomodoro_history: Vec::new(),
             habits: Vec::new(),
             local_priorities: Default::default(),
@@ -1431,6 +1432,9 @@ impl CachedData {
             return false;
         };
         let removed = self.events.remove(pos);
+        if !self.is_demo_data && !is_demo_id(event_id) {
+            self.deleted_event_ids.insert(removed.id.clone(), Utc::now());
+        }
         if enqueue_sync && !self.is_demo_data && !is_demo_id(event_id) {
             self.enqueue(PendingOp::DeleteCalendarEvent {
                 calendar_id: removed.calendar_id,
@@ -1438,6 +1442,26 @@ impl CachedData {
             });
         }
         true
+    }
+
+    /// Postpones all active unfinished tasks due today or overdue to `tomorrow` in one click.
+    pub fn postpone_unfinished_today_to_tomorrow(
+        &mut self,
+        today: NaiveDate,
+        enqueue_sync: bool,
+    ) -> usize {
+        let tomorrow = today + chrono::Duration::days(1);
+        let ids: Vec<String> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.is_active()
+                    && t.parent_id.is_none()
+                    && t.due_date.is_some_and(|d| d <= today)
+            })
+            .map(|t| t.id.clone())
+            .collect();
+        self.batch_set_due_date(&ids, Some(tomorrow), enqueue_sync)
     }
 
     /// Moves a task to another list (deleting from old list & creating in new list when syncing).

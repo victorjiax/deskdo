@@ -654,6 +654,20 @@ pub const CALENDAR_SOURCE_SWATCHES: &[(&str, &str)] = &[
     ("#64748B", "石板灰 / Slate"),
 ];
 
+/// Clean egui 0.32+ helper rendering a popup anchored below `resp` controlled by `Popup::toggle_id`/`close_id`.
+pub fn show_popup_below(
+    ui: &egui::Ui,
+    popup_id: egui::Id,
+    resp: &Response,
+    close_behavior: egui::PopupCloseBehavior,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Popup::new(popup_id, ui.ctx().clone(), resp, ui.layer_id())
+        .open_memory(None)
+        .close_behavior(close_behavior)
+        .show(add_contents);
+}
+
 /// Clickable color swatch dot that opens a compact 8-color picker popup (with optional Reset).
 /// Returns `Some(Some("#HEX"))` when a color is picked, `Some(None)` when reset to default, or `None`.
 pub fn calendar_color_picker_dot(
@@ -682,12 +696,12 @@ pub fn calendar_color_picker_dot(
         "Click to customize calendar color"
     });
     if resp.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
 
     let mut result: Option<Option<String>> = None;
     let mut should_close = false;
-    egui::popup_below_widget(
+    show_popup_below(
         ui,
         popup_id,
         &resp,
@@ -735,7 +749,7 @@ pub fn calendar_color_picker_dot(
                     None,
                     if is_zh { "恢复默认颜色" } else { "Reset default" },
                     22.0,
-                    11.0,
+                    11.5,
                     p.sidebar_bg,
                     p.card_hover,
                     p.text_secondary,
@@ -749,7 +763,7 @@ pub fn calendar_color_picker_dot(
         },
     );
     if should_close {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_id(ui.ctx(), popup_id);
     }
     result
 }
@@ -1341,13 +1355,13 @@ pub fn date_picker_popup_button(
                 date.map(|d| d.format("%Y-%m-%d").to_string())
                     .unwrap_or_default(),
             );
-            m.toggle_popup(popup_id);
         });
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
 
     let mut changed = false;
     let mut should_close = false;
-    egui::popup_below_widget(
+    show_popup_below(
         ui,
         popup_id,
         &btn,
@@ -1621,7 +1635,7 @@ pub fn date_picker_popup_button(
         },
     );
     if should_close {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_id(ui.ctx(), popup_id);
     }
     changed
 }
@@ -1658,7 +1672,7 @@ pub fn time_picker_popup_button(
         Some(Icon::Clock),
         &label,
         24.0,
-        11.5,
+        12.0,
         if active {
             Palette::with_alpha(p.warning, 0.14)
         } else {
@@ -1679,13 +1693,13 @@ pub fn time_picker_popup_button(
                 time.map(|t| t.format("%H:%M").to_string())
                     .unwrap_or_default(),
             );
-            m.toggle_popup(popup_id);
         });
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
 
     let mut changed = false;
     let mut should_close = false;
-    egui::popup_below_widget(
+    show_popup_below(
         ui,
         popup_id,
         &btn,
@@ -1858,7 +1872,7 @@ pub fn time_picker_popup_button(
         },
     );
     if should_close {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_id(ui.ctx(), popup_id);
     }
     changed
 }
@@ -2026,7 +2040,7 @@ pub fn modern_dropdown(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+    let is_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let fill = if resp.hovered() || is_open {
         p.card_hover
     } else {
@@ -2063,12 +2077,12 @@ pub fn modern_dropdown(
         .line_segment([Pos2::new(cx, cy + 2.0), Pos2::new(cx + 3.2, cy - 1.5)], chev_stroke);
 
     if resp.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
 
     let mut chosen: Option<String> = None;
     let mut should_close = false;
-    egui::popup_below_widget(
+    show_popup_below(
         ui,
         popup_id,
         &resp,
@@ -2101,7 +2115,7 @@ pub fn modern_dropdown(
                     Pos2::new(rx, row_r.center().y),
                     egui::Align2::LEFT_CENTER,
                     opt_label,
-                    egui::FontId::proportional(12.0),
+                    egui::FontId::proportional(12.5),
                     if is_sel { p.accent } else { p.text },
                 );
                 if row_resp.clicked() {
@@ -2112,7 +2126,7 @@ pub fn modern_dropdown(
         },
     );
     if should_close {
-        ui.memory_mut(|m| m.close_popup());
+        egui::Popup::close_id(ui.ctx(), popup_id);
     }
     chosen
 }
