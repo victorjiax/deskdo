@@ -528,8 +528,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                 }
                                 if resp.double_clicked() {
                                     app.main_selected_date = day;
-                                    app.quick_add.manual_date = Some(day);
-                                    app.open_quick_add(true);
+                                    app.open_quick_add_prefilled(true, Some(day), None);
                                 } else if resp.clicked() {
                                     app.main_selected_date = day;
                                     // Return right panel to the newly selected day's full agenda
@@ -630,12 +629,12 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                 if let Some(hk) = holiday_kind {
                                     let (bg_c, fg_c) = match hk {
                                         crate::lunar::HolidayKind::Rest => (
-                                            Palette::with_alpha(Color32::from_rgb(16, 185, 129), if in_month { 0.20 } else { 0.10 }),
-                                            if in_month { Color32::from_rgb(16, 185, 129) } else { Palette::with_alpha(Color32::from_rgb(16, 185, 129), 0.50) },
+                                            Palette::with_alpha(p.emerald(), if in_month { 0.20 } else { 0.10 }),
+                                            if in_month { p.emerald() } else { Palette::with_alpha(p.emerald(), 0.50) },
                                         ),
                                         crate::lunar::HolidayKind::Work => (
-                                            Palette::with_alpha(Color32::from_rgb(245, 158, 11), if in_month { 0.22 } else { 0.10 }),
-                                            if in_month { Color32::from_rgb(245, 158, 11) } else { Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.50) },
+                                            Palette::with_alpha(p.amber(), if in_month { 0.22 } else { 0.10 }),
+                                            if in_month { p.amber() } else { Palette::with_alpha(p.amber(), 0.50) },
                                         ),
                                     };
                                     let badge_r = Rect::from_min_max(
@@ -896,8 +895,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                             )
                             .clicked()
                             {
-                                app.quick_add.manual_date = Some(sel);
-                                app.open_quick_add(true);
+                                app.open_quick_add_prefilled(true, Some(sel), None);
                             }
                         });
                     });
@@ -1102,8 +1100,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                     )
                                     .clicked()
                                     {
-                                        app.quick_add.manual_date = Some(sel);
-                                        app.open_quick_add(false);
+                                        app.open_quick_add_prefilled(false, Some(sel), None);
                                     }
                                 },
                             );
@@ -1412,12 +1409,12 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                 if let Some(hk) = crate::lunar::legal_holiday_badge(day) {
                                     let (bg_c, fg_c) = match hk {
                                         crate::lunar::HolidayKind::Rest => (
-                                            Palette::with_alpha(Color32::from_rgb(16, 185, 129), 0.20),
-                                            Color32::from_rgb(16, 185, 129),
+                                            Palette::with_alpha(p.emerald(), 0.20),
+                                            p.emerald(),
                                         ),
                                         crate::lunar::HolidayKind::Work => (
-                                            Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.22),
-                                            Color32::from_rgb(245, 158, 11),
+                                            Palette::with_alpha(p.amber(), 0.22),
+                                            p.amber(),
                                         ),
                                     };
                                     let (br, _) = ui.allocate_exact_size(Vec2::new(15.0, 14.0), Sense::hover());
@@ -1426,7 +1423,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                         br.center(),
                                         egui::Align2::CENTER_CENTER,
                                         hk.short_label(i18n.is_zh()),
-                                        egui::FontId::proportional(8.5),
+                                        egui::FontId::proportional(9.5),
                                         fg_c,
                                     );
                                 }
@@ -1443,8 +1440,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                 .clicked()
                                 {
                                     app.main_selected_date = day;
-                                    app.quick_add.manual_date = Some(day);
-                                    app.open_quick_add(true);
+                                    app.open_quick_add_prefilled(true, Some(day), None);
                                 }
                             });
                         })
@@ -1452,8 +1448,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                     let hdr_click = hdr.interact(Sense::click());
                     if hdr_click.double_clicked() {
                         app.main_selected_date = day;
-                        app.quick_add.manual_date = Some(day);
-                        app.open_quick_add(true);
+                        app.open_quick_add_prefilled(true, Some(day), None);
                     } else if hdr_click.clicked() {
                         app.main_selected_date = day;
                     }
@@ -1462,7 +1457,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                         if let Some((lunar_txt, is_fest)) = crate::lunar::lunar_cell_label(day) {
                             ui.label(
                                 RichText::new(lunar_txt)
-                                    .size(9.5)
+                                    .size(11.0)
                                     .color(if is_fest { p.accent } else { p.muted }),
                             );
                         }
@@ -1541,8 +1536,18 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                             clicked = true;
                                         }
                                         ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(ev.time_label()).size(11.5).color(col),
+                                            let mut sub = ev.time_label();
+                                            if let Some(span) = ev.day_span_label(day, i18n.is_zh()) {
+                                                if !sub.is_empty() {
+                                                    sub.push_str(" · ");
+                                                }
+                                                sub.push_str(&span);
+                                            }
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(sub).size(11.5).color(col),
+                                                )
+                                                .truncate(),
                                             );
                                             if let Some(url) = meeting_url {
                                                 ui.with_layout(
@@ -1737,12 +1742,12 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                             if let Some(hk) = crate::lunar::legal_holiday_badge(sel) {
                                 let (bg_c, fg_c) = match hk {
                                     crate::lunar::HolidayKind::Rest => (
-                                        Palette::with_alpha(Color32::from_rgb(16, 185, 129), 0.18),
-                                        Color32::from_rgb(16, 185, 129),
+                                        Palette::with_alpha(p.emerald(), 0.18),
+                                        p.emerald(),
                                     ),
                                     crate::lunar::HolidayKind::Work => (
-                                        Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.20),
-                                        Color32::from_rgb(245, 158, 11),
+                                        Palette::with_alpha(p.amber(), 0.20),
+                                        p.amber(),
                                     ),
                                 };
                                 let label = match (hk, i18n.is_zh()) {
@@ -1785,10 +1790,15 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                             for ev in &all_day_events {
                                 let col = app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
                                 let is_ics = ev.id.starts_with("ics:") || ev.calendar_id.starts_with("ics:");
+                                let chip_lbl = if let Some(span) = ev.day_span_label(sel, i18n.is_zh()) {
+                                    format!("{} · {span}", ev.summary)
+                                } else {
+                                    ev.summary.clone()
+                                };
                                 if compact_chip_button(
                                     ui,
                                     None,
-                                    &ev.summary,
+                                    &chip_lbl,
                                     22.0,
                                     11.0,
                                     Palette::with_alpha(col, 0.18),
@@ -1894,7 +1904,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                     Pos2::new(canvas_rect.left() + gutter_w - 8.0, y + 6.0),
                                     egui::Align2::RIGHT_CENTER,
                                     format!("{h:02}:00"),
-                                    egui::FontId::proportional(10.5),
+                                    egui::FontId::proportional(11.0),
                                     p.muted,
                                 );
                                 painter.line_segment(
@@ -1968,7 +1978,14 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                     col,
                                 );
 
-                                // Countdown + title + time inside event block
+                                // Countdown + title + time inside clipped event block (never overflows lane!)
+                                let meeting_url = ev.meeting_url();
+                                let right_pad = if meeting_url.is_some() { 26.0 } else { 6.0 };
+                                let ev_text_clip = Rect::from_min_max(
+                                    Pos2::new(ev_rect.left() + 6.0, ev_rect.top() + 1.0),
+                                    Pos2::new((ev_rect.right() - right_pad).max(ev_rect.left() + 12.0), ev_rect.bottom() - 1.0),
+                                );
+                                let ev_painter = painter.with_clip_rect(ev_text_clip);
                                 let mut title_line = ev.summary.clone();
                                 if let Some((cd, _)) = ev.countdown_badge(today, now_time, i18n.is_zh()) {
                                     if sel == today {
@@ -1976,7 +1993,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                     }
                                 }
                                 let text_left = ev_rect.left() + 9.0;
-                                painter.text(
+                                ev_painter.text(
                                     Pos2::new(text_left, ev_rect.top() + 11.0),
                                     egui::Align2::LEFT_CENTER,
                                     title_line,
@@ -1984,15 +2001,22 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                     p.text,
                                 );
                                 if h_px >= 36.0 {
-                                    painter.text(
-                                        Pos2::new(text_left, ev_rect.top() + 25.0),
+                                    let mut time_meta = ev.time_label();
+                                    if let Some(span) = ev.day_span_label(sel, i18n.is_zh()) {
+                                        if !time_meta.is_empty() {
+                                            time_meta.push_str(" · ");
+                                        }
+                                        time_meta.push_str(&span);
+                                    }
+                                    ev_painter.text(
+                                        Pos2::new(text_left, ev_rect.top() + 26.0),
                                         egui::Align2::LEFT_CENTER,
-                                        ev.time_label(),
-                                        egui::FontId::proportional(10.0),
+                                        time_meta,
+                                        egui::FontId::proportional(11.0),
                                         col,
                                     );
                                 }
-                                if let Some(url) = ev.meeting_url() {
+                                if let Some(url) = meeting_url {
                                     let btn_rect = Rect::from_min_size(
                                         Pos2::new(ev_rect.right() - 22.0, ev_rect.top() + 4.0),
                                         Vec2::splat(18.0),
@@ -2058,7 +2082,8 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                     StrokeKind::Inside,
                                 );
                                 let prefix = if tb.is_completed() { "✓ " } else { "⏱ " };
-                                painter.text(
+                                let tb_painter = painter.with_clip_rect(tb_rect.shrink2(Vec2::new(6.0, 1.0)));
+                                tb_painter.text(
                                     Pos2::new(tb_rect.left() + 8.0, tb_rect.top() + 11.0),
                                     egui::Align2::LEFT_CENTER,
                                     format!("{prefix}{} ({}m)", tb.title, dur),
@@ -2095,10 +2120,11 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                     if pos.x >= track_left {
                                         let rel_y = (pos.y - canvas_rect.top()).max(0.0);
                                         let hour = ((rel_y / hour_h).floor() as u32).min(23);
-                                        app.quick_add.manual_date = Some(sel);
-                                        app.quick_add.manual_time =
-                                            NaiveTime::from_hms_opt(hour, 0, 0);
-                                        app.open_quick_add(true);
+                                        app.open_quick_add_prefilled(
+                                            true,
+                                            Some(sel),
+                                            NaiveTime::from_hms_opt(hour, 0, 0),
+                                        );
                                     }
                                 }
                             }
@@ -2134,8 +2160,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                             )
                             .clicked()
                             {
-                                app.quick_add.manual_date = Some(sel);
-                                app.open_quick_add(true);
+                                app.open_quick_add_prefilled(true, Some(sel), None);
                             }
                         });
                     });
@@ -2269,7 +2294,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                                             .map(|c| c.id.clone())
                                                             .unwrap_or_else(|| "local_calendar".to_string());
                                                         let dur = i64::from(t.estimate_minutes.unwrap_or(45));
-                                                        let end_t = rt + Duration::minutes(dur);
+                                                        let end_t = CalendarEvent::clamp_single_day_end_time(rt, dur);
                                                         app.cache.add_calendar_event(
                                                             cal_id,
                                                             t.title.clone(),
@@ -2278,10 +2303,11 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                                             Some(rt),
                                                             Some(end_t),
                                                             false,
-                                                            platform::has_saved_tokens(),
+                                                            platform::has_saved_tokens()
+                                                                && !app.config.calendar_read_only,
                                                         );
                                                         app.save_cache();
-                                                        app.trigger_sync();
+                                                        app.trigger_all_syncs();
                                                         app.set_banner(
                                                             i18n.pick(
                                                                 "已将该时间块转为日历日程",

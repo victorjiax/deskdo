@@ -44,17 +44,21 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
     handle_main_window_borderless_resize(ctx);
 
     // Subtle 1px outer frame around the frameless window so it stays crisp on Win10 & dark wallpapers
-    let screen_rect = ctx.screen_rect();
-    ctx.layer_painter(egui::LayerId::new(
-        Order::Foreground,
-        egui::Id::new("deskdo_frameless_outer_rim"),
-    ))
-    .rect_stroke(
-        screen_rect.shrink(0.5),
-        CornerRadius::same(0),
-        Stroke::new(1.0_f32, p.hairline),
-        StrokeKind::Inside,
-    );
+    // (skipped when maximized so full-screen edges sit flush like native Win11 windows)
+    let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    if !is_maximized {
+        let screen_rect = ctx.screen_rect();
+        ctx.layer_painter(egui::LayerId::new(
+            Order::Foreground,
+            egui::Id::new("deskdo_frameless_outer_rim"),
+        ))
+        .rect_stroke(
+            screen_rect.shrink(0.5),
+            CornerRadius::same(0),
+            Stroke::new(1.0_f32, p.hairline),
+            StrokeKind::Inside,
+        );
+    }
 
     // ── Single Unified Frameless Top Bar (Brand + 5 Tabs + Drag Area + Living Pill + Weather + Add + Menu + Window Controls) ──
     render_unified_top_bar(app, ctx, p, today);
@@ -861,7 +865,7 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                                                 );
                                                 app.sidebar_filter = SidebarFilter::List(list.id);
                                                 app.save_cache();
-                                                app.trigger_sync();
+                                                app.trigger_all_syncs();
                                             }
                                         });
                                     });
@@ -878,11 +882,12 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
             || app.event_edit_draft.is_some()
             || app.readonly_event_detail.is_some())
     {
-        let drawer_w = app.config.detail_drawer_width.clamp(260.0, 520.0);
+        let max_drawer_w = (ctx.screen_rect().width() * 0.42).clamp(260.0, 520.0);
+        let drawer_w = app.config.detail_drawer_width.clamp(260.0, max_drawer_w);
         let drawer_resp = egui::SidePanel::right("deskdo_detail_drawer")
             .resizable(true)
             .default_width(drawer_w)
-            .width_range(260.0..=520.0)
+            .width_range(260.0..=max_drawer_w)
             .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
@@ -1743,30 +1748,52 @@ fn render_unified_top_bar(
                 + (tab_items.len().saturating_sub(1) as f32) * 2.0
                 + 8.0;
 
-            let mode_chip = if app.cache.account_email.is_some() {
+            let raw_mode_chip = if app.cache.account_email.is_some() {
                 None
             } else if app.cache.is_demo_data {
                 Some(i18n.pick("演示", "Demo"))
             } else {
                 Some(i18n.pick("本地", "Local"))
             };
-            let left_reserve = if mode_chip.is_some() { 136.0 } else { 98.0 };
+            let core_left = 96.0_f32;
+            let chip_extra = 44.0_f32;
+            let core_right = 212.0_f32;
+            let weather_extra = 76.0_f32;
+            let pomo_extra = 108.0_f32;
+            let bar_w = bar_rect.width();
 
-            let show_pomo_pill = app.pomodoro.running
+            let mut show_mode_chip = raw_mode_chip.is_some();
+            let mut show_weather_pill = app.config.weather.enabled
+                && app.config.weather.show_in_main_window
+                && app.cache.weather.is_some();
+            let mut show_pomo_pill = app.pomodoro.running
                 || !app.pomodoro.is_at_full_duration()
                 || app.pomodoro.task_title.is_some();
-            let show_weather_pill = app.config.weather.enabled
-                && app.config.weather.show_in_main_window
-                && app.cache.weather.is_some()
-                && bar_rect.width() >= 760.0;
 
-            let right_reserve = 216.0
-                + if show_weather_pill { 74.0 } else { 0.0 }
-                + if show_pomo_pill && bar_rect.width() >= 880.0 {
-                    104.0
-                } else {
-                    0.0
-                };
+            let needed_w = |chip: bool, weather: bool, pomo: bool| -> f32 {
+                core_left
+                    + if chip { chip_extra } else { 0.0 }
+                    + tabs_w
+                    + core_right
+                    + if weather { weather_extra } else { 0.0 }
+                    + if pomo { pomo_extra } else { 0.0 }
+                    + 16.0
+            };
+            if needed_w(show_mode_chip, show_weather_pill, show_pomo_pill) > bar_w {
+                show_mode_chip = false;
+            }
+            if needed_w(show_mode_chip, show_weather_pill, show_pomo_pill) > bar_w {
+                show_weather_pill = false;
+            }
+            if needed_w(show_mode_chip, show_weather_pill, show_pomo_pill) > bar_w {
+                show_pomo_pill = false;
+            }
+
+            let mode_chip = if show_mode_chip { raw_mode_chip } else { None };
+            let left_reserve = core_left + if show_mode_chip { chip_extra } else { 0.0 };
+            let right_reserve = core_right
+                + if show_weather_pill { weather_extra } else { 0.0 }
+                + if show_pomo_pill { pomo_extra } else { 0.0 };
 
             let ideal_tabs_left = bar_rect.center().x - tabs_w * 0.5;
             let min_tabs_left = bar_rect.left() + left_reserve;
@@ -1776,7 +1803,7 @@ fn render_unified_top_bar(
             // ── 1. Left Brand Zone (clean, anchored left, vertically centered) ──
             let left_rect = Rect::from_min_max(
                 bar_rect.left_top(),
-                Pos2::new((tabs_left - 8.0).max(bar_rect.left() + 90.0), bar_rect.bottom()),
+                Pos2::new((tabs_left - 8.0).max(bar_rect.left() + 88.0), bar_rect.bottom()),
             );
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -1806,11 +1833,11 @@ fn render_unified_top_bar(
                     if let Some(chip) = mode_chip {
                         let cg = ui.painter().layout_no_wrap(
                             chip.to_string(),
-                            egui::FontId::proportional(10.0),
+                            egui::FontId::proportional(11.0),
                             p.muted,
                         );
                         let (cr, _) = ui.allocate_exact_size(
-                            Vec2::new(cg.size().x + 10.0, 18.0),
+                            Vec2::new(cg.size().x + 10.0, 19.0),
                             Sense::hover(),
                         );
                         ui.painter()
@@ -1825,22 +1852,24 @@ fn render_unified_top_bar(
             );
 
             // ── 2. True Center Zone: 5-Tab Workspace Switcher ──
+            let right_zone_left = (tabs_left + tabs_w + 8.0).min((bar_rect.right() - core_right).max(min_tabs_left + 120.0));
             let center_rect = Rect::from_min_max(
                 Pos2::new(tabs_left, bar_rect.top()),
-                Pos2::new((tabs_left + tabs_w + 4.0).min(bar_rect.right()), bar_rect.bottom()),
+                Pos2::new((tabs_left + tabs_w + 4.0).min(right_zone_left - 2.0), bar_rect.bottom()),
             );
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(center_rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
+                    ui.set_clip_rect(center_rect);
                     segmented_tabs(ui, &tab_items, &mut app.active_tab, p);
                 },
             );
 
             // ── 3. Right Utility & Native Window Controls Zone (all exact 26px height!) ──
             let right_rect = Rect::from_min_max(
-                Pos2::new((tabs_left + tabs_w + 8.0).min(bar_rect.right() - 180.0), bar_rect.top()),
+                Pos2::new(right_zone_left, bar_rect.top()),
                 bar_rect.right_bottom(),
             );
             ui.scope_builder(
@@ -2485,12 +2514,16 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
         SyncStatus::Authenticating | SyncStatus::Syncing
     );
 
+    if crate::ui::components::modal_scrim(ctx, "deskdo_sync_modal_backdrop", p) {
+        should_close = true;
+    }
+
     let screen = ctx.screen_rect().size();
     let win_w = (screen.x - 40.0).clamp(340.0, 440.0);
     let max_h = (screen.y - 48.0).clamp(260.0, 440.0);
 
-    egui::Window::new(i18n.pick("同步状态 · Sync Status", "Sync Status"))
-        .open(&mut open)
+    let win_resp = egui::Window::new("deskdo_sync_status_modal")
+        .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -2506,10 +2539,20 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
         )
         .show(ctx, |ui| {
             ui.set_width((win_w - 36.0).max(300.0));
+            if crate::ui::components::modal_header(
+                ui,
+                Icon::Cloud,
+                i18n.pick("同步状态", "Sync Status"),
+                i18n.pick("关闭 (Esc)", "Close (Esc)"),
+                p,
+            ) {
+                should_close = true;
+            }
+            ui.add_space(10.0);
             egui::ScrollArea::vertical()
                 .id_salt("sync_status_modal_scroll")
                 .auto_shrink([false, true])
-                .max_height((max_h - 48.0).max(200.0))
+                .max_height((max_h - 80.0).max(180.0))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
             // Connection summary card
@@ -2595,7 +2638,7 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
                         .inner_margin(Margin::symmetric(8, 7))
                         .show(&mut cols[i], |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(*label).size(10.5).color(p.muted));
+                            ui.label(RichText::new(*label).size(11.5).color(p.muted));
                             ui.label(RichText::new(value).size(13.5).strong().color(*col));
                         });
                 }
@@ -2640,7 +2683,7 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
                     .clicked()
                         && !busy
                     {
-                        app.trigger_sync();
+                        app.trigger_all_syncs();
                     }
                 } else if accent_button(
                     ui,
@@ -2696,6 +2739,10 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
             });
                 });
         });
+
+    if let Some(ir) = win_resp {
+        ctx.move_to_top(ir.response.layer_id);
+    }
 
     if should_close {
         open = false;

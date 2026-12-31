@@ -1032,7 +1032,7 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                             .is_some()
                                         {
                                             app.save_cache();
-                                            app.trigger_sync();
+                                            app.trigger_all_syncs();
                                         }
                                         app.quadrant_widget_add_open = false;
                                     }

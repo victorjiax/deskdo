@@ -545,14 +545,12 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 }
             }
             "act:toggle_cal_widget" => {
-                app.config.widget.enabled = !app.config.widget.enabled;
-                app.widget_style_applied = false;
-                app.save_config();
+                let next = !app.config.widget.enabled;
+                app.set_desktop_widget_enabled(next);
             }
             "act:toggle_quad_widget" => {
-                app.config.quadrant_widget.enabled = !app.config.quadrant_widget.enabled;
-                app.quadrant_widget_style_applied = false;
-                app.save_config();
+                let next = !app.config.quadrant_widget.enabled;
+                app.set_quadrant_widget_enabled(next);
             }
             "view:list" => app.active_tab = MainTab::List,
             "view:board" => app.active_tab = MainTab::Board,
@@ -564,9 +562,8 @@ pub fn render_command_palette(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
             }
             "view:focus" => app.active_tab = MainTab::Focus,
             "act:toggle_mini_pomo" => {
-                app.config.show_mini_pomodoro_widget = !app.config.show_mini_pomodoro_widget;
-                app.mini_pomodoro_style_applied = false;
-                app.save_config();
+                let next = !app.config.show_mini_pomodoro_widget;
+                app.set_mini_pomodoro_enabled(next);
             }
             "act:check_update" => {
                 app.show_settings = true;

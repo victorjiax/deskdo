@@ -609,7 +609,7 @@ pub(super) fn render_matrix_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pale
                                             .is_some()
                                         {
                                             app.save_cache();
-                                            app.trigger_sync();
+                                            app.trigger_all_syncs();
                                         }
                                     }
                                 });

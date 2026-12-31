@@ -7,7 +7,7 @@ use crate::theme::Palette;
 use crate::ui::components::icon_button;
 use crate::ui::icons::{paint_icon, Icon};
 use crate::ui::DeskDoApp;
-use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::f32::consts::PI;
 
 pub const MINI_POMODORO_WINDOW_TITLE: &str = "DeskDo Mini Focus";
@@ -42,7 +42,7 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
         let mut start_drag = false;
         let frame_bg = p.card_bg;
         let accent = if app.pomodoro.is_break {
-            Color32::from_rgb(56, 189, 248)
+            p.sky()
         } else {
             p.accent
         };
@@ -136,8 +136,10 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                         ctx.request_repaint();
                     }
 
-                    // 2. Live countdown + active task title
+                    // 2. Live countdown + active task title (naturally pixel-truncated for both CJK & English)
+                    let center_w = (full_rect.width() - 34.0 - 52.0 - 20.0).max(96.0);
                     ui.vertical(|ui| {
+                        ui.set_max_width(center_w);
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
@@ -175,12 +177,10 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                             .task_title
                             .as_deref()
                             .unwrap_or_else(|| i18n.pick("双击打开专注视图", "Double-click for Focus"));
-                        let trunc: String = if subtitle.chars().count() > 11 {
-                            format!("{}…", subtitle.chars().take(10).collect::<String>())
-                        } else {
-                            subtitle.to_string()
-                        };
-                        ui.label(RichText::new(trunc).size(12.0).color(p.muted));
+                        ui.add(
+                            egui::Label::new(RichText::new(subtitle).size(11.5).color(p.muted))
+                                .truncate(),
+                        );
                     });
 
                     // 3. Right actions: Focus view + Close
@@ -196,11 +196,7 @@ pub fn render_mini_pomodoro_viewport(app: &mut DeskDoApp, ctx: &egui::Context, p
                         )
                         .clicked()
                         {
-                            app.config.show_mini_pomodoro_widget = false;
-                            app.mini_pomodoro_boot_pos = app.config.mini_pomodoro_pos;
-                            app.mini_pomodoro_style_applied = false;
-                            app.applied_mini_pomodoro_theme = None;
-                            app.save_config();
+                            app.set_mini_pomodoro_enabled(false);
                         }
                         if icon_button(
                             ui,

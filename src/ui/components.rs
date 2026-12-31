@@ -2193,5 +2193,57 @@ pub fn modern_collapsing_header(
     }
 }
 
+/// Lightweight dimmed backdrop scrim behind floating modals.
+/// Renders at `Order::Middle` so modal windows (`move_to_top`) stay above it while
+/// popups (`Order::Foreground`) remain above the modal. Returns `true` when the user
+/// clicks outside the modal (ignored if an egui popup is currently open).
+pub fn modal_scrim(ctx: &egui::Context, id_salt: &str, p: Palette) -> bool {
+    let screen = ctx.screen_rect();
+    let had_popup = egui::Popup::is_any_open(ctx);
+    let scrim_alpha = if p.is_dark { 112 } else { 64 };
+    let mut dismissed = false;
+    egui::Area::new(egui::Id::new(id_salt))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .movable(false)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::ZERO,
+                Color32::from_black_alpha(scrim_alpha),
+            );
+            if resp.clicked() && !had_popup {
+                dismissed = true;
+            }
+        });
+    dismissed
+}
+
+/// Clean custom frameless modal header (icon + title + crisp close button) used across
+/// Settings, Quick Add, Sync Status, and Pomodoro modals for unified Win11 Fluent styling.
+/// Returns `true` when the user clicks the Close (`×`) button.
+pub fn modal_header(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    close_tooltip: &str,
+    p: Palette,
+) -> bool {
+    let mut closed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        paint_icon(ui.painter(), ir, icon, p.accent);
+        ui.label(RichText::new(title).size(14.5).strong().color(p.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if icon_button(ui, Icon::Close, 24.0, p.muted, p.card_hover, close_tooltip).clicked() {
+                closed = true;
+            }
+        });
+    });
+    closed
+}
+
 
 

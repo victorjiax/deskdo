@@ -275,6 +275,7 @@ pub struct DeskDoApp {
     pub data_dir_override: Option<std::path::PathBuf>,
     pub update_state: crate::updater::UpdateState,
     pub update_banner_dismissed: bool,
+    pub last_auto_update_check: Option<Instant>,
 
     // Offline interop import path input (todo.txt / CSV / .ics)
     pub interop_import_path: String,
@@ -553,6 +554,7 @@ impl DeskDoApp {
             data_dir_override,
             update_state: crate::updater::UpdateState::Idle,
             update_banner_dismissed: false,
+            last_auto_update_check: None,
             interop_import_path: String::new(),
         };
         if let Some(msg) = fallback_notice {
@@ -592,11 +594,7 @@ impl DeskDoApp {
         if app.config.weather.enabled && std::env::var("DESKDO_NO_WEATHER_BOOT").is_err() {
             app.trigger_weather_refresh();
         }
-        if app.config.update.auto_check_on_startup
-            && std::env::var("DESKDO_NO_UPDATE_BOOT").is_err()
-        {
-            app.trigger_check_for_update(false);
-        }
+        app.maybe_check_for_update_on_open();
 
         if start_minimized && !cfg!(windows) {
             cc.egui_ctx
@@ -1288,7 +1286,7 @@ impl DeskDoApp {
                     let et = end_time
                         .as_deref()
                         .and_then(|s| NaiveTime::parse_from_str(s.trim(), "%H:%M").ok())
-                        .or_else(|| st.map(|t| t + chrono::Duration::hours(1)));
+                        .or_else(|| st.map(|t| CalendarEvent::clamp_single_day_end_time(t, 60)));
                     let all_day = st.is_none();
                     let cal_id = self
                         .cache
@@ -1306,7 +1304,7 @@ impl DeskDoApp {
                         st,
                         et,
                         all_day,
-                        enqueue,
+                        enqueue && !self.config.calendar_read_only,
                     );
                     changed = true;
                     let msg = if self.i18n().is_zh() {
@@ -1345,9 +1343,7 @@ impl DeskDoApp {
         if changed {
             self.save_cache();
             self.sync_tray_tooltip();
-            if enqueue {
-                self.trigger_sync();
-            }
+            self.trigger_all_syncs();
         }
         self.push_local_api_snapshot();
     }
@@ -1531,6 +1527,7 @@ impl DeskDoApp {
         if self.update_state.is_busy() {
             return;
         }
+        self.last_auto_update_check = Some(Instant::now());
         if manual {
             self.update_state = crate::updater::UpdateState::Checking;
             self.update_banner_dismissed = false;
@@ -1540,6 +1537,31 @@ impl DeskDoApp {
             github_proxy_url: self.effective_github_proxy(),
             manual,
         });
+    }
+
+    /// Automatically checks for updates on launch and every time the main window is reopened from tray,
+    /// with a 60s anti-burst debounce and without interrupting an in-progress download/staged update.
+    pub fn maybe_check_for_update_on_open(&mut self) {
+        if !self.config.update.auto_check_on_startup
+            || std::env::var("DESKDO_NO_UPDATE_BOOT").is_ok()
+        {
+            return;
+        }
+        if matches!(
+            self.update_state,
+            crate::updater::UpdateState::Checking
+                | crate::updater::UpdateState::Downloading { .. }
+                | crate::updater::UpdateState::ReadyToRestart { .. }
+        ) {
+            return;
+        }
+        if self
+            .last_auto_update_check
+            .is_some_and(|t| t.elapsed() < StdDuration::from_secs(60))
+        {
+            return;
+        }
+        self.trigger_check_for_update(false);
     }
 
     pub fn trigger_download_update(&mut self, info: crate::updater::ReleaseInfo) {
@@ -1591,11 +1613,25 @@ impl DeskDoApp {
         }
     }
 
+    /// Opens Quick Add with no stale manual date/time from any previously canceled session.
     pub fn open_quick_add(&mut self, as_event: bool) {
+        self.open_quick_add_prefilled(as_event, None, None);
+    }
+
+    /// Opens Quick Add optionally prefilled with a target `date` and/or `time` (e.g. from Calendar clicks).
+    pub fn open_quick_add_prefilled(
+        &mut self,
+        as_event: bool,
+        date: Option<NaiveDate>,
+        time: Option<NaiveTime>,
+    ) {
         self.quick_add.open = true;
         self.quick_add.focus_requested = true;
         self.quick_add.create_as_event = as_event;
+        self.quick_add.manual_date = date;
         self.quick_add.manual_end_date = None;
+        self.quick_add.manual_time = time;
+        self.quick_add.hash_picker_idx = 0;
         if self.quick_add.selected_list_id.is_none() {
             self.quick_add.selected_list_id = self.cache.task_lists.first().map(|l| l.id.clone());
         }
@@ -1608,6 +1644,36 @@ impl DeskDoApp {
                 .or_else(|| self.cache.calendars.first())
                 .map(|c| c.id.clone());
         }
+    }
+
+    /// Toggles the Desktop Calendar Widget while syncing its latest persisted position & size
+    /// into immutable boot coordinates so toggling off -> on reopens in-place.
+    pub fn set_desktop_widget_enabled(&mut self, enabled: bool) {
+        self.config.widget.enabled = enabled;
+        self.widget_boot_pos = self.config.widget.pos;
+        self.widget_boot_size = self.config.widget.size;
+        self.widget_style_applied = false;
+        self.applied_widget_theme = None;
+        self.save_config();
+    }
+
+    /// Toggles the Four-Quadrant Desktop Widget while syncing its latest persisted position & size.
+    pub fn set_quadrant_widget_enabled(&mut self, enabled: bool) {
+        self.config.quadrant_widget.enabled = enabled;
+        self.quadrant_boot_pos = self.config.quadrant_widget.pos;
+        self.quadrant_boot_size = self.config.quadrant_widget.size;
+        self.quadrant_widget_style_applied = false;
+        self.applied_quadrant_theme = None;
+        self.save_config();
+    }
+
+    /// Toggles the floating Mini Pomodoro Bar while syncing its latest persisted position.
+    pub fn set_mini_pomodoro_enabled(&mut self, enabled: bool) {
+        self.config.show_mini_pomodoro_widget = enabled;
+        self.mini_pomodoro_boot_pos = self.config.mini_pomodoro_pos;
+        self.mini_pomodoro_style_applied = false;
+        self.applied_mini_pomodoro_theme = None;
+        self.save_config();
     }
 
     pub fn toggle_task_complete(&mut self, task_id: &str, undo_seconds: i64) {
@@ -2173,6 +2239,7 @@ impl DeskDoApp {
 
     /// Unhides, un-minimizes, raises, and focuses the main DeskDo window reliably on Windows.
     pub fn show_and_focus_main(&mut self, ctx: &egui::Context) {
+        let was_visible = self.main_visible;
         tracing::info!("Showing and focusing main window");
         self.main_visible = true;
         self.minimized_cloak_applied = true;
@@ -2188,6 +2255,9 @@ impl DeskDoApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             let _ = platform::restore_and_focus_main_window();
+        }
+        if !was_visible {
+            self.maybe_check_for_update_on_open();
         }
         ctx.request_repaint();
     }
@@ -2264,19 +2334,16 @@ impl DeskDoApp {
                     self.open_quick_add(false);
                 }
                 PlatformEvent::TrayToggleWidget => {
-                    self.config.widget.enabled = !self.config.widget.enabled;
-                    self.widget_style_applied = false;
-                    self.save_config();
+                    let next = !self.config.widget.enabled;
+                    self.set_desktop_widget_enabled(next);
                 }
                 PlatformEvent::TrayToggleQuadrantWidget => {
-                    self.config.quadrant_widget.enabled = !self.config.quadrant_widget.enabled;
-                    self.quadrant_widget_style_applied = false;
-                    self.save_config();
+                    let next = !self.config.quadrant_widget.enabled;
+                    self.set_quadrant_widget_enabled(next);
                 }
                 PlatformEvent::TrayToggleMiniPomodoro => {
-                    self.config.show_mini_pomodoro_widget = !self.config.show_mini_pomodoro_widget;
-                    self.mini_pomodoro_style_applied = false;
-                    self.save_config();
+                    let next = !self.config.show_mini_pomodoro_widget;
+                    self.set_mini_pomodoro_enabled(next);
                 }
                 PlatformEvent::TrayToggleWidgetLock => {
                     let next = !self.config.widget.locked;
@@ -2437,6 +2504,15 @@ impl DeskDoApp {
             let msg = self.i18n().pick("已撤销上一步操作", "Action undone").to_string();
             self.set_banner(msg);
         }
+    }
+
+    /// Runs AFTER main workspace & modals so inline controls (Quick Add `#list` picker,
+    /// sidebar list rename, and any open egui date/time/color/dropdown popup) get first chance
+    /// to consume `Escape` cleanly before closing the outer modal or detail drawer.
+    fn handle_escape_key(&mut self, ctx: &egui::Context) {
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if self.command_palette_open {
                 self.command_palette_open = false;
@@ -2448,6 +2524,8 @@ impl DeskDoApp {
                 self.quick_add.open = false;
             } else if self.show_settings {
                 self.show_settings = false;
+            } else if self.rename_list_target.is_some() {
+                self.rename_list_target = None;
             } else if self.readonly_event_detail.is_some() {
                 self.readonly_event_detail = None;
             } else if self.event_edit_draft.is_some() {
@@ -2756,21 +2834,6 @@ impl eframe::App for DeskDoApp {
             self.applied_ui_zoom = Some(desired_zoom);
         }
 
-        // Apply main window transparency (Win32 native LWA_ALPHA with safe visibility floor)
-        let desired_main_opacity = self
-            .config
-            .main_window_opacity
-            .clamp(crate::config::MAIN_WINDOW_OPACITY_MIN, 1.0);
-        if self.main_visible
-            && self
-                .applied_main_opacity
-                .is_none_or(|o| (o - desired_main_opacity).abs() > 0.005)
-            && (platform::apply_main_window_opacity(desired_main_opacity) || !cfg!(windows))
-        {
-            self.applied_main_opacity = Some(desired_main_opacity);
-            ctx.request_repaint();
-        }
-
         let palette = self.palette();
         let theme_key = (
             self.config.theme,
@@ -2788,8 +2851,32 @@ impl eframe::App for DeskDoApp {
                 self.config.window_backdrop.dwm_mode(),
                 palette.is_dark,
             );
+            // Re-sync native opacity whenever backdrop mode changes (Mica/Acrylic cannot share WS_EX_LAYERED).
+            self.applied_main_opacity = None;
             self.mini_pomodoro_style_applied = false;
             self.applied_main_theme = Some(theme_key);
+        }
+
+        // Apply main window transparency (Win32 native LWA_ALPHA with safe visibility floor).
+        // When Win11 Mica/Acrylic DWM backdrop is active, keep native opacity at 1.0 (no WS_EX_LAYERED conflict).
+        let backdrop_owns_transparency = cfg!(windows)
+            && self.config.window_backdrop != crate::config::WindowBackdrop::Solid
+            && self.dwm_backdrop_active;
+        let desired_main_opacity = if backdrop_owns_transparency {
+            1.0
+        } else {
+            self.config
+                .main_window_opacity
+                .clamp(crate::config::MAIN_WINDOW_OPACITY_MIN, 1.0)
+        };
+        if self.main_visible
+            && self
+                .applied_main_opacity
+                .is_none_or(|o| (o - desired_main_opacity).abs() > 0.005)
+            && (platform::apply_main_window_opacity(desired_main_opacity) || !cfg!(windows))
+        {
+            self.applied_main_opacity = Some(desired_main_opacity);
+            ctx.request_repaint();
         }
 
         if self.main_visible {
@@ -2805,6 +2892,7 @@ impl eframe::App for DeskDoApp {
             if self.command_palette_open {
                 command_palette::render_command_palette(self, ctx, palette);
             }
+            self.handle_escape_key(ctx);
         }
 
         // 1. Calendar + Tasks Desktop Widget viewport

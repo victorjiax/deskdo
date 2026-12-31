@@ -220,6 +220,33 @@ impl Palette {
         color.gamma_multiply(opacity.clamp(0.0, 1.0))
     }
 
+    /// Theme-aware sky blue (bright cyan on dark themes, deep high-contrast sky on Light/Paper).
+    pub fn sky(&self) -> Color32 {
+        if self.is_dark {
+            Color32::from_rgb(56, 189, 248)
+        } else {
+            Color32::from_rgb(2, 132, 199)
+        }
+    }
+
+    /// Theme-aware amber/gold (vivid amber on dark themes, high-contrast deep amber on Light/Paper).
+    pub fn amber(&self) -> Color32 {
+        if self.is_dark {
+            Color32::from_rgb(245, 158, 11)
+        } else {
+            Color32::from_rgb(180, 83, 9)
+        }
+    }
+
+    /// Theme-aware emerald green (vivid emerald on dark themes, crisp deep emerald on Light/Paper).
+    pub fn emerald(&self) -> Color32 {
+        if self.is_dark {
+            Color32::from_rgb(16, 185, 129)
+        } else {
+            Color32::from_rgb(5, 150, 105)
+        }
+    }
+
     pub fn apply_to_ctx(&self, ctx: &egui::Context) {
         let mut style = Style::default();
         let mut visuals = if self.is_dark {

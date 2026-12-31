@@ -47,11 +47,11 @@ pub(super) fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, 
                 if is_pinned { Icon::StarFilled } else { Icon::Star },
                 24.0,
                 if is_pinned {
-                    Color32::from_rgb(245, 158, 11)
+                    p.amber()
                 } else {
                     p.muted
                 },
-                Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.14),
+                Palette::with_alpha(p.amber(), 0.14),
                 if is_pinned {
                     i18n.pick("取消星标置顶", "Unpin task")
                 } else {
@@ -546,7 +546,7 @@ pub(super) fn render_task_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui, 
                                 platform::has_saved_tokens(),
                             );
                             app.save_cache();
-                            app.trigger_sync();
+                            app.trigger_all_syncs();
                         }
                     });
                 });
@@ -867,6 +867,13 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
                 .clicked()
                 {
                     draft.date_text = today.format("%Y-%m-%d").to_string();
+                    if let Ok(ed) =
+                        NaiveDate::parse_from_str(draft.end_date_text.trim(), "%Y-%m-%d")
+                    {
+                        if ed < today {
+                            draft.end_date_text = draft.date_text.clone();
+                        }
+                    }
                 }
                 let is_tmrw = cur_d == Some(tomorrow);
                 if compact_chip_button(
@@ -883,6 +890,13 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
                 .clicked()
                 {
                     draft.date_text = tomorrow.format("%Y-%m-%d").to_string();
+                    if let Ok(ed) =
+                        NaiveDate::parse_from_str(draft.end_date_text.trim(), "%Y-%m-%d")
+                    {
+                        if ed < tomorrow {
+                            draft.end_date_text = draft.date_text.clone();
+                        }
+                    }
                 }
                 if date_picker_popup_button(
                     ui,
@@ -1134,14 +1148,14 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
                 enqueue,
             );
             app.save_cache();
-            app.trigger_sync();
+            app.trigger_all_syncs();
             keep_open = false;
         }
     } else if delete_clicked {
         let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
         app.cache.delete_calendar_event(&draft.event_id, enqueue);
         app.save_cache();
-        app.trigger_sync();
+        app.trigger_all_syncs();
         keep_open = false;
     }
 

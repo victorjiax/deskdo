@@ -737,12 +737,8 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                     Palette::with_alpha(Color32::WHITE, 0.92)
                                                 } else {
                                                     match hk {
-                                                        crate::lunar::HolidayKind::Rest => {
-                                                            Color32::from_rgb(16, 185, 129)
-                                                        }
-                                                        crate::lunar::HolidayKind::Work => {
-                                                            Color32::from_rgb(245, 158, 11)
-                                                        }
+                                                        crate::lunar::HolidayKind::Rest => p.emerald(),
+                                                        crate::lunar::HolidayKind::Work => p.amber(),
                                                     }
                                                 };
                                                 ui.painter().text(
@@ -873,7 +869,7 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             ),
                                             egui::Align2::CENTER_CENTER,
                                             short_ch,
-                                            egui::FontId::proportional(9.5),
+                                            egui::FontId::proportional(10.5),
                                             if solid_today {
                                                 Palette::with_alpha(Color32::WHITE, 0.85)
                                             } else if is_today || is_sel || is_wk {
@@ -930,12 +926,8 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                     Color32::WHITE
                                                 } else {
                                                     match hk {
-                                                        crate::lunar::HolidayKind::Rest => {
-                                                            Color32::from_rgb(16, 185, 129)
-                                                        }
-                                                        crate::lunar::HolidayKind::Work => {
-                                                            Color32::from_rgb(245, 158, 11)
-                                                        }
+                                                        crate::lunar::HolidayKind::Rest => p.emerald(),
+                                                        crate::lunar::HolidayKind::Work => p.amber(),
                                                     }
                                                 };
                                                 ui.painter().text(
@@ -1020,12 +1012,8 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     if app.config.show_holiday_badges {
                                         if let Some(hk) = crate::lunar::legal_holiday_badge(sel) {
                                             let hc = match hk {
-                                                crate::lunar::HolidayKind::Rest => {
-                                                    Color32::from_rgb(16, 185, 129)
-                                                }
-                                                crate::lunar::HolidayKind::Work => {
-                                                    Color32::from_rgb(245, 158, 11)
-                                                }
+                                                crate::lunar::HolidayKind::Rest => p.emerald(),
+                                                crate::lunar::HolidayKind::Work => p.amber(),
                                             };
                                             soft_badge(ui, None, hk.short_label(is_zh), hc);
                                         }
@@ -1730,7 +1718,11 @@ fn render_widget_bottom_quick_add(
                         } else {
                             None
                         }
-                        .or_else(|| start_t.map(|st| st + Duration::hours(1)));
+                        .or_else(|| {
+                            start_t.map(|st| {
+                                crate::model::CalendarEvent::clamp_single_day_end_time(st, 60)
+                            })
+                        });
                         let end_d = parsed.end_date.map(|d| d.max(ev_date));
                         let cal_id = app
                             .cache
@@ -1756,7 +1748,7 @@ fn render_widget_bottom_quick_add(
                                 .unwrap_or(ev_date);
                         app.widget_quick_time = None;
                         app.save_cache();
-                        app.trigger_sync();
+                        app.trigger_all_syncs();
                     } else {
                         let manual_rec = if app.widget_quick_recurrence != TaskRecurrence::None {
                             Some(app.widget_quick_recurrence)
@@ -1783,7 +1775,7 @@ fn render_widget_bottom_quick_add(
                             app.widget_quick_time = None;
                             app.widget_quick_recurrence = TaskRecurrence::None;
                             app.save_cache();
-                            app.trigger_sync();
+                            app.trigger_all_syncs();
                         }
                     }
                     resp.request_focus();

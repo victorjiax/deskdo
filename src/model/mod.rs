@@ -411,6 +411,14 @@ impl CalendarEvent {
         }
     }
 
+    /// Adds `add_mins` to a single-day event start time without wrapping past midnight (`23:59` ceiling).
+    pub fn clamp_single_day_end_time(start: NaiveTime, add_mins: i64) -> NaiveTime {
+        use chrono::Timelike;
+        let start_mins = i64::from(start.hour()) * 60 + i64::from(start.minute());
+        let end_mins = (start_mins + add_mins.max(1)).min(23 * 60 + 59);
+        NaiveTime::from_hms_opt((end_mins / 60) as u32, (end_mins % 60) as u32, 0).unwrap_or(start)
+    }
+
     /// Extracts a direct video-meeting join URL (Google Meet, Teams, Zoom, Feishu, Tencent Meeting, DingTalk)
     /// from `html_link`, `location`, or `description` if present.
     pub fn meeting_url(&self) -> Option<String> {

@@ -1,7 +1,9 @@
 use crate::model::{TaskPriority, TaskRecurrence};
 use crate::nlp::parse_quick_add;
 use crate::theme::Palette;
-use crate::ui::components::{accent_button, list_dot_color, segmented_tabs, soft_badge};
+use crate::ui::components::{
+    accent_button, list_dot_color, modal_header, modal_scrim, segmented_tabs, soft_badge,
+};
 use crate::ui::icons::Icon;
 use crate::ui::DeskDoApp;
 use chrono::{Duration, Local};
@@ -32,13 +34,17 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
     let mut should_close = false;
     let mut submitted = false;
 
+    if modal_scrim(ctx, "deskdo_quick_add_backdrop", p) {
+        should_close = true;
+    }
+
     let screen = ctx.screen_rect().size();
     let win_w = (screen.x - 40.0).clamp(360.0, 560.0);
     let top_y = (screen.y * 0.08).clamp(16.0, 64.0);
     let max_h = (screen.y - top_y - 36.0).max(280.0);
 
-    egui::Window::new(i18n.pick("快速添加 · Quick Add", "Quick Add"))
-        .open(&mut open)
+    let win_resp = egui::Window::new("deskdo_quick_add_modal")
+        .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_TOP, [0.0, top_y])
@@ -54,6 +60,20 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
         )
         .show(ctx, |ui| {
             ui.set_width((win_w - 36.0).max(320.0));
+            if modal_header(
+                ui,
+                if app.quick_add.create_as_event {
+                    Icon::Calendar
+                } else {
+                    Icon::Plus
+                },
+                i18n.pick("快速添加", "Quick Add"),
+                i18n.pick("关闭 (Esc)", "Close (Esc)"),
+                p,
+            ) {
+                should_close = true;
+            }
+            ui.add_space(8.0);
             let (
                 parsed,
                 effective_date,
@@ -406,6 +426,9 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 .clicked()
                 {
                     app.quick_add.manual_date = Some(today);
+                    if app.quick_add.manual_end_date.is_some_and(|ed| ed < today) {
+                        app.quick_add.manual_end_date = None;
+                    }
                 }
                 if crate::ui::components::compact_chip_button(
                     ui,
@@ -420,7 +443,11 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 )
                 .clicked()
                 {
-                    app.quick_add.manual_date = Some(today + Duration::days(1));
+                    let tmr = today + Duration::days(1);
+                    app.quick_add.manual_date = Some(tmr);
+                    if app.quick_add.manual_end_date.is_some_and(|ed| ed < tmr) {
+                        app.quick_add.manual_end_date = None;
+                    }
                 }
                 crate::ui::components::date_picker_popup_button(
                     ui,
@@ -437,11 +464,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                             .size(12.0)
                             .color(p.muted),
                     );
-                    let mut end_d = app
-                        .quick_add
-                        .manual_end_date
-                        .map(|d| d.max(start_d))
-                        .or(Some(start_d));
+                    let mut end_d = effective_end_date.or(Some(start_d));
                     if crate::ui::components::date_picker_popup_button(
                         ui,
                         "quick_add_end_date",
@@ -450,10 +473,10 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         i18n.is_zh(),
                         p,
                     ) {
-                        app.quick_add.manual_end_date =
-                            end_d.map(|d| d.max(start_d)).filter(|&d| d > start_d);
+                        // Store Some(start_d) explicitly when user picks start_d so it overrides NLP end_date.
+                        app.quick_add.manual_end_date = end_d.map(|d| d.max(start_d));
                     }
-                    if let Some(ed) = app.quick_add.manual_end_date.filter(|&d| d > start_d) {
+                    if let Some(ed) = effective_end_date.filter(|&d| d > start_d) {
                         let days = (ed - start_d).num_days() + 1;
                         let lbl = if i18n.is_zh() {
                             format!("共{days}天")
@@ -474,7 +497,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         )
                         .clicked()
                         {
-                            app.quick_add.manual_end_date = None;
+                            app.quick_add.manual_end_date = Some(start_d);
                         }
                     }
                 } else if app.quick_add.manual_date.is_some()
@@ -765,7 +788,11 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         parsed.end_time
                     } else {
                         None
-                    };
+                    }
+                    .or_else(|| {
+                        effective_time
+                            .map(|st| crate::model::CalendarEvent::clamp_single_day_end_time(st, 60))
+                    });
                     let all_day = effective_time.is_none();
                     app.cache.add_calendar_event_range(
                         cal_id,
@@ -776,7 +803,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                         effective_time,
                         end_time,
                         all_day,
-                        enqueue,
+                        enqueue && !app.config.calendar_read_only,
                     );
                 } else {
                     let list_id = app
@@ -798,7 +825,7 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                     );
                 }
                 app.save_cache();
-                app.trigger_sync();
+                app.trigger_all_syncs();
                 app.quick_add.input.clear();
                 app.quick_add.notes.clear();
                 app.quick_add.manual_date = None;
@@ -811,6 +838,10 @@ pub fn render_quick_add_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palet
                 should_close = true;
             }
         });
+
+    if let Some(ir) = win_resp {
+        ctx.move_to_top(ir.response.layer_id);
+    }
 
     if should_close {
         open = false;

@@ -538,7 +538,7 @@ pub(super) fn render_focus_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palet
                                 Pos2::new(cx, bar_bottom + 10.0),
                                 egui::Align2::CENTER_CENTER,
                                 day_lbl,
-                                egui::FontId::proportional(10.0),
+                                egui::FontId::proportional(11.0),
                                 if is_td { p.accent } else { p.muted },
                             );
                         }
@@ -892,7 +892,7 @@ pub(super) fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p:
     let i18n = app.i18n();
     let today = Local::now().date_naive();
     let mode = app.pomodoro_modal;
-    let mut open = mode != PomodoroModalMode::Closed;
+    let open = mode != PomodoroModalMode::Closed;
     let mut close_now = false;
 
     let win_title = match mode {
@@ -903,12 +903,16 @@ pub(super) fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p:
         PomodoroModalMode::Closed => return,
     };
 
+    if crate::ui::components::modal_scrim(ctx, "deskdo_pomodoro_modal_backdrop", p) {
+        close_now = true;
+    }
+
     let screen = ctx.screen_rect().size();
     let win_w = (screen.x - 40.0).clamp(380.0, 520.0);
     let max_h = (screen.y - 44.0).clamp(320.0, 490.0);
 
-    egui::Window::new(win_title)
-        .open(&mut open)
+    let win_resp = egui::Window::new("deskdo_pomodoro_modal")
+        .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -924,10 +928,20 @@ pub(super) fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p:
         )
         .show(ctx, |ui| {
             ui.set_width((win_w - 36.0).max(340.0));
+            if crate::ui::components::modal_header(
+                ui,
+                Icon::Focus,
+                win_title,
+                i18n.pick("关闭 (Esc)", "Close (Esc)"),
+                p,
+            ) {
+                close_now = true;
+            }
+            ui.add_space(10.0);
             egui::ScrollArea::vertical()
                 .id_salt(("pomodoro_modal_outer_scroll", mode as u8))
                 .auto_shrink([false, true])
-                .max_height((max_h - 48.0).max(260.0))
+                .max_height((max_h - 80.0).max(220.0))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     match mode {
@@ -1173,7 +1187,7 @@ pub(super) fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p:
                                 let ts = rec.finished_at.with_timezone(&Local).format("%m-%d %H:%M");
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new(ts.to_string()).size(10.5).color(p.muted),
+                                        RichText::new(ts.to_string()).size(11.5).color(p.muted),
                                     );
                                     ui.add(
                                         egui::Label::new(
@@ -1401,6 +1415,10 @@ pub(super) fn render_pomodoro_modal(app: &mut DeskDoApp, ctx: &egui::Context, p:
                     }
                 });
         });
+
+    if let Some(ir) = win_resp {
+        ctx.move_to_top(ir.response.layer_id);
+    }
 
     if !open || close_now {
         app.pomodoro_modal = PomodoroModalMode::Closed;

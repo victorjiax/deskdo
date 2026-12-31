@@ -11,9 +11,9 @@ use crate::model::SyncStatus;
 use crate::platform;
 use crate::theme::{parse_hex_color, Palette};
 use crate::ui::components::{
-    accent_button, calendar_color_picker_dot, compact_chip_button, modern_slider, pill_chip,
-    pill_selector, pill_toggle_switch, sidebar_row, soft_hint, surface_button, toggle_switch_row,
-    CALENDAR_SOURCE_SWATCHES,
+    accent_button, calendar_color_picker_dot, compact_chip_button, modal_header, modal_scrim,
+    modern_slider, pill_chip, pill_selector, pill_toggle_switch, sidebar_row, soft_hint,
+    surface_button, toggle_switch_row, CALENDAR_SOURCE_SWATCHES,
 };
 use crate::ui::icons::{paint_icon, Icon};
 use crate::ui::{install_lightweight_fonts, DeskDoApp, SettingsTab};
@@ -25,19 +25,21 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
     let i18n = app.i18n();
     let mut open = app.show_settings;
 
-    let screen = ctx.screen_rect().size();
-    let max_w = (screen.x - 32.0).max(460.0);
-    let max_h = (screen.y - 44.0).max(320.0);
-    let win_w = 700.0_f32.min(max_w);
-    let win_h = 520.0_f32.min(max_h);
+    if modal_scrim(ctx, "deskdo_settings_backdrop", p) {
+        open = false;
+    }
 
-    egui::Window::new(i18n.settings())
-        .open(&mut open)
+    let screen = ctx.screen_rect().size();
+    let win_w = (screen.x - 40.0).clamp(480.0, 740.0).min((screen.x - 16.0).max(320.0));
+    let win_h = (screen.y - 56.0).clamp(340.0, 560.0).min((screen.y - 20.0).max(260.0));
+    let header_h = 42.0_f32;
+    let body_h = (win_h - header_h - 1.0).max(220.0);
+
+    let win_resp = egui::Window::new("deskdo_settings_modal")
+        .title_bar(false)
         .collapsible(false)
-        .resizable(true)
-        .default_size([win_w, win_h])
-        .min_size([460.0_f32.min(max_w), 320.0_f32.min(max_h)])
-        .max_size([max_w, max_h])
+        .resizable(false)
+        .fixed_size([win_w, win_h])
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(
             egui::Frame::NONE
@@ -47,13 +49,37 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                 .inner_margin(Margin::same(0)),
         )
         .show(ctx, |ui| {
-            let total_h = ui.available_height().clamp(260.0, max_h);
-            let rail_w = if ui.available_width() < 560.0 {
-                138.0
-            } else {
-                164.0
-            };
-            let content_w = (ui.available_width() - rail_w - 1.0).max(280.0);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+            // ── Unified Custom Frameless Header Bar ──
+            egui::Frame::NONE
+                .fill(p.sidebar_bg)
+                .corner_radius(CornerRadius {
+                    nw: 16,
+                    ne: 16,
+                    sw: 0,
+                    se: 0,
+                })
+                .inner_margin(Margin::symmetric(16, 9))
+                .show(ui, |ui| {
+                    ui.set_width((win_w - 32.0).max(200.0));
+                    if modal_header(
+                        ui,
+                        Icon::Settings,
+                        i18n.settings(),
+                        i18n.pick("关闭 (Esc)", "Close (Esc)"),
+                        p,
+                    ) {
+                        open = false;
+                    }
+                });
+
+            let (hdiv, _) = ui.allocate_exact_size(Vec2::new(win_w, 1.0), Sense::hover());
+            ui.painter()
+                .rect_filled(hdiv, CornerRadius::ZERO, p.hairline);
+
+            let rail_w = if win_w < 560.0 { 138.0 } else { 164.0 };
+            let content_w = (win_w - rail_w - 1.0).max(240.0);
 
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -70,8 +96,8 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     .inner_margin(Margin::symmetric(10, 14))
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
-                            ui.set_min_size(Vec2::new(rail_w - 20.0, total_h - 28.0));
-                            ui.set_max_size(Vec2::new(rail_w - 20.0, total_h - 28.0));
+                            ui.set_min_size(Vec2::new(rail_w - 20.0, body_h - 28.0));
+                            ui.set_max_size(Vec2::new(rail_w - 20.0, body_h - 28.0));
 
                             ui.spacing_mut().item_spacing.y = 3.0;
                             let tabs = [
@@ -147,17 +173,23 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     });
 
                 // Vertical 1px divider
-                let (div, _) = ui.allocate_exact_size(Vec2::new(1.0, total_h), Sense::hover());
+                let (div, _) = ui.allocate_exact_size(Vec2::new(1.0, body_h), Sense::hover());
                 ui.painter().rect_filled(div, CornerRadius::ZERO, p.hairline);
 
                 // ── Right Scrollable Detail Pane ──
                 egui::Frame::NONE
                     .fill(p.bg)
+                    .corner_radius(CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: 0,
+                        se: 16,
+                    })
                     .inner_margin(Margin::symmetric(20, 16))
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
-                            ui.set_min_size(Vec2::new(content_w - 40.0, total_h - 32.0));
-                            ui.set_max_size(Vec2::new(content_w - 40.0, total_h - 32.0));
+                            ui.set_min_size(Vec2::new(content_w - 40.0, body_h - 32.0));
+                            ui.set_max_size(Vec2::new(content_w - 40.0, body_h - 32.0));
                             egui::ScrollArea::vertical()
                                 .id_salt(("settings_tab_scroll", app.settings_tab))
                                 .auto_shrink([false, false])
@@ -176,6 +208,10 @@ pub fn render_settings_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     });
             });
         });
+
+    if let Some(ir) = win_resp {
+        ctx.move_to_top(ir.response.layer_id);
+    }
 
     app.show_settings = open;
 }
@@ -513,17 +549,25 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             });
 
             setting_row(ui, i18n.pick("同步间隔", "Sync Interval"), p, |ui| {
-                let mut mins_f = ((app.config.auto_sync_interval_secs / 60).clamp(1, 30)) as f32;
+                let mut mins_f = ((app.config.auto_sync_interval_secs / 60).clamp(1, 60)) as f32;
                 let lbl = if i18n.is_zh() {
                     format!("{:.0} 分钟", mins_f)
                 } else {
                     format!("{:.0} min", mins_f)
                 };
-                if modern_slider(ui, &mut mins_f, 1.0..=30.0, Some(1.0), 200.0, &lbl, p) {
-                    app.config.auto_sync_interval_secs = (mins_f.round() as u64).clamp(1, 30) * 60;
+                if modern_slider(ui, &mut mins_f, 1.0..=60.0, Some(1.0), 200.0, &lbl, p) {
+                    app.config.auto_sync_interval_secs = (mins_f.round() as u64).clamp(1, 60) * 60;
                     app.save_config();
                 }
             });
+            ui.label(
+                RichText::new(i18n.pick(
+                    "默认每 30 分钟后台同步一次；客户端新增或修改待办/日程会立即推送同步。",
+                    "Defaults to every 30 min in background; new or edited items sync immediately.",
+                ))
+                .size(11.5)
+                .color(p.muted),
+            );
         },
     );
 
@@ -977,7 +1021,7 @@ fn render_appearance_tab(
                     Pos2::new(thumb.right() + 10.0, rect.center().y + 8.5),
                     egui::Align2::LEFT_CENTER,
                     sys_state,
-                    egui::FontId::proportional(10.5),
+                    egui::FontId::proportional(11.5),
                     p.muted,
                 );
 
@@ -1199,31 +1243,49 @@ fn render_appearance_tab(
         |ui| {
             let slider_w = (ui.available_width() - 120.0).clamp(180.0, 320.0);
 
-            setting_row(ui, i18n.pick("主窗口", "Main Window"), p, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    for (lbl, val) in [("100%", 1.0_f32), ("85%", 0.85_f32), ("65%", 0.65_f32)] {
-                        let active = (app.config.main_window_opacity - val).abs() < 0.015;
-                        if pill_chip(ui, lbl, active, p).clicked() {
-                            app.config.main_window_opacity = val;
-                            app.applied_main_opacity = None;
-                            app.save_config();
+            let backdrop_locks_opacity =
+                app.config.window_backdrop != crate::config::WindowBackdrop::Solid;
+            ui.add_enabled_ui(!backdrop_locks_opacity, |ui| {
+                setting_row(ui, i18n.pick("主窗口", "Main Window"), p, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        for (lbl, val) in [("100%", 1.0_f32), ("85%", 0.85_f32), ("65%", 0.65_f32)] {
+                            let active = (app.config.main_window_opacity - val).abs() < 0.015;
+                            if pill_chip(ui, lbl, active, p).clicked() {
+                                app.config.main_window_opacity = val;
+                                app.applied_main_opacity = None;
+                                app.save_config();
+                            }
                         }
-                    }
+                    });
                 });
+                let main_lbl = if backdrop_locks_opacity {
+                    i18n.pick("材质接管", "DWM").to_string()
+                } else {
+                    format_opacity_pct(app.config.main_window_opacity as f64, is_zh)
+                };
+                if modern_slider(
+                    ui,
+                    &mut app.config.main_window_opacity,
+                    crate::config::MAIN_WINDOW_OPACITY_MIN..=1.0,
+                    Some(0.01),
+                    slider_w,
+                    &main_lbl,
+                    p,
+                ) {
+                    app.applied_main_opacity = None;
+                    app.save_config();
+                }
             });
-            let main_lbl = format_opacity_pct(app.config.main_window_opacity as f64, is_zh);
-            if modern_slider(
-                ui,
-                &mut app.config.main_window_opacity,
-                crate::config::MAIN_WINDOW_OPACITY_MIN..=1.0,
-                Some(0.01),
-                slider_w,
-                &main_lbl,
-                p,
-            ) {
-                app.applied_main_opacity = None;
-                app.save_config();
+            if backdrop_locks_opacity {
+                ui.label(
+                    RichText::new(i18n.pick(
+                        "云母/亚克力材质由系统接管透明度，切回「标准柔光」后可调节主窗口不透明度。",
+                        "Win11 Mica/Acrylic manages window translucency automatically; switch back to Solid to adjust opacity.",
+                    ))
+                    .size(11.5)
+                    .color(p.muted),
+                );
             }
 
             setting_row(ui, i18n.pick("桌面日历", "Calendar Widget"), p, |ui| {
@@ -1402,14 +1464,14 @@ fn render_appearance_tab(
                 app.save_config();
             }
 
+            let mut mini_pomo = app.config.show_mini_pomodoro_widget;
             if toggle_switch_row(
                 ui,
-                &mut app.config.show_mini_pomodoro_widget,
+                &mut mini_pomo,
                 i18n.pick("显示悬浮迷你番茄专注条（始终置顶）", "Show floating Mini Pomodoro Bar (always on top)"),
                 p,
             ) {
-                app.mini_pomodoro_style_applied = false;
-                app.save_config();
+                app.set_mini_pomodoro_enabled(mini_pomo);
             }
 
             if toggle_switch_row(
@@ -1777,14 +1839,14 @@ fn render_widgets_tab(app: &mut DeskDoApp, ctx: &egui::Context, ui: &mut egui::U
         p,
         i18n.pick("桌面日历插件", "Calendar Desktop Widget"),
         |ui| {
+            let mut widget_on = app.config.widget.enabled;
             if toggle_switch_row(
                 ui,
-                &mut app.config.widget.enabled,
+                &mut widget_on,
                 i18n.pick("启用桌面日历插件", "Enable Calendar Widget"),
                 p,
             ) {
-                app.widget_style_applied = false;
-                app.save_config();
+                app.set_desktop_widget_enabled(widget_on);
             }
 
             setting_row(ui, i18n.pick("默认视图", "Default View"), p, |ui| {
@@ -1907,14 +1969,14 @@ fn render_widgets_tab(app: &mut DeskDoApp, ctx: &egui::Context, ui: &mut egui::U
         p,
         i18n.pick("桌面四象限插件", "Quadrant Desktop Widget"),
         |ui| {
+            let mut quad_on = app.config.quadrant_widget.enabled;
             if toggle_switch_row(
                 ui,
-                &mut app.config.quadrant_widget.enabled,
+                &mut quad_on,
                 i18n.pick("启用四象限插件", "Enable Quadrant Widget"),
                 p,
             ) {
-                app.quadrant_widget_style_applied = false;
-                app.save_config();
+                app.set_quadrant_widget_enabled(quad_on);
             }
             if toggle_switch_row(
                 ui,
@@ -2311,7 +2373,7 @@ fn render_data_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
             if toggle_switch_row(
                 ui,
                 &mut app.config.update.auto_check_on_startup,
-                i18n.pick("启动时自动检查新版本", "Check for updates on startup"),
+                i18n.pick("每次打开时自动检查新版本", "Check for updates every time DeskDo opens"),
                 p,
             ) {
                 app.save_config();

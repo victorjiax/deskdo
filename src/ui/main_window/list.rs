@@ -140,6 +140,7 @@ pub(super) fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palett
     // Pure keyboard flow when no text box or modal has focus (↑/↓ move, Space done, Enter open, P pin, F focus, Delete undoable)
     let modal_open = app.quick_add.open
         || app.show_settings
+        || app.show_sync_panel
         || app.command_palette_open
         || app.pomodoro_modal != PomodoroModalMode::Closed;
     if !modal_open && !ui.ctx().wants_keyboard_input() && total_visible > 0 {
@@ -833,7 +834,7 @@ pub(super) fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palett
                         app.inline_list_recurrence = TaskRecurrence::None;
                         app.inline_list_priority = None;
                         app.save_cache();
-                        app.trigger_sync();
+                        app.trigger_all_syncs();
                     }
                 }
             });
@@ -1193,7 +1194,7 @@ pub(super) fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palett
                             (i18n.pick("今天", "Today"), p.accent, due_today),
                             (
                                 i18n.pick("未来 7 天", "Next 7 Days"),
-                                Color32::from_rgb(56, 189, 248),
+                                p.sky(),
                                 this_week,
                             ),
                             (i18n.pick("更晚", "Later"), p.text_secondary, later),
@@ -1216,7 +1217,7 @@ pub(super) fn render_list_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palett
                             (i18n.pick("中优先级", "Medium Priority"), p.warning, med),
                             (
                                 i18n.pick("低优先级", "Low Priority"),
-                                Color32::from_rgb(56, 189, 248),
+                                p.sky(),
                                 low,
                             ),
                         ]
@@ -1313,7 +1314,7 @@ pub(super) fn render_task_card(
             } else if selected || kb_focused {
                 Palette::with_alpha(p.accent, 0.72)
             } else if task.pinned && !is_archive {
-                Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.45)
+                Palette::with_alpha(p.amber(), 0.45)
             } else {
                 p.hairline
             },
@@ -1641,7 +1642,7 @@ pub(super) fn render_task_card(
                             // 2b. Star/Pin button (always visible when pinned; appears on hover otherwise)
                             if !is_archive && (task.pinned || card_hovered || selected) {
                                 let star_col = if task.pinned {
-                                    Color32::from_rgb(245, 158, 11)
+                                    p.amber()
                                 } else {
                                     p.muted
                                 };
@@ -1654,7 +1655,7 @@ pub(super) fn render_task_card(
                                     },
                                     20.0,
                                     star_col,
-                                    Palette::with_alpha(Color32::from_rgb(245, 158, 11), 0.14),
+                                    Palette::with_alpha(p.amber(), 0.14),
                                     if task.pinned {
                                         i18n.pick("取消星标置顶", "Unpin task")
                                     } else {
@@ -1785,7 +1786,7 @@ pub(super) fn render_task_card(
                                 ui.label(
                                     RichText::new(src)
                                         .size(11.5)
-                                        .color(Color32::from_rgb(56, 189, 248)),
+                                        .color(p.sky()),
                                 );
                             }
                         });

@@ -10,7 +10,7 @@ use crate::ui::components::{
 use crate::ui::icons::{paint_icon, Icon};
 use crate::ui::main_window::{month_grid_days, priority_color, shift_month};
 use crate::ui::{DeskDoApp, TaskEditDraft};
-use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
+use chrono::{Datelike, Local, NaiveDate, Weekday};
 use eframe::egui::{
     self, Color32, CornerRadius, Margin, Pos2, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
@@ -238,7 +238,7 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     r.center(),
                                     egui::Align2::CENTER_CENTER,
                                     *wd,
-                                    egui::FontId::proportional(10.5),
+                                    egui::FontId::proportional(11.0),
                                     if is_wk {
                                         Palette::with_alpha(p.accent, 0.85)
                                     } else {
@@ -319,12 +319,8 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                                 Palette::with_alpha(Color32::WHITE, 0.90)
                                             } else {
                                                 match hk {
-                                                    crate::lunar::HolidayKind::Rest => {
-                                                        Color32::from_rgb(16, 185, 129)
-                                                    }
-                                                    crate::lunar::HolidayKind::Work => {
-                                                        Color32::from_rgb(245, 158, 11)
-                                                    }
+                                                    crate::lunar::HolidayKind::Rest => p.emerald(),
+                                                    crate::lunar::HolidayKind::Work => p.amber(),
                                                 }
                                             };
                                             ui.painter().text(
@@ -532,7 +528,13 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                     } else {
                                         None
                                     }
-                                    .or_else(|| start_t.map(|st| st + Duration::hours(1)));
+                                    .or_else(|| {
+                                        start_t.map(|st| {
+                                            crate::model::CalendarEvent::clamp_single_day_end_time(
+                                                st, 60,
+                                            )
+                                        })
+                                    });
                                     let end_d = parsed.end_date.map(|d| d.max(ev_date));
                                     let cal_id = app
                                         .cache

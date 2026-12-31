@@ -435,6 +435,10 @@ pub struct AppConfig {
     /// Users can opt in to hide to system tray instead.
     pub minimize_to_tray_on_close: bool,
     pub auto_sync_interval_secs: u64,
+    /// One-time migration marker so v0.1–v0.7.2 configs using the old 5-minute (300s) default
+    /// upgrade once to the calmer 30-minute (1800s) interval while preserving custom user choices.
+    #[serde(default)]
+    pub sync_interval_v073_migrated: bool,
     pub enable_desktop_reminders: bool,
     /// Play a subtle native Windows system chime on reminder notifications and Pomodoro completion.
     pub enable_reminder_sound: bool,
@@ -569,6 +573,15 @@ impl AppConfig {
             }
             self.font_v2_migrated = true;
         }
+        if !self.sync_interval_v073_migrated {
+            if self.auto_sync_interval_secs == 300 {
+                self.auto_sync_interval_secs = 1800;
+            }
+            self.sync_interval_v073_migrated = true;
+        }
+        if self.auto_sync_interval_secs > 0 {
+            self.auto_sync_interval_secs = self.auto_sync_interval_secs.clamp(60, 3600);
+        }
         self.detail_drawer_width = if self.detail_drawer_width.is_finite() {
             self.detail_drawer_width.clamp(260.0, 520.0)
         } else {
@@ -591,7 +604,8 @@ impl Default for AppConfig {
             link_task_open_to_list: false,
             start_with_windows: false,
             minimize_to_tray_on_close: false,
-            auto_sync_interval_secs: 300,
+            auto_sync_interval_secs: 1800,
+            sync_interval_v073_migrated: true,
             enable_desktop_reminders: true,
             enable_reminder_sound: true,
             reminder_lead_minutes: 10,

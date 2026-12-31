@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.7.2
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.2");
+    // 1. Version incremented cleanly to 0.7.3
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.3");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -1954,6 +1954,74 @@ fn e2e_v072_nlp_ranges_multiday_badges_and_taskbar_dirty_state() {
     assert_eq!(st_a, st_b);
     st_b.text = "专注 24:59".into();
     assert_ne!(st_a, st_b);
+}
+
+#[test]
+fn e2e_v073_sync_interval_migration_midnight_clamp_and_theme_contrast() {
+    use deskdo::config::{AccentPreset, AppConfig, ThemePreset};
+    use deskdo::model::CalendarEvent;
+    use deskdo::theme::Palette;
+
+    // 1. Fresh config defaults to 30 minutes (1800s) and is already marked migrated
+    let fresh = AppConfig::default();
+    assert_eq!(fresh.auto_sync_interval_secs, 1800);
+    assert!(fresh.sync_interval_v073_migrated);
+
+    // 2. Legacy v0.7.2 config.json using old 300s default migrates once to 1800s
+    let dir = std::env::temp_dir().join(format!("deskdo-v073-{}", Uuid::new_v4()));
+    let store = LocalStore::new(dir.clone()).unwrap();
+    let legacy_json = r#"{"auto_sync_interval_secs": 300}"#;
+    std::fs::write(store.config_path(), legacy_json).unwrap();
+    let mut loaded = store.load_config();
+    assert_eq!(loaded.auto_sync_interval_secs, 1800);
+    assert!(loaded.sync_interval_v073_migrated);
+
+    // 3. After migration, if a user explicitly chooses 5 min (300s), subsequent reloads keep 300s
+    loaded.auto_sync_interval_secs = 300;
+    store.save_config(&loaded).unwrap();
+    let reloaded = store.load_config();
+    assert_eq!(reloaded.auto_sync_interval_secs, 300);
+    assert!(reloaded.sync_interval_v073_migrated);
+
+    // 4. Legacy config with a custom interval (e.g. 600s = 10 min) is preserved untouched
+    std::fs::write(store.config_path(), r#"{"auto_sync_interval_secs": 600}"#).unwrap();
+    let custom = store.load_config();
+    assert_eq!(custom.auto_sync_interval_secs, 600);
+    assert!(custom.sync_interval_v073_migrated);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 5. Midnight-safe single-day end-time clamping (23:30 + 60m -> 23:59, never 00:30!)
+    assert_eq!(
+        CalendarEvent::clamp_single_day_end_time(
+            NaiveTime::from_hms_opt(14, 15, 0).unwrap(),
+            60,
+        ),
+        NaiveTime::from_hms_opt(15, 15, 0).unwrap()
+    );
+    assert_eq!(
+        CalendarEvent::clamp_single_day_end_time(
+            NaiveTime::from_hms_opt(23, 30, 0).unwrap(),
+            60,
+        ),
+        NaiveTime::from_hms_opt(23, 59, 0).unwrap()
+    );
+    assert_eq!(
+        CalendarEvent::clamp_single_day_end_time(
+            NaiveTime::from_hms_opt(23, 55, 0).unwrap(),
+            45,
+        ),
+        NaiveTime::from_hms_opt(23, 59, 0).unwrap()
+    );
+
+    // 6. Theme-aware sky/amber/emerald colors are darker on Light/Paper for crisp contrast
+    let dark = Palette::from_config(ThemePreset::Dark, AccentPreset::Emerald);
+    let light = Palette::from_config(ThemePreset::Light, AccentPreset::Emerald);
+    let paper = Palette::from_config(ThemePreset::Paper, AccentPreset::Emerald);
+    assert!(light.sky().b() < dark.sky().b());
+    assert!(light.amber().g() < dark.amber().g());
+    assert!(light.emerald().g() < dark.emerald().g());
+    assert_eq!(light.sky(), paper.sky());
+    assert_eq!(light.amber(), paper.amber());
 }
 
 
