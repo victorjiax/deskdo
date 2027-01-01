@@ -615,7 +615,13 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             Vec2::new(cell_w, cell_h),
                                             Sense::click(),
                                         );
-                                        if resp.clicked() {
+                                        if resp.double_clicked() {
+                                            app.widget_selected_date = day;
+                                            app.widget_quick_is_event = true;
+                                            app.widget_focus_quick_input = true;
+                                            wctx.request_repaint();
+                                            ctx.request_repaint();
+                                        } else if resp.clicked() {
                                             app.widget_selected_date = day;
                                             if day.month() != app.widget_calendar_month.month()
                                                 || day.year() != app.widget_calendar_month.year()
@@ -829,7 +835,13 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             Vec2::new(cell_w, wk_cell_h),
                                             Sense::click(),
                                         );
-                                        if resp.clicked() {
+                                        if resp.double_clicked() {
+                                            app.widget_selected_date = day;
+                                            app.widget_quick_is_event = true;
+                                            app.widget_focus_quick_input = true;
+                                            wctx.request_repaint();
+                                            ctx.request_repaint();
+                                        } else if resp.clicked() {
                                             app.widget_selected_date = day;
                                             wctx.request_repaint();
                                             ctx.request_repaint();
@@ -1191,6 +1203,9 @@ pub fn render_desktop_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                             }
                                             crate::model::UndoKind::TaskDeleted => {
                                                 i18n.pick("已删除", "Deleted")
+                                            }
+                                            crate::model::UndoKind::EventDeleted { .. } => {
+                                                i18n.pick("已删除日程", "Deleted Event")
                                             }
                                         };
                                         egui::Frame::NONE
@@ -1658,6 +1673,49 @@ fn render_widget_bottom_quick_add(
                     app.widget_quick_is_event = !app.widget_quick_is_event;
                 }
 
+                if app.widget_quick_is_event && app.is_caldav_enabled() {
+                    let cur_target = app.default_writable_calendar_id();
+                    let is_dav = cur_target.starts_with("caldav:");
+                    let dav_col = app.effective_calendar_color(
+                        crate::dav::CALDAV_CALENDAR_ID,
+                        &app.config.dav.color_hex,
+                    );
+                    let chip_col = if is_dav { dav_col } else { p.accent };
+                    if compact_chip_button(
+                        ui,
+                        None,
+                        if is_dav { "DAV" } else { "G" },
+                        22.0,
+                        10.0,
+                        Palette::with_alpha(chip_col, 0.16),
+                        Palette::with_alpha(chip_col, 0.28),
+                        chip_col,
+                        Stroke::new(1.0_f32, Palette::with_alpha(chip_col, 0.42)),
+                    )
+                    .on_hover_text(i18n.pick(
+                        "点击切换日程写入目标（Google 日历 ↔ CalDAV 双向日历）",
+                        "Toggle default event calendar (Google ↔ CalDAV)",
+                    ))
+                    .clicked()
+                    {
+                        if is_dav {
+                            let g_cal = app
+                                .cache
+                                .calendars
+                                .iter()
+                                .find(|c| c.primary)
+                                .or_else(|| app.cache.calendars.first())
+                                .map(|c| c.id.clone())
+                                .unwrap_or_else(|| "primary".to_string());
+                            app.config.default_calendar_id = g_cal;
+                        } else {
+                            app.config.default_calendar_id =
+                                crate::dav::CALDAV_CALENDAR_ID.to_string();
+                        }
+                        app.save_config();
+                    }
+                }
+
                 let hint = if app.widget_quick_is_event {
                     i18n.pick("添加日程，如 14:30+开会...", "Add event (e.g. 14:30+Sync)...")
                 } else {
@@ -1674,6 +1732,10 @@ fn render_widget_bottom_quick_add(
                                 .color(Palette::with_alpha(p.muted, 0.48)),
                         ),
                 );
+                if app.widget_focus_quick_input {
+                    app.widget_focus_quick_input = false;
+                    resp.request_focus();
+                }
                 let enter = (resp.lost_focus() || resp.has_focus())
                     && ui.input(|i| i.key_pressed(egui::Key::Enter));
 

@@ -92,6 +92,27 @@ pub struct QuickAddState {
     pub notes: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReminderTarget {
+    Event {
+        event_id: String,
+        meeting_url: Option<String>,
+    },
+    Task {
+        task_id: String,
+    },
+}
+
+/// Actionable in-app reminder strip shown when an upcoming event or timed task fires
+/// (supports Snooze 10m, 1-click Join Meeting, Start Focus, or Mark Done).
+#[derive(Debug, Clone)]
+pub struct ActiveReminderBanner {
+    pub title: String,
+    pub body: String,
+    pub target: ReminderTarget,
+    pub fired_at: Instant,
+}
+
 pub struct DeskDoApp {
     pub store: LocalStore,
     pub config: AppConfig,
@@ -125,6 +146,7 @@ pub struct DeskDoApp {
     pub command_palette_index: usize,
     pub board_drag_task_id: Option<String>,
     pub calendar_drag_task_id: Option<String>,
+    pub calendar_drag_event_id: Option<String>,
     pub quadrant_widget_drag_task_id: Option<String>,
     pub batch_select_mode: bool,
     pub selected_task_ids: HashSet<String>,
@@ -186,6 +208,8 @@ pub struct DeskDoApp {
     pub widget_selected_date: NaiveDate,
     pub widget_quick_task_input: String,
     pub widget_quick_is_event: bool,
+    pub widget_focus_quick_input: bool,
+    pub flyout_focus_quick_input: bool,
     pub widget_quick_picker_open: bool,
     pub widget_quick_time: Option<NaiveTime>,
     pub widget_quick_recurrence: TaskRecurrence,
@@ -204,6 +228,11 @@ pub struct DeskDoApp {
     pub subtask_input: String,
     pub pending_undo: Option<PendingUndo>,
     pub status_banner: Option<(String, Instant)>,
+    pub active_reminder: Option<ActiveReminderBanner>,
+    pub snoozed_reminders: Vec<(ActiveReminderBanner, Instant)>,
+    pub caldav_discovering: bool,
+    pub discovered_caldav_calendars: Vec<crate::dav::CalDavCalendarChoice>,
+    pub caldav_discover_error: Option<String>,
     pub pomodoro: PomodoroState,
     pub pomodoro_modal: PomodoroModalMode,
     pub pomodoro_picker_query: String,
@@ -440,6 +469,7 @@ impl DeskDoApp {
             command_palette_index: 0,
             board_drag_task_id: None,
             calendar_drag_task_id: None,
+            calendar_drag_event_id: None,
             quadrant_widget_drag_task_id: None,
             batch_select_mode: false,
             selected_task_ids: HashSet::new(),
@@ -490,6 +520,8 @@ impl DeskDoApp {
             widget_selected_date: today,
             widget_quick_task_input: String::new(),
             widget_quick_is_event: false,
+            widget_focus_quick_input: false,
+            flyout_focus_quick_input: false,
             widget_quick_picker_open: false,
             widget_quick_time: None,
             widget_quick_recurrence: TaskRecurrence::None,
@@ -506,6 +538,11 @@ impl DeskDoApp {
             subtask_input: String::new(),
             pending_undo: None,
             status_banner: None,
+            active_reminder: None,
+            snoozed_reminders: Vec::new(),
+            caldav_discovering: false,
+            discovered_caldav_calendars: Vec::new(),
+            caldav_discover_error: None,
             pomodoro: PomodoroState::default(),
             pomodoro_modal: PomodoroModalMode::Closed,
             pomodoro_picker_query: String::new(),
@@ -2002,6 +2039,109 @@ impl DeskDoApp {
         }
     }
 
+    /// Deletes a calendar event with an 8-second Undo toast (`Ctrl+Z` supported) and syncs the change.
+    pub fn delete_event_with_undo(&mut self, event_id: &str, undo_seconds: i64) {
+        let enqueue = platform::has_saved_tokens() && !self.config.calendar_read_only;
+        let Some((removed, caldav_meta, was_caldav_dirty)) =
+            self.cache.delete_calendar_event_for_undo(event_id, enqueue)
+        else {
+            return;
+        };
+        if self
+            .event_edit_draft
+            .as_ref()
+            .is_some_and(|d| d.event_id == event_id)
+        {
+            self.event_edit_draft = None;
+        }
+        let cal_id = removed.calendar_id.clone();
+        self.pending_undo = Some(PendingUndo {
+            task_id: removed.id.clone(),
+            task_title: removed.summary.clone(),
+            kind: UndoKind::EventDeleted {
+                event: Box::new(removed),
+                caldav_meta,
+                was_caldav_dirty,
+            },
+            expires_at: Utc::now() + Duration::seconds(undo_seconds),
+        });
+        self.save_cache();
+        self.sync_after_calendar_write(&cal_id);
+    }
+
+    /// Reschedules a writable calendar event (Google or CalDAV) to `new_start_date`, preserving
+    /// multi-day span and triggering the appropriate sync backend.
+    pub fn reschedule_event_to_date(&mut self, event_id: &str, new_start_date: NaiveDate) {
+        let enqueue = platform::has_saved_tokens() && !self.config.calendar_read_only;
+        if let Some(cal_id) =
+            self.cache
+                .reschedule_calendar_event_to_date(event_id, new_start_date, enqueue)
+        {
+            if let Some(draft) = self.event_edit_draft.as_mut() {
+                if draft.event_id == event_id {
+                    if let Some(ev) = self.cache.events.iter().find(|e| e.id == event_id) {
+                        *draft = EventEditDraft::from_event(ev);
+                    }
+                }
+            }
+            self.save_cache();
+            self.sync_after_calendar_write(&cal_id);
+            let msg = if self.i18n().is_zh() {
+                format!("日程已改期至 {}", new_start_date.format("%m-%d"))
+            } else {
+                format!("Event moved to {}", new_start_date.format("%b %d"))
+            };
+            self.set_banner(msg);
+        }
+    }
+
+    /// Duplicates an editable calendar event on its current date/time and triggers sync.
+    pub fn duplicate_event_and_sync(&mut self, event_id: &str) {
+        let enqueue = platform::has_saved_tokens() && !self.config.calendar_read_only;
+        if let Some(created) = self.cache.duplicate_calendar_event(event_id, enqueue) {
+            self.save_cache();
+            self.sync_after_calendar_write(&created.calendar_id);
+            self.set_banner(
+                self.i18n()
+                    .pick("已创建日程副本", "Event duplicated")
+                    .to_string(),
+            );
+        }
+    }
+
+    /// Starts a Pomodoro focus session titled after a calendar event/timeblock.
+    pub fn focus_on_calendar_event(&mut self, ev: &CalendarEvent) {
+        self.pomodoro
+            .focus_on_task_with_id(None, ev.summary.clone());
+        self.pomodoro.running = true;
+        self.last_pomodoro_tick = Instant::now();
+        self.sync_tray_tooltip();
+        let msg = if self.i18n().is_zh() {
+            format!("已为日程「{}」开启番茄专注", ev.summary)
+        } else {
+            format!("Started Focus for \"{}\"", ev.summary)
+        };
+        self.set_banner(msg);
+    }
+
+    /// Runs 3-step CalDAV `PROPFIND` to list all writable VEVENT calendars for Settings picker.
+    pub fn trigger_caldav_discover(&mut self) {
+        if self.config.dav.server_url.trim().is_empty() {
+            self.caldav_discover_error = Some(
+                self.i18n()
+                    .pick("请先填写 CalDAV 服务器地址", "Please enter CalDAV server URL first")
+                    .to_string(),
+            );
+            return;
+        }
+        self.caldav_discovering = true;
+        self.caldav_discover_error = None;
+        let _ = self.sync_tx.send(SyncCommand::DiscoverCalDavCalendars {
+            proxy_url: self.config.proxy_url.clone(),
+            dav: self.config.dav.clone(),
+        });
+    }
+
     pub fn apply_undo(&mut self) {
         if let Some(undo) = self.pending_undo.take() {
             let enqueue = platform::has_saved_tokens();
@@ -2014,14 +2154,32 @@ impl DeskDoApp {
                     if let Some(spawned) = spawned_task_id {
                         self.cache.remove_spawned_task_for_undo(&spawned, enqueue);
                     }
+                    self.save_cache();
+                    if enqueue {
+                        self.trigger_sync();
+                    }
                 }
                 UndoKind::TaskDeleted => {
                     let _ = self.cache.undo_delete_task(&undo.task_id, enqueue);
+                    self.save_cache();
+                    if enqueue {
+                        self.trigger_sync();
+                    }
                 }
-            }
-            self.save_cache();
-            if enqueue {
-                self.trigger_sync();
+                UndoKind::EventDeleted {
+                    event,
+                    caldav_meta,
+                    was_caldav_dirty,
+                } => {
+                    let cal_id = self.cache.undo_delete_calendar_event(
+                        *event,
+                        caldav_meta,
+                        was_caldav_dirty,
+                        enqueue && !self.config.calendar_read_only,
+                    );
+                    self.save_cache();
+                    self.sync_after_calendar_write(&cal_id);
+                }
             }
         }
     }
@@ -2098,7 +2256,30 @@ impl DeskDoApp {
         let lead = self.config.reminder_lead_minutes.max(1);
         let is_zh = self.i18n().is_zh();
 
-        let mut fired: Vec<(String, String, String)> = Vec::new();
+        // Re-fire any user-snoozed reminders whose 10-minute timer has elapsed
+        if !self.snoozed_reminders.is_empty() {
+            let now_inst = Instant::now();
+            let mut still_waiting = Vec::new();
+            let mut due_snoozed = Vec::new();
+            for (rem, due_at) in self.snoozed_reminders.drain(..) {
+                if now_inst >= due_at {
+                    due_snoozed.push(rem);
+                } else {
+                    still_waiting.push((rem, due_at));
+                }
+            }
+            self.snoozed_reminders = still_waiting;
+            for mut rem in due_snoozed {
+                rem.fired_at = now_inst;
+                platform::send_desktop_notification(&rem.title, &rem.body);
+                if self.config.enable_reminder_sound {
+                    platform::play_notification_chime();
+                }
+                self.active_reminder = Some(rem);
+            }
+        }
+
+        let mut fired: Vec<(String, String, String, ReminderTarget)> = Vec::new();
 
         for ev in self.cache.all_events() {
             if ev.all_day
@@ -2123,7 +2304,15 @@ impl DeskDoApp {
                     } else {
                         format!("{} ({}, in {}m)", ev.summary, st.format("%H:%M"), mins)
                     };
-                    fired.push((key, title, body));
+                    fired.push((
+                        key,
+                        title,
+                        body,
+                        ReminderTarget::Event {
+                            event_id: ev.id.clone(),
+                            meeting_url: ev.meeting_url(),
+                        },
+                    ));
                 }
             }
         }
@@ -2144,18 +2333,30 @@ impl DeskDoApp {
                         "Task Reminder".to_string()
                     };
                     let body = format!("{} {} ({})", t.quadrant.tag(), t.title, rt.format("%H:%M"));
-                    fired.push((key, title, body));
+                    fired.push((
+                        key,
+                        title,
+                        body,
+                        ReminderTarget::Task {
+                            task_id: t.id.clone(),
+                        },
+                    ));
                 }
             }
         }
 
-        for (key, title, body) in fired {
+        for (key, title, body, target) in fired {
             self.notified_reminders.insert(key);
             platform::send_desktop_notification(&title, &body);
             if self.config.enable_reminder_sound {
                 platform::play_notification_chime();
             }
-            self.set_banner(format!("{title}: {body}"));
+            self.active_reminder = Some(ActiveReminderBanner {
+                title,
+                body,
+                target,
+                fired_at: Instant::now(),
+            });
         }
     }
 
@@ -2316,7 +2517,9 @@ impl DeskDoApp {
                         }
                     }
                     if let Some(undo) = &self.pending_undo {
-                        if !self.cache.tasks.iter().any(|t| t.id == undo.task_id) {
+                        if !matches!(undo.kind, UndoKind::EventDeleted { .. })
+                            && !self.cache.tasks.iter().any(|t| t.id == undo.task_id)
+                        {
                             self.pending_undo = None;
                         }
                     }
@@ -2486,6 +2689,33 @@ impl DeskDoApp {
                     self.dav_syncing = false;
                     self.dav_last_status = Some((err.clone(), true));
                     self.set_banner(format!("DAV 同步失败：{err}"));
+                }
+                SyncEvent::CalDavCalendarsDiscovered(res) => {
+                    self.caldav_discovering = false;
+                    match res {
+                        Ok(list) => {
+                            let cnt = list.len();
+                            self.caldav_discover_error = None;
+                            if cnt == 1 {
+                                let chosen = &list[0];
+                                if self.config.dav.server_url.trim() != chosen.url.trim() {
+                                    self.config.dav.server_url = chosen.url.clone();
+                                    self.save_config();
+                                }
+                            }
+                            self.discovered_caldav_calendars = list;
+                            let msg = if self.i18n().is_zh() {
+                                format!("已探测到 {cnt} 个可写 CalDAV 日历，可在下方下拉列表直接选择")
+                            } else {
+                                format!("Discovered {cnt} writable CalDAV calendars")
+                            };
+                            self.set_banner(msg);
+                        }
+                        Err(err) => {
+                            self.caldav_discover_error = Some(err.clone());
+                            self.set_banner(err);
+                        }
+                    }
                 }
                 SyncEvent::WeatherFetched(snap) => {
                     self.cache.weather = Some(snap);

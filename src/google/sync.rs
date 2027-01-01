@@ -67,6 +67,10 @@ pub enum SyncCommand {
         dav: crate::config::DavConfig,
         local_cache: Box<crate::model::CachedData>,
     },
+    DiscoverCalDavCalendars {
+        proxy_url: String,
+        dav: crate::config::DavConfig,
+    },
 }
 
 #[derive(Debug)]
@@ -99,6 +103,7 @@ pub enum SyncEvent {
     },
     DavSyncSucceeded(Box<crate::dav::DavSyncOutcome>),
     DavSyncFailed(String),
+    CalDavCalendarsDiscovered(Result<Vec<crate::dav::CalDavCalendarChoice>, String>),
     WeatherFetched(crate::weather::WeatherSnapshot),
     WeatherFailed(String),
     WeatherCitiesFound(Vec<crate::weather::CitySearchResult>),
@@ -720,6 +725,30 @@ pub fn spawn_sync_worker(
                                 Ok(outcome) => emit(SyncEvent::DavSyncSucceeded(Box::new(outcome))),
                                 Err(err) => emit(SyncEvent::DavSyncFailed(err)),
                             }
+                        }
+                        SyncCommand::DiscoverCalDavCalendars { proxy_url, dav } => {
+                            let (http, has_proxy, proxy_changed) =
+                                get_http(&mut http_slot, &proxy_url);
+                            if proxy_changed {
+                                prefer_mirror = false;
+                            }
+                            let url = dav.server_url.trim();
+                            let user = dav.username.trim();
+                            let pass = dav.password.trim();
+                            let first =
+                                crate::dav::discover_caldav_calendars(http, url, user, pass).await;
+                            let res = match first {
+                                Err(err) if has_proxy && is_transport_error(&err) => {
+                                    tracing::warn!(
+                                        "CalDAV discovery failed via proxy ({err}); retrying direct connection"
+                                    );
+                                    let direct = get_direct_http(&mut direct_http_slot);
+                                    crate::dav::discover_caldav_calendars(direct, url, user, pass)
+                                        .await
+                                }
+                                other => other,
+                            };
+                            emit(SyncEvent::CalDavCalendarsDiscovered(res));
                         }
                     }
                 }

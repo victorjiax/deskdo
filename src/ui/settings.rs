@@ -932,22 +932,89 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     });
                 });
                 setting_row(ui, i18n.pick("服务器地址", "Server URL"), p, |ui| {
-                    let hint = if app.config.dav.mode.eq_ignore_ascii_case("caldav") {
-                        "https://cloud.example.com/remote.php/dav/calendars/user/personal/"
+                    let is_caldav_mode = app.config.dav.mode.eq_ignore_ascii_case("caldav");
+                    let hint = if is_caldav_mode {
+                        "https://caldav.icloud.com/ 或 Nextcloud 日历地址"
                     } else {
                         "https://dav.jianguoyun.com/dav/DeskDo/"
                     };
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut app.config.dav.server_url)
-                                .desired_width(276.0)
-                                .hint_text(soft_hint(hint, 12.0, p)),
-                        )
-                        .changed()
-                    {
-                        app.save_config();
-                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut app.config.dav.server_url)
+                                    .desired_width(if is_caldav_mode { 206.0 } else { 276.0 })
+                                    .hint_text(soft_hint(hint, 12.0, p)),
+                            )
+                            .changed()
+                        {
+                            app.save_config();
+                        }
+                        if is_caldav_mode {
+                            let btn_lbl = if app.caldav_discovering {
+                                i18n.pick("探测中...", "Scanning...")
+                            } else {
+                                i18n.pick("探测日历", "Discover")
+                            };
+                            if surface_button(ui, None, btn_lbl, !app.caldav_discovering, p)
+                                .on_hover_text(i18n.pick(
+                                    "自动列出该 CalDAV 账号下所有可写日历，点选即可切换同步目标",
+                                    "Discover all writable VEVENT calendars under this CalDAV account",
+                                ))
+                                .clicked()
+                            {
+                                app.trigger_caldav_discover();
+                            }
+                        }
+                    });
                 });
+                if app.config.dav.mode.eq_ignore_ascii_case("caldav") {
+                    if let Some(err) = &app.caldav_discover_error {
+                        ui.label(RichText::new(err).size(11.5).color(p.danger));
+                    }
+                    if !app.discovered_caldav_calendars.is_empty() {
+                        let choices = app.discovered_caldav_calendars.clone();
+                        setting_row(ui, i18n.pick("选择日历", "Pick Calendar"), p, |ui| {
+                            let cur_url = app.config.dav.server_url.trim().to_string();
+                            let opts: Vec<(String, String, Option<Color32>)> = choices
+                                .iter()
+                                .map(|c| {
+                                    (
+                                        c.url.clone(),
+                                        c.display_name.clone(),
+                                        Some(crate::theme::parse_hex_color(
+                                            &app.config.dav.color_hex,
+                                        )),
+                                    )
+                                })
+                                .collect();
+                            let cur_name = choices
+                                .iter()
+                                .find(|c| c.url.trim() == cur_url)
+                                .map(|c| c.display_name.clone())
+                                .unwrap_or_else(|| {
+                                    i18n.pick("请选择探测到的日历...", "Select discovered calendar...")
+                                        .to_string()
+                                });
+                            if let Some(next_url) = crate::ui::components::modern_dropdown(
+                                ui,
+                                "settings_caldav_discovered_combo",
+                                &cur_url,
+                                &cur_name,
+                                Some(crate::theme::parse_hex_color(&app.config.dav.color_hex)),
+                                &opts,
+                                240.0,
+                                p,
+                            ) {
+                                app.config.dav.server_url = next_url;
+                                app.save_config();
+                                if app.config.dav.enabled {
+                                    app.trigger_dav_sync();
+                                }
+                            }
+                        });
+                    }
+                }
                 setting_row(ui, i18n.pick("账号 / 密码", "Credentials"), p, |ui| {
                     if ui
                         .add(

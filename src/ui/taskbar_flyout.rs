@@ -401,7 +401,11 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         }
                                     }
 
-                                    if resp.clicked() {
+                                    if resp.double_clicked() {
+                                        app.flyout_selected_date = d;
+                                        app.flyout_quick_is_event = true;
+                                        app.flyout_focus_quick_input = true;
+                                    } else if resp.clicked() {
                                         app.flyout_selected_date = d;
                                         if d.month() != cur_month {
                                             app.flyout_calendar_month =
@@ -499,6 +503,10 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         p,
                                     )),
                             );
+                            if app.flyout_focus_quick_input {
+                                app.flyout_focus_quick_input = false;
+                                r.request_focus();
+                            }
                             let enter = (r.lost_focus() || r.has_focus())
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             let click = icon_button(
@@ -620,15 +628,77 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         ui.painter().rect_filled(bar, CornerRadius::same(2), col);
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = 1.0;
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&ev.summary)
-                                                        .size(12.0)
-                                                        .strong()
-                                                        .color(p.text),
+                                            let ev_lbl = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        RichText::new(&ev.summary)
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(p.text),
+                                                    )
+                                                    .truncate()
+                                                    .sense(Sense::click()),
                                                 )
-                                                .truncate(),
-                                            );
+                                                .on_hover_text(i18n.pick(
+                                                    "点击在主窗口打开日程详情 · 右键顺延或删除",
+                                                    "Click to open in main window · Right-click for actions",
+                                                ));
+                                            if ev_lbl.clicked() {
+                                                app.active_tab = crate::ui::MainTab::Calendar;
+                                                app.main_selected_date = ev.start_date;
+                                                app.main_calendar_month = NaiveDate::from_ymd_opt(
+                                                    ev.start_date.year(),
+                                                    ev.start_date.month(),
+                                                    1,
+                                                )
+                                                .unwrap_or(ev.start_date);
+                                                app.open_event_detail(ev);
+                                                open_main_requested = true;
+                                                close_flyout = true;
+                                            }
+                                            let ev_editable = !(ev.id.starts_with("ics:")
+                                                || ev.calendar_id.starts_with("ics:")
+                                                || (ev.calendar_id.starts_with("caldav:")
+                                                    && crate::model::ics::is_rrule_expanded_event_id(
+                                                        &ev.id,
+                                                    )));
+                                            ev_lbl.context_menu(|ui| {
+                                                if ui
+                                                    .button(i18n.pick("在主窗口查看详情", "Open Details"))
+                                                    .clicked()
+                                                {
+                                                    app.active_tab = crate::ui::MainTab::Calendar;
+                                                    app.main_selected_date = ev.start_date;
+                                                    app.open_event_detail(ev);
+                                                    open_main_requested = true;
+                                                    close_flyout = true;
+                                                    ui.close();
+                                                }
+                                                if ev_editable {
+                                                    if ui
+                                                        .button(i18n.pick("顺延到明天", "Move to Tomorrow"))
+                                                        .clicked()
+                                                    {
+                                                        app.reschedule_event_to_date(
+                                                            &ev.id,
+                                                            today + chrono::Duration::days(1),
+                                                        );
+                                                        ui.close();
+                                                    }
+                                                    if ui
+                                                        .button(
+                                                            RichText::new(
+                                                                i18n.pick("删除日程（可撤销）", "Delete Event"),
+                                                            )
+                                                            .color(p.danger),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        app.delete_event_with_undo(&ev.id, 8);
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
                                             ui.horizontal_wrapped(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
                                                 let mut meta = ev.time_label();
@@ -729,18 +799,50 @@ pub fn render_taskbar_flyout_viewport(app: &mut DeskDoApp, ctx: &egui::Context, 
                                         } else {
                                             rt = rt.color(p.text);
                                         }
-                                        if ui
+                                        let t_lbl = ui
                                             .add(
                                                 egui::Label::new(rt)
                                                     .truncate()
                                                     .sense(Sense::click()),
                                             )
-                                            .clicked()
-                                        {
+                                            .on_hover_text(i18n.pick(
+                                                "点击在主窗口编辑 · 右键顺延到明天或删除",
+                                                "Click to edit in main window · Right-click to postpone/delete",
+                                            ));
+                                        if t_lbl.clicked() {
                                             app.edit_draft = Some(TaskEditDraft::from_task(t));
                                             open_main_requested = true;
                                             close_flyout = true;
                                         }
+                                        t_lbl.context_menu(|ui| {
+                                            if ui
+                                                .button(i18n.pick("顺延到明天", "Postpone to Tomorrow"))
+                                                .clicked()
+                                            {
+                                                let tmrw = today + chrono::Duration::days(1);
+                                                if app.cache.set_task_due_date(
+                                                    &t.id,
+                                                    Some(tmrw),
+                                                    platform::has_saved_tokens(),
+                                                ) {
+                                                    app.save_cache();
+                                                    app.trigger_all_syncs();
+                                                }
+                                                ui.close();
+                                            }
+                                            if ui
+                                                .button(
+                                                    RichText::new(
+                                                        i18n.pick("删除任务（可撤销）", "Delete Task"),
+                                                    )
+                                                    .color(p.danger),
+                                                )
+                                                .clicked()
+                                            {
+                                                app.delete_task_with_undo(&t.id, 8);
+                                                ui.close();
+                                            }
+                                        });
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {

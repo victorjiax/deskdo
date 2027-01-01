@@ -346,7 +346,7 @@ pub struct CalendarInfo {
     pub access_role: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CalendarEvent {
     pub id: String,
     pub calendar_id: String,
@@ -703,6 +703,11 @@ pub enum UndoKind {
         spawned_task_id: Option<String>,
     },
     TaskDeleted,
+    EventDeleted {
+        event: Box<CalendarEvent>,
+        caldav_meta: Option<(String, Option<String>)>,
+        was_caldav_dirty: bool,
+    },
 }
 
 #[derive(Debug, Clone)]

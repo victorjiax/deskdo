@@ -355,6 +355,9 @@ pub fn render_quadrant_widget_viewport(app: &mut DeskDoApp, ctx: &egui::Context,
                                     i18n.pick("已完成", "Done")
                                 }
                                 crate::model::UndoKind::TaskDeleted => i18n.pick("已删除", "Deleted"),
+                                crate::model::UndoKind::EventDeleted { .. } => {
+                                    i18n.pick("已删除日程", "Deleted Event")
+                                }
                             };
                             egui::Frame::NONE
                                 .fill(p.accent_soft)

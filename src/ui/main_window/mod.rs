@@ -1287,6 +1287,9 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                     crate::model::UndoKind::TaskDeleted => {
                         (i18n.pick("已删除", "Deleted"), p.danger, Icon::Trash)
                     }
+                    crate::model::UndoKind::EventDeleted { .. } => {
+                        (i18n.pick("已删除日程", "Deleted Event"), p.danger, Icon::Calendar)
+                    }
                 };
                 egui::Frame::NONE
                     .fill(p.card_bg)
@@ -1319,6 +1322,150 @@ pub fn render_main_workspace(app: &mut DeskDoApp, ctx: &egui::Context, p: Palett
                             }
                         });
                     });
+                ui.add_space(8.0);
+            }
+
+            // Actionable In-App Reminder Card (Snooze 10m / Join Meeting / Start Focus / Mark Done)
+            if let Some(rem) = app.active_reminder.clone() {
+                let mut dismiss = false;
+                let mut snooze = false;
+                egui::Frame::NONE
+                    .fill(Palette::with_alpha(p.accent, 0.11))
+                    .stroke(Stroke::new(1.0_f32, Palette::with_alpha(p.accent, 0.45)))
+                    .corner_radius(CornerRadius::same(11))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                            paint_icon(ui.painter(), ir, Icon::Clock, p.accent);
+                            ui.label(
+                                RichText::new(format!("{} · {}", rem.title, rem.body))
+                                    .size(12.5)
+                                    .strong()
+                                    .color(p.text),
+                            );
+                            match &rem.target {
+                                crate::ui::ReminderTarget::Event {
+                                    event_id,
+                                    meeting_url,
+                                } => {
+                                    if let Some(url) = meeting_url {
+                                        if pill_chip(
+                                            ui,
+                                            i18n.pick("一键入会", "Join"),
+                                            true,
+                                            p,
+                                        )
+                                        .clicked()
+                                        {
+                                            let _ = open::that(url);
+                                            dismiss = true;
+                                        }
+                                    }
+                                    if pill_chip(
+                                        ui,
+                                        i18n.pick("查看", "View"),
+                                        false,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        let ev_opt = app
+                                            .cache
+                                            .all_events()
+                                            .find(|e| e.id == *event_id)
+                                            .cloned();
+                                        if let Some(ev) = ev_opt {
+                                            app.active_tab = MainTab::Calendar;
+                                            app.main_selected_date = ev.start_date;
+                                            app.main_calendar_month = NaiveDate::from_ymd_opt(
+                                                ev.start_date.year(),
+                                                ev.start_date.month(),
+                                                1,
+                                            )
+                                            .unwrap_or(ev.start_date);
+                                            app.open_event_detail(&ev);
+                                        }
+                                        dismiss = true;
+                                    }
+                                }
+                                crate::ui::ReminderTarget::Task { task_id } => {
+                                    if pill_chip(
+                                        ui,
+                                        i18n.pick("开始专注", "Focus"),
+                                        true,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        if let Some(t) = app
+                                            .cache
+                                            .tasks
+                                            .iter()
+                                            .find(|t| t.id == *task_id)
+                                            .cloned()
+                                        {
+                                            app.pomodoro.focus_on_task_with_id(
+                                                Some(t.id.clone()),
+                                                t.title.clone(),
+                                            );
+                                            app.pomodoro.running = true;
+                                            app.last_pomodoro_tick = std::time::Instant::now();
+                                            app.sync_tray_tooltip();
+                                        }
+                                        dismiss = true;
+                                    }
+                                    if pill_chip(
+                                        ui,
+                                        i18n.pick("完成", "Done"),
+                                        false,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.toggle_task_complete(task_id, 8);
+                                        dismiss = true;
+                                    }
+                                }
+                            }
+                            if pill_chip(
+                                ui,
+                                i18n.pick("稍后 10m", "Snooze 10m"),
+                                false,
+                                p,
+                            )
+                            .clicked()
+                            {
+                                snooze = true;
+                            }
+                            if icon_button(
+                                ui,
+                                Icon::Close,
+                                20.0,
+                                p.muted,
+                                p.card_hover,
+                                i18n.pick("关闭提醒", "Dismiss"),
+                            )
+                            .clicked()
+                            {
+                                dismiss = true;
+                            }
+                        });
+                    });
+                if snooze {
+                    app.snoozed_reminders.push((
+                        rem,
+                        std::time::Instant::now() + std::time::Duration::from_secs(600),
+                    ));
+                    app.active_reminder = None;
+                    app.set_banner(
+                        i18n.pick("已延后 10 分钟再次提醒", "Snoozed reminder for 10 minutes")
+                            .to_string(),
+                    );
+                } else if dismiss {
+                    app.active_reminder = None;
+                }
                 ui.add_space(8.0);
             }
 

@@ -12,6 +12,9 @@ use uuid::Uuid;
 
 const DATA_DIR_POINTER_FILE: &str = "deskdo_data_dir.txt";
 
+/// Snapshot tuple `(event, caldav_meta, was_caldav_dirty)` returned by `delete_calendar_event_for_undo`.
+pub type DeletedEventUndo = (CalendarEvent, Option<(String, Option<String>)>, bool);
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("I/O error: {0}")]
@@ -1496,27 +1499,181 @@ impl CachedData {
     }
 
     pub fn delete_calendar_event(&mut self, event_id: &str, enqueue_sync: bool) -> bool {
-        let Some(pos) = self.events.iter().position(|e| e.id == event_id) else {
-            return false;
-        };
+        self.delete_calendar_event_for_undo(event_id, enqueue_sync)
+            .is_some()
+    }
+
+    /// Deletes a calendar event while returning its snapshot + CalDAV metadata so an 8-second
+    /// `Ctrl+Z` undo can cleanly restore it (including canceling pending remote deletions).
+    pub fn delete_calendar_event_for_undo(
+        &mut self,
+        event_id: &str,
+        enqueue_sync: bool,
+    ) -> Option<DeletedEventUndo> {
+        let pos = self.events.iter().position(|e| e.id == event_id)?;
         let removed = self.events.remove(pos);
         if removed.calendar_id.starts_with("caldav:") {
-            self.caldav_dirty_ids.remove(&removed.id);
-            if let Some((href, _)) = self.caldav_meta.remove(&removed.id) {
-                self.caldav_pending_deletes.insert(removed.id, href);
+            let was_dirty = self.caldav_dirty_ids.remove(&removed.id);
+            let meta = self.caldav_meta.remove(&removed.id);
+            if let Some((ref href, _)) = meta {
+                self.caldav_pending_deletes
+                    .insert(removed.id.clone(), href.clone());
             }
-            return true;
+            return Some((removed, meta, was_dirty));
         }
         if !self.is_demo_data && !is_demo_id(event_id) {
             self.deleted_event_ids.insert(removed.id.clone(), Utc::now());
         }
         if enqueue_sync && !self.is_demo_data && !is_demo_id(event_id) {
             self.enqueue(PendingOp::DeleteCalendarEvent {
-                calendar_id: removed.calendar_id,
-                event_id: removed.id,
+                calendar_id: removed.calendar_id.clone(),
+                event_id: removed.id.clone(),
             });
         }
-        true
+        Some((removed, None, false))
+    }
+
+    /// Restores a recently deleted calendar event (8s undo / `Ctrl+Z`), canceling any unsent
+    /// remote deletion op or re-enqueuing creation if the deletion had already been flushed.
+    /// Returns the restored event's `calendar_id`.
+    pub fn undo_delete_calendar_event(
+        &mut self,
+        event: CalendarEvent,
+        caldav_meta: Option<(String, Option<String>)>,
+        was_caldav_dirty: bool,
+        enqueue_sync: bool,
+    ) -> String {
+        let cal_id = event.calendar_id.clone();
+        if cal_id.starts_with("caldav:") {
+            let was_pending_delete = self.caldav_pending_deletes.remove(&event.id).is_some();
+            if let Some(meta) = caldav_meta {
+                self.caldav_meta.insert(event.id.clone(), meta);
+                if was_caldav_dirty || !was_pending_delete {
+                    // If DELETE had already been flushed remotely, re-PUT on next sync!
+                    self.caldav_dirty_ids.insert(event.id.clone());
+                }
+            } else {
+                self.caldav_dirty_ids.insert(event.id.clone());
+            }
+            if !self.events.iter().any(|e| e.id == event.id) {
+                self.events.push(event);
+                self.events.sort_by(|a, b| {
+                    a.start_date
+                        .cmp(&b.start_date)
+                        .then_with(|| a.all_day.cmp(&b.all_day).reverse())
+                        .then_with(|| a.start_time.cmp(&b.start_time))
+                });
+            }
+            return cal_id;
+        }
+
+        self.deleted_event_ids.remove(&event.id);
+        let mut canceled_queued_delete = false;
+        let before = self.pending_ops.len();
+        self.pending_ops.retain(|rec| {
+            !matches!(
+                &rec.op,
+                PendingOp::DeleteCalendarEvent { event_id, .. } if event_id == &event.id
+            )
+        });
+        if self.pending_ops.len() < before {
+            canceled_queued_delete = true;
+        }
+
+        if canceled_queued_delete || !enqueue_sync || self.is_demo_data || is_demo_id(&event.id) {
+            if !self.events.iter().any(|e| e.id == event.id) {
+                self.events.push(event);
+                self.events.sort_by(|a, b| {
+                    a.start_date
+                        .cmp(&b.start_date)
+                        .then_with(|| a.all_day.cmp(&b.all_day).reverse())
+                        .then_with(|| a.start_time.cmp(&b.start_time))
+                });
+            }
+        } else {
+            // The DELETE had already been synced to Google — recreate cleanly so Google & local stay in sync
+            self.add_calendar_event_range(
+                cal_id.clone(),
+                event.summary,
+                event.description,
+                event.start_date,
+                Some(event.end_date),
+                event.start_time,
+                event.end_time,
+                event.all_day,
+                true,
+            );
+        }
+        cal_id
+    }
+
+    /// Moves a writable calendar event (Google / CalDAV / local) to `new_start_date`, automatically
+    /// preserving any multi-day duration span. Skips read-only ICS or RRULE-expanded CalDAV events.
+    /// Returns `Some(calendar_id)` when rescheduled.
+    pub fn reschedule_calendar_event_to_date(
+        &mut self,
+        event_id: &str,
+        new_start_date: NaiveDate,
+        enqueue_sync: bool,
+    ) -> Option<String> {
+        let ev = self.events.iter().find(|e| e.id == event_id)?.clone();
+        if ev.id.starts_with("ics:")
+            || ev.calendar_id.starts_with("ics:")
+            || (ev.calendar_id.starts_with("caldav:")
+                && crate::model::ics::is_rrule_expanded_event_id(&ev.id))
+        {
+            return None;
+        }
+        if ev.start_date == new_start_date {
+            return None;
+        }
+        let span_days = (ev.end_date - ev.start_date).num_days().max(0);
+        let new_end = new_start_date + chrono::Duration::days(span_days);
+        if self.update_calendar_event_range(
+            event_id,
+            ev.summary,
+            ev.description,
+            new_start_date,
+            Some(new_end),
+            ev.start_time,
+            ev.end_time,
+            ev.all_day,
+            enqueue_sync,
+        ) {
+            self.events.sort_by(|a, b| {
+                a.start_date
+                    .cmp(&b.start_date)
+                    .then_with(|| a.all_day.cmp(&b.all_day).reverse())
+                    .then_with(|| a.start_time.cmp(&b.start_time))
+            });
+            Some(ev.calendar_id)
+        } else {
+            None
+        }
+    }
+
+    /// Duplicates an editable calendar event on the same date/time (preserving multi-day span & calendar source).
+    pub fn duplicate_calendar_event(
+        &mut self,
+        event_id: &str,
+        enqueue_sync: bool,
+    ) -> Option<CalendarEvent> {
+        let src = self.events.iter().find(|e| e.id == event_id)?.clone();
+        if src.id.starts_with("ics:") || src.calendar_id.starts_with("ics:") {
+            return None;
+        }
+        let created = self.add_calendar_event_range(
+            src.calendar_id,
+            src.summary,
+            src.description,
+            src.start_date,
+            Some(src.end_date),
+            src.start_time,
+            src.end_time,
+            src.all_day,
+            enqueue_sync,
+        );
+        Some(created)
     }
 
     /// Postpones all active unfinished tasks due today or overdue to `tomorrow` in one click.

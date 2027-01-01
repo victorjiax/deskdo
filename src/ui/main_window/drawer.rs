@@ -795,9 +795,38 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
     let Some(mut draft) = app.event_edit_draft.take() else {
         return;
     };
+    let live_ev = app
+        .cache
+        .events
+        .iter()
+        .find(|e| e.id == draft.event_id)
+        .cloned();
+    let is_caldav_event = live_ev
+        .as_ref()
+        .is_some_and(|e| e.calendar_id.starts_with("caldav:"));
+    let source_col = live_ev
+        .as_ref()
+        .map(|e| app.effective_calendar_color(&e.calendar_id, &e.color_hex))
+        .unwrap_or(p.accent);
+    let source_label = if is_caldav_event {
+        i18n.pick("CalDAV 双向日历", "CalDAV Calendar").to_string()
+    } else if let Some(ev) = live_ev.as_ref() {
+        app.cache
+            .calendars
+            .iter()
+            .find(|c| c.id == ev.calendar_id)
+            .map(|c| c.summary.clone())
+            .unwrap_or_else(|| i18n.pick("Google 日历", "Google Calendar").to_string())
+    } else {
+        i18n.pick("日历日程", "Calendar Event").to_string()
+    };
+    let meeting_url = live_ev.as_ref().and_then(CalendarEvent::meeting_url);
+
     let mut keep_open = true;
     let mut save_clicked = false;
     let mut delete_clicked = false;
+    let mut duplicate_clicked = false;
+    let mut focus_clicked = false;
 
     ui.horizontal(|ui| {
         ui.label(
@@ -821,6 +850,30 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                soft_badge(ui, Some(Icon::Calendar), &source_label, source_col);
+                if let Some(url) = meeting_url.as_ref() {
+                    if compact_chip_button(
+                        ui,
+                        Some(Icon::Video),
+                        i18n.pick("一键入会", "Join Meeting"),
+                        22.0,
+                        11.5,
+                        Palette::with_alpha(source_col, 0.16),
+                        Palette::with_alpha(source_col, 0.28),
+                        source_col,
+                        Stroke::new(1.0_f32, Palette::with_alpha(source_col, 0.45)),
+                    )
+                    .on_hover_text(url)
+                    .clicked()
+                    {
+                        let _ = open::that(url);
+                    }
+                }
+            });
+            ui.add_space(8.0);
 
             ui.label(RichText::new(i18n.pick("日程主题", "Event Title")).size(12.5).color(p.muted));
             ui.add(egui::TextEdit::singleline(&mut draft.summary).desired_width(f32::INFINITY));
@@ -1061,6 +1114,44 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
                             et.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
                     }
                 });
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.label(
+                        RichText::new(i18n.pick("时长：", "Duration:"))
+                            .size(11.5)
+                            .color(p.muted),
+                    );
+                    let parsed_st =
+                        NaiveTime::parse_from_str(draft.start_time_text.trim(), "%H:%M").ok();
+                    let parsed_et =
+                        NaiveTime::parse_from_str(draft.end_time_text.trim(), "%H:%M").ok();
+                    let cur_mins = parsed_st
+                        .zip(parsed_et)
+                        .map(|(s, e)| (e - s).num_minutes());
+                    for (mins, lbl) in [(30_i64, "30m"), (60, "1h"), (120, "2h")] {
+                        let active = cur_mins == Some(mins);
+                        if compact_chip_button(
+                            ui,
+                            None,
+                            lbl,
+                            22.0,
+                            11.0,
+                            if active { p.accent_soft } else { p.card_bg },
+                            p.card_hover,
+                            if active { p.accent } else { p.text_secondary },
+                            Stroke::new(1.0_f32, if active { p.accent } else { p.border }),
+                        )
+                        .clicked()
+                        {
+                            let base_st = parsed_st
+                                .unwrap_or_else(|| NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+                            draft.start_time_text = base_st.format("%H:%M").to_string();
+                            let new_et = CalendarEvent::clamp_single_day_end_time(base_st, mins);
+                            draft.end_time_text = new_et.format("%H:%M").to_string();
+                        }
+                    }
+                });
             }
 
             ui.add_space(8.0);
@@ -1075,11 +1166,12 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)) {
                 save_clicked = true;
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                 if accent_button(
                     ui,
                     Some(Icon::Check),
-                    i18n.pick("保存更改 (Ctrl+Enter)", "Save (Ctrl+Enter)"),
+                    i18n.pick("保存 (Ctrl+Enter)", "Save (Ctrl+Enter)"),
                     p,
                 )
                 .clicked()
@@ -1088,11 +1180,35 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
                 }
                 if icon_button(
                     ui,
+                    Icon::Play,
+                    32.0,
+                    p.accent,
+                    p.accent_soft,
+                    i18n.pick("为此日程开启番茄专注", "Start Pomodoro Focus for this event"),
+                )
+                .clicked()
+                {
+                    focus_clicked = true;
+                }
+                if icon_button(
+                    ui,
+                    Icon::Plus,
+                    32.0,
+                    p.text_secondary,
+                    p.card_hover,
+                    i18n.pick("复制日程", "Duplicate event"),
+                )
+                .clicked()
+                {
+                    duplicate_clicked = true;
+                }
+                if icon_button(
+                    ui,
                     Icon::Trash,
                     32.0,
                     p.danger,
                     Palette::with_alpha(p.danger, 0.14),
-                    i18n.pick("删除日程", "Delete event"),
+                    i18n.pick("删除日程（8 秒可撤销）", "Delete event (undoable)"),
                 )
                 .clicked()
                 {
@@ -1112,13 +1228,6 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
             );
         });
 
-    let is_caldav_event = app
-        .cache
-        .events
-        .iter()
-        .find(|e| e.id == draft.event_id)
-        .is_some_and(|e| e.calendar_id.starts_with("caldav:"));
-
     if save_clicked {
         let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
         if crate::ui::apply_event_draft_if_dirty(&mut app.cache, &draft, enqueue) {
@@ -1131,15 +1240,18 @@ pub(super) fn render_event_detail_drawer(app: &mut DeskDoApp, ui: &mut egui::Ui,
         }
         keep_open = false;
     } else if delete_clicked {
-        let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
-        app.cache.delete_calendar_event(&draft.event_id, enqueue);
-        app.save_cache();
-        if is_caldav_event {
-            app.trigger_dav_sync();
-        } else {
-            app.trigger_all_syncs();
-        }
+        app.delete_event_with_undo(&draft.event_id, 8);
         keep_open = false;
+    } else if duplicate_clicked {
+        let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
+        let _ = crate::ui::apply_event_draft_if_dirty(&mut app.cache, &draft, enqueue);
+        app.duplicate_event_and_sync(&draft.event_id);
+    } else if focus_clicked {
+        let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
+        let _ = crate::ui::apply_event_draft_if_dirty(&mut app.cache, &draft, enqueue);
+        if let Some(ev) = app.cache.events.iter().find(|e| e.id == draft.event_id).cloned() {
+            app.focus_on_calendar_event(&ev);
+        }
     } else if !keep_open {
         let enqueue = platform::has_saved_tokens() && !app.config.calendar_read_only;
         if crate::ui::apply_event_draft_if_dirty(&mut app.cache, &draft, enqueue) {

@@ -253,10 +253,20 @@ pub fn build_caldav_report_body(now: DateTime<Utc>) -> String {
     )
 }
 
-/// Parses a `PROPFIND Depth: 1` response on a `calendar-home-set` and returns the first
-/// writable VEVENT calendar collection URL (skipping inbox/outbox and VTODO-only Reminders).
-pub fn extract_first_vevent_calendar_href(xml: &str, base_url: &str) -> Option<String> {
-    let mut fallback: Option<String> = None;
+/// A discovered writable VEVENT CalDAV calendar collection returned by 3-step `PROPFIND`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalDavCalendarChoice {
+    pub display_name: String,
+    pub url: String,
+}
+
+/// Parses a `PROPFIND Depth: 1` response on a `calendar-home-set` and returns ALL writable
+/// VEVENT calendar collections (explicit `VEVENT` calendars first, skipping inbox/outbox and
+/// VTODO-only Reminders collections).
+pub fn extract_vevent_calendars(xml: &str, base_url: &str) -> Vec<CalDavCalendarChoice> {
+    let mut explicit = Vec::new();
+    let mut implicit = Vec::new();
+    let mut seen_urls = std::collections::HashSet::new();
     for frag in extract_xml_response_blocks(xml) {
         let Some(rt_raw) = extract_xml_tag_raw(frag, "resourcetype") else {
             continue;
@@ -288,19 +298,45 @@ pub fn extract_first_vevent_calendar_href(xml: &str, base_url: &str) -> Option<S
             continue;
         }
         let resolved = resolve_caldav_href(base_url, &href);
+        if !seen_urls.insert(resolved.clone()) {
+            continue;
+        }
+        let display_name = extract_xml_tag_text(frag, "displayname")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                href.trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Calendar")
+                    .to_string()
+            });
+        let choice = CalDavCalendarChoice {
+            display_name,
+            url: resolved,
+        };
         if let Some(comp_set) = extract_xml_tag_raw(frag, "supported-calendar-component-set") {
             let cu = comp_set.to_ascii_uppercase();
             if cu.contains("VEVENT") {
-                return Some(resolved);
+                explicit.push(choice);
             }
             // Explicitly VTODO/VJOURNAL-only (e.g. iCloud Reminders) -> skip!
             continue;
         }
-        if fallback.is_none() {
-            fallback = Some(resolved);
-        }
+        implicit.push(choice);
     }
-    fallback
+    explicit.extend(implicit);
+    explicit
+}
+
+/// Parses a `PROPFIND Depth: 1` response on a `calendar-home-set` and returns the first
+/// writable VEVENT calendar collection URL (skipping inbox/outbox and VTODO-only Reminders).
+pub fn extract_first_vevent_calendar_href(xml: &str, base_url: &str) -> Option<String> {
+    extract_vevent_calendars(xml, base_url)
+        .into_iter()
+        .next()
+        .map(|c| c.url)
 }
 
 /// Heuristic: returns `true` when `url` is a root/well-known/principal/home endpoint where
@@ -318,17 +354,20 @@ pub fn looks_like_caldav_root_url(raw_url: &str) -> bool {
         || path.eq_ignore_ascii_case("/calendars")
 }
 
-/// 3-step RFC 4791 / RFC 6764 CalDAV auto-discovery:
-/// 1. `PROPFIND Depth: 0` on `root_url` -> `<current-user-principal>` (or direct `<calendar-home-set>`)
-/// 2. `PROPFIND Depth: 0` on principal -> `<calendar-home-set>`
-/// 3. `PROPFIND Depth: 1` on home-set -> first VEVENT `<calendar>` collection URL
-pub async fn discover_caldav_collection_url(
+/// 3-step RFC 4791 / RFC 6764 CalDAV auto-discovery returning ALL writable VEVENT calendar
+/// collections under the user's `calendar-home-set` so Settings can offer a 1-click picker.
+pub async fn discover_caldav_calendars(
     http: &Client,
     root_url: &str,
     user: &str,
     pass: &str,
-) -> Option<String> {
-    let propfind = Method::from_bytes(b"PROPFIND").ok()?;
+) -> Result<Vec<CalDavCalendarChoice>, String> {
+    let trimmed = root_url.trim();
+    if trimmed.is_empty() {
+        return Err("请先填写 CalDAV 服务器地址".to_string());
+    }
+    let propfind =
+        Method::from_bytes(b"PROPFIND").map_err(|e| format!("Invalid PROPFIND method: {e}"))?;
 
     let send_propfind = |target: String, depth: &'static str, body: &'static str| {
         let method = propfind.clone();
@@ -351,19 +390,18 @@ pub async fn discover_caldav_collection_url(
   </D:prop>
 </D:propfind>"#;
 
-    let r1 = send_propfind(root_url.trim().to_string(), "0", STEP1_BODY)
+    let r1 = send_propfind(trimmed.to_string(), "0", STEP1_BODY)
         .await
-        .ok()?;
+        .map_err(|e| format!("CalDAV 探测连接失败：{e}"))?;
     if !r1.status().is_success() {
-        return None;
+        return Err(friendly_caldav_http_error(r1.status().as_u16(), trimmed));
     }
     let r1_url = r1.url().to_string();
-    let xml1 = r1.text().await.ok()?;
+    let xml1 = r1.text().await.unwrap_or_default();
 
     let home_url = if let Some(h) = extract_xml_href_inside(&xml1, "calendar-home-set") {
         resolve_caldav_href(&r1_url, &h)
-    } else {
-        let principal_href = extract_xml_href_inside(&xml1, "current-user-principal")?;
+    } else if let Some(principal_href) = extract_xml_href_inside(&xml1, "current-user-principal") {
         let principal_url = resolve_caldav_href(&r1_url, &principal_href);
         const STEP2_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
 <D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
@@ -371,14 +409,23 @@ pub async fn discover_caldav_collection_url(
     <C:calendar-home-set/>
   </D:prop>
 </D:propfind>"#;
-        let r2 = send_propfind(principal_url, "0", STEP2_BODY).await.ok()?;
+        let r2 = send_propfind(principal_url.clone(), "0", STEP2_BODY)
+            .await
+            .map_err(|e| format!("CalDAV 探测 principal 失败：{e}"))?;
         if !r2.status().is_success() {
-            return None;
+            return Err(friendly_caldav_http_error(
+                r2.status().as_u16(),
+                &principal_url,
+            ));
         }
         let r2_url = r2.url().to_string();
-        let xml2 = r2.text().await.ok()?;
-        let home_href = extract_xml_href_inside(&xml2, "calendar-home-set")?;
+        let xml2 = r2.text().await.unwrap_or_default();
+        let home_href = extract_xml_href_inside(&xml2, "calendar-home-set")
+            .ok_or_else(|| "服务器未返回 calendar-home-set，请手动填写具体日历集合 URL".to_string())?;
         resolve_caldav_href(&r2_url, &home_href)
+    } else {
+        // The user may already have pasted a calendar-home-set or calendar URL; try Depth: 1 directly
+        r1_url
     };
 
     const STEP3_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
@@ -389,13 +436,34 @@ pub async fn discover_caldav_collection_url(
     <C:supported-calendar-component-set/>
   </D:prop>
 </D:propfind>"#;
-    let r3 = send_propfind(home_url, "1", STEP3_BODY).await.ok()?;
+    let r3 = send_propfind(home_url.clone(), "1", STEP3_BODY)
+        .await
+        .map_err(|e| format!("CalDAV 列出日历失败：{e}"))?;
     if !r3.status().is_success() {
-        return None;
+        return Err(friendly_caldav_http_error(r3.status().as_u16(), &home_url));
     }
     let r3_url = r3.url().to_string();
-    let xml3 = r3.text().await.ok()?;
-    extract_first_vevent_calendar_href(&xml3, &r3_url)
+    let xml3 = r3.text().await.unwrap_or_default();
+    let list = extract_vevent_calendars(&xml3, &r3_url);
+    if list.is_empty() {
+        Err("未在当前地址下发现可写 VEVENT 日历集合，请检查服务器地址或手动填写日历 URL".to_string())
+    } else {
+        Ok(list)
+    }
+}
+
+/// 3-step RFC 4791 / RFC 6764 CalDAV auto-discovery returning the first writable VEVENT collection URL.
+pub async fn discover_caldav_collection_url(
+    http: &Client,
+    root_url: &str,
+    user: &str,
+    pass: &str,
+) -> Option<String> {
+    discover_caldav_calendars(http, root_url, user, pass)
+        .await
+        .ok()
+        .and_then(|v| v.into_iter().next())
+        .map(|c| c.url)
 }
 
 pub fn friendly_caldav_http_error(status: u16, url: &str) -> String {

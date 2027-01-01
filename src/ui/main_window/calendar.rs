@@ -1,8 +1,142 @@
 use super::*;
 
+fn event_is_editable(ev: &CalendarEvent) -> bool {
+    !(ev.id.starts_with("ics:")
+        || ev.calendar_id.starts_with("ics:")
+        || (ev.calendar_id.starts_with("caldav:")
+            && crate::model::ics::is_rrule_expanded_event_id(&ev.id)))
+}
+
+fn render_event_context_menu(
+    app: &mut DeskDoApp,
+    ui: &mut egui::Ui,
+    ev: &CalendarEvent,
+    today: NaiveDate,
+) {
+    let i18n = app.i18n();
+    let editable = event_is_editable(ev);
+    if ui
+        .button(i18n.pick("查看 / 编辑详情", "View / Edit Details"))
+        .clicked()
+    {
+        app.open_event_detail(ev);
+        ui.close();
+    }
+    if let Some(url) = ev.meeting_url() {
+        if ui
+            .button(i18n.pick("一键加入会议", "Join Meeting"))
+            .clicked()
+        {
+            let _ = open::that(&url);
+            ui.close();
+        }
+    }
+    if ui
+        .button(i18n.pick("开启番茄专注", "Start Pomodoro Focus"))
+        .clicked()
+    {
+        app.focus_on_calendar_event(ev);
+        ui.close();
+    }
+    if editable {
+        ui.separator();
+        let tomorrow = today + Duration::days(1);
+        let target = if ev.start_date == tomorrow {
+            tomorrow + Duration::days(1)
+        } else {
+            tomorrow
+        };
+        let move_lbl = if target == tomorrow {
+            i18n.pick("顺延到明天", "Move to Tomorrow")
+        } else {
+            i18n.pick("顺延一天 (+1天)", "Shift +1 Day")
+        };
+        if ui.button(move_lbl).clicked() {
+            app.reschedule_event_to_date(&ev.id, target);
+            ui.close();
+        }
+        if ui
+            .button(i18n.pick("复制日程", "Duplicate Event"))
+            .clicked()
+        {
+            app.duplicate_event_and_sync(&ev.id);
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .button(
+                RichText::new(i18n.pick("删除日程（可撤销）", "Delete Event (Undoable)"))
+                    .color(app.palette().danger),
+            )
+            .clicked()
+        {
+            app.delete_event_with_undo(&ev.id, 8);
+            ui.close();
+        }
+    }
+}
+
 /// Seamless Month Grid + 7-Day Week View + Scrollable Wrapped Day Agenda.
 pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, today: NaiveDate) {
     let i18n = app.i18n();
+    let month = app.main_calendar_month;
+
+    // Pure keyboard calendar flow when no text field or modal holds focus:
+    // ← / → shift period · T jump to today · M / W / D switch view · N quick-add event on selected date
+    let modal_open = app.quick_add.open
+        || app.show_settings
+        || app.show_sync_panel
+        || app.command_palette_open
+        || app.pomodoro_modal != crate::ui::PomodoroModalMode::Closed;
+    if !modal_open && !ui.ctx().wants_keyboard_input() {
+        let mut nav_delta: i32 = 0;
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)) {
+            nav_delta = -1;
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)) {
+            nav_delta = 1;
+        }
+        if nav_delta != 0 {
+            let target_date = match app.calendar_mode {
+                CalendarLayoutMode::Week => {
+                    app.main_selected_date += Duration::days(7 * i64::from(nav_delta));
+                    app.main_calendar_month = NaiveDate::from_ymd_opt(
+                        app.main_selected_date.year(),
+                        app.main_selected_date.month(),
+                        1,
+                    )
+                    .unwrap_or(month);
+                    app.main_selected_date
+                }
+                CalendarLayoutMode::Day => {
+                    app.main_selected_date += Duration::days(i64::from(nav_delta));
+                    app.main_calendar_month = NaiveDate::from_ymd_opt(
+                        app.main_selected_date.year(),
+                        app.main_selected_date.month(),
+                        1,
+                    )
+                    .unwrap_or(month);
+                    app.main_selected_date
+                }
+                CalendarLayoutMode::Month => {
+                    app.main_calendar_month = shift_month(month, nav_delta);
+                    app.main_calendar_month
+                }
+            };
+            app.trigger_sync_if_date_outside_window(target_date);
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::T)) {
+            app.main_calendar_month =
+                NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
+            app.main_selected_date = today;
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::M)) {
+            app.calendar_mode = CalendarLayoutMode::Month;
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::W)) {
+            app.calendar_mode = CalendarLayoutMode::Week;
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::D)) {
+            app.calendar_mode = CalendarLayoutMode::Day;
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::N)) {
+            app.open_quick_add_prefilled(true, Some(app.main_selected_date), None);
+        }
+    }
     let month = app.main_calendar_month;
 
     ui.horizontal(|ui| {
@@ -418,6 +552,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
     }
 
     let mut dropped_schedule: Option<(String, NaiveDate)> = None;
+    let mut dropped_event: Option<(String, NaiveDate)> = None;
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
     let pointer_released = !ui.input(|i| i.pointer.primary_down());
 
@@ -537,11 +672,14 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                     Vec2::new(cell_w, cell_h),
                                     Sense::click(),
                                 );
-                                let drag_hover = app.calendar_drag_task_id.is_some()
+                                let drag_hover = (app.calendar_drag_task_id.is_some()
+                                    || app.calendar_drag_event_id.is_some())
                                     && pointer_pos.is_some_and(|pos| rect.contains(pos));
                                 if drag_hover && pointer_released {
                                     if let Some(tid) = app.calendar_drag_task_id.clone() {
                                         dropped_schedule = Some((tid, day));
+                                    } else if let Some(eid) = app.calendar_drag_event_id.clone() {
+                                        dropped_event = Some((eid, day));
                                     }
                                 }
                                 if resp.double_clicked() {
@@ -992,6 +1130,7 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                                 ui.set_width(ui.available_width());
                                                 ui.spacing_mut().item_spacing.y = 3.0;
                                                 ui.horizontal(|ui| {
+                                                    let editable = event_is_editable(&ev);
                                                     let ev_resp = ui
                                                         .add(
                                                             egui::Label::new(
@@ -1001,22 +1140,39 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                                                     .color(p.text),
                                                             )
                                                             .wrap()
-                                                            .sense(Sense::click()),
+                                                            .sense(if editable {
+                                                                Sense::click_and_drag()
+                                                            } else {
+                                                                Sense::click()
+                                                            }),
                                                         )
                                                         .on_hover_text(if is_ics {
                                                             i18n.pick(
                                                                 "点击查看 Outlook / ICS 日程详情与会议链接",
                                                                 "Click to view Outlook / ICS details & meeting link",
                                                             )
+                                                        } else if editable {
+                                                            i18n.pick(
+                                                                "点击编辑 · 拖拽到左侧日期改期 · 右键快捷操作",
+                                                                "Click to edit · Drag to a date to reschedule · Right-click for actions",
+                                                            )
                                                         } else {
                                                             i18n.pick(
-                                                                "点击编辑或删除此日程",
-                                                                "Click to edit or delete event",
+                                                                "CalDAV 重复日程（只读保护）",
+                                                                "CalDAV recurring series (read-only)",
                                                             )
                                                         });
-                                                    if ev_resp.clicked() {
+                                                    if editable
+                                                        && ev_resp
+                                                            .drag_started_by(egui::PointerButton::Primary)
+                                                    {
+                                                        app.calendar_drag_event_id = Some(ev.id.clone());
+                                                    } else if ev_resp.clicked() {
                                                         ev_clicked = true;
                                                     }
+                                                    ev_resp.context_menu(|ui| {
+                                                        render_event_context_menu(app, ui, &ev, today);
+                                                    });
                                                     if let Some(url) = meeting_url {
                                                         ui.with_layout(
                                                             egui::Layout::right_to_left(
@@ -1080,7 +1236,11 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
                                             });
                                         });
                                     });
-                                if ev_clicked || ev_frame.response.interact(Sense::click()).clicked() {
+                                let card_resp = ev_frame.response.interact(Sense::click());
+                                card_resp.context_menu(|ui| {
+                                    render_event_context_menu(app, ui, &ev, today);
+                                });
+                                if ev_clicked || card_resp.clicked() {
                                     app.open_event_detail(&ev);
                                 }
                                 ui.add_space(5.0);
@@ -1342,6 +1502,40 @@ pub(super) fn render_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Pa
             );
         }
     }
+
+    if let Some((eid, target_day)) = dropped_event {
+        app.reschedule_event_to_date(&eid, target_day);
+        app.main_selected_date = target_day;
+        app.calendar_drag_event_id = None;
+    } else if pointer_released && app.calendar_drag_event_id.is_some() {
+        app.calendar_drag_event_id = None;
+    } else if let (Some(drag_id), Some(pos)) = (app.calendar_drag_event_id.as_deref(), pointer_pos) {
+        if let Some(ev) = app.cache.events.iter().find(|x| x.id == drag_id) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let ghost_pos = Pos2::new(pos.x + 12.0, pos.y - 12.0);
+            let title: String = ev.summary.chars().take(18).collect();
+            let ev_col = app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("cal_ev_drag_ghost"),
+            ));
+            let text_galley = painter.layout_no_wrap(
+                title,
+                egui::FontId::proportional(11.5),
+                Color32::WHITE,
+            );
+            let box_rect = Rect::from_min_size(
+                ghost_pos,
+                Vec2::new(text_galley.size().x + 20.0, 24.0),
+            );
+            painter.rect_filled(box_rect, CornerRadius::same(8), ev_col);
+            painter.galley(
+                Pos2::new(box_rect.left() + 10.0, box_rect.center().y - text_galley.size().y * 0.5),
+                text_galley,
+                Color32::WHITE,
+            );
+        }
+    }
 }
 
 fn week_start_date(date: NaiveDate, monday_first: bool) -> NaiveDate {
@@ -1362,6 +1556,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
     let pointer_released = !ui.input(|i| i.pointer.primary_down());
     let mut dropped_week_task: Option<(String, NaiveDate)> = None;
+    let mut dropped_week_event: Option<(String, NaiveDate)> = None;
 
     ui.columns(7, |cols| {
         for i in 0..7 {
@@ -1370,11 +1565,14 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
             let is_sel = day == app.main_selected_date;
             let is_wk = matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun);
             let col_rect = cols[i].max_rect();
-            let drag_hover = app.calendar_drag_task_id.is_some()
+            let drag_hover = (app.calendar_drag_task_id.is_some()
+                || app.calendar_drag_event_id.is_some())
                 && pointer_pos.is_some_and(|pos| col_rect.contains(pos));
             if drag_hover && pointer_released {
                 if let Some(tid) = app.calendar_drag_task_id.clone() {
                     dropped_week_task = Some((tid, day));
+                } else if let Some(eid) = app.calendar_drag_event_id.clone() {
+                    dropped_week_event = Some((eid, day));
                 }
             }
 
@@ -1521,6 +1719,7 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                     .inner_margin(Margin::symmetric(7, 5))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
+                                        let editable = event_is_editable(&ev);
                                         let ev_resp = ui
                                             .add(
                                                 egui::Label::new(
@@ -1530,22 +1729,39 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                                         .color(p.text),
                                                 )
                                                 .wrap()
-                                                .sense(Sense::click()),
+                                                .sense(if editable {
+                                                    Sense::click_and_drag()
+                                                } else {
+                                                    Sense::click()
+                                                }),
                                             )
                                             .on_hover_text(if is_ics {
                                                 i18n.pick(
                                                     "点击查看 Outlook / ICS 日程详情与会议链接",
                                                     "Click to view Outlook / ICS details & meeting link",
                                                 )
+                                            } else if editable {
+                                                i18n.pick(
+                                                    "点击编辑 · 拖拽到其他列改期 · 右键快捷操作",
+                                                    "Click to edit · Drag to another day · Right-click for actions",
+                                                )
                                             } else {
                                                 i18n.pick(
-                                                    "点击编辑或删除此日程",
-                                                    "Click to edit or delete event",
+                                                    "CalDAV 重复日程（只读保护）",
+                                                    "CalDAV recurring series (read-only)",
                                                 )
                                             });
-                                        if ev_resp.clicked() {
+                                        if editable
+                                            && ev_resp
+                                                .drag_started_by(egui::PointerButton::Primary)
+                                        {
+                                            app.calendar_drag_event_id = Some(ev.id.clone());
+                                        } else if ev_resp.clicked() {
                                             clicked = true;
                                         }
+                                        ev_resp.context_menu(|ui| {
+                                            render_event_context_menu(app, ui, &ev, today);
+                                        });
                                         ui.horizontal(|ui| {
                                             let mut sub = ev.time_label();
                                             if let Some(span) = ev.day_span_label(day, i18n.is_zh()) {
@@ -1581,7 +1797,11 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                                             }
                                         });
                                     });
-                                if clicked || wf.response.interact(Sense::click()).clicked() {
+                                let wf_resp = wf.response.interact(Sense::click());
+                                wf_resp.context_menu(|ui| {
+                                    render_event_context_menu(app, ui, &ev, today);
+                                });
+                                if clicked || wf_resp.clicked() {
                                     app.open_event_detail(&ev);
                                 }
                                 ui.add_space(4.0);
@@ -1665,6 +1885,35 @@ fn render_week_calendar_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette,
                 Vec2::new(galley.size().x + 18.0, 24.0),
             );
             painter.rect_filled(box_rect, CornerRadius::same(8), p.accent);
+            painter.galley(
+                Pos2::new(box_rect.left() + 9.0, box_rect.center().y - galley.size().y * 0.5),
+                galley,
+                Color32::WHITE,
+            );
+        }
+    }
+
+    if let Some((eid, target_day)) = dropped_week_event {
+        app.reschedule_event_to_date(&eid, target_day);
+        app.main_selected_date = target_day;
+        app.calendar_drag_event_id = None;
+    } else if pointer_released && app.calendar_drag_event_id.is_some() {
+        app.calendar_drag_event_id = None;
+    } else if let (Some(drag_id), Some(pos)) = (app.calendar_drag_event_id.as_deref(), pointer_pos) {
+        if let Some(ev) = app.cache.events.iter().find(|x| x.id == drag_id) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("week_ev_drag_ghost"),
+            ));
+            let title: String = ev.summary.chars().take(18).collect();
+            let ev_col = app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
+            let galley = painter.layout_no_wrap(title, egui::FontId::proportional(11.5), Color32::WHITE);
+            let box_rect = Rect::from_min_size(
+                Pos2::new(pos.x + 12.0, pos.y - 12.0),
+                Vec2::new(galley.size().x + 18.0, 24.0),
+            );
+            painter.rect_filled(box_rect, CornerRadius::same(8), ev_col);
             painter.galley(
                 Pos2::new(box_rect.left() + 9.0, box_rect.center().y - galley.size().y * 0.5),
                 galley,
@@ -1798,7 +2047,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                 } else {
                                     ev.summary.clone()
                                 };
-                                if compact_chip_button(
+                                let chip_resp = compact_chip_button(
                                     ui,
                                     None,
                                     &chip_lbl,
@@ -1808,9 +2057,11 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                     Palette::with_alpha(col, 0.28),
                                     p.text,
                                     Stroke::new(1.0_f32, Palette::with_alpha(col, 0.45)),
-                                )
-                                .clicked()
-                                {
+                                );
+                                chip_resp.context_menu(|ui| {
+                                    render_event_context_menu(app, ui, ev, today);
+                                });
+                                if chip_resp.clicked() {
                                     app.open_event_detail(ev);
                                 }
                             }
@@ -2036,6 +2287,9 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                     }
                                 }
 
+                                ev_resp.context_menu(|ui| {
+                                    render_event_context_menu(app, ui, ev, today);
+                                });
                                 if ev_resp.clicked() && !clicked_any_event {
                                     clicked_any_event = true;
                                     app.open_event_detail(ev);

@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.8.1
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.8.1");
+    // 1. Version incremented cleanly to 0.8.2
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.8.2");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -2410,6 +2410,160 @@ fn e2e_v081_caldav_uid_discovery_socks_and_backup_hardening() {
     .to_string();
     let parsed_legacy = parse_full_backup_json(&legacy_json).expect("parse legacy backup");
     assert_eq!(parsed_legacy.config.default_calendar_id, CALDAV_CALENDAR_ID);
+}
+
+#[test]
+fn e2e_v082_event_undo_drag_reschedule_duplicate_and_caldav_multi_calendar() {
+    use deskdo::dav::{extract_vevent_calendars, CALDAV_CALENDAR_ID};
+    use deskdo::model::{CachedData, CalendarEvent, PendingOp};
+
+    let mut cache = CachedData::new_local_empty();
+    let d1 = NaiveDate::from_ymd_opt(2027, 1, 10).unwrap();
+    let d3 = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+    let target = NaiveDate::from_ymd_opt(2027, 1, 20).unwrap();
+
+    // 1. Multi-day Google event drag-reschedule preserves span (3 days) & queues UpdateCalendarEvent
+    let g_ev = cache.add_calendar_event_range(
+        "primary".into(),
+        "产品峰会".into(),
+        Some("https://meet.google.com/abc-defg-hij".into()),
+        d1,
+        Some(d3),
+        NaiveTime::from_hms_opt(9, 0, 0),
+        NaiveTime::from_hms_opt(18, 0, 0),
+        false,
+        true,
+    );
+    cache.pending_ops.clear();
+    let moved_cal = cache
+        .reschedule_calendar_event_to_date(&g_ev.id, target, true)
+        .expect("google event rescheduled");
+    assert_eq!(moved_cal, "primary");
+    let moved = cache.events.iter().find(|e| e.id == g_ev.id).unwrap();
+    assert_eq!(moved.start_date, target);
+    assert_eq!(moved.end_date, NaiveDate::from_ymd_opt(2027, 1, 22).unwrap());
+    assert!(cache
+        .pending_ops
+        .iter()
+        .any(|r| matches!(&r.op, PendingOp::UpdateCalendarEvent { event_id, .. } if event_id == &g_ev.id)));
+
+    // 2. Duplicate event preserves dates, times, and calendar source
+    let dup = cache
+        .duplicate_calendar_event(&g_ev.id, true)
+        .expect("event duplicated");
+    assert_ne!(dup.id, g_ev.id);
+    assert_eq!(dup.summary, "产品峰会");
+    assert_eq!(dup.start_date, target);
+    assert_eq!(dup.end_date, NaiveDate::from_ymd_opt(2027, 1, 22).unwrap());
+
+    // 3. Undoable delete for Google event cancels queued DeleteCalendarEvent & removes tombstone
+    cache.pending_ops.clear();
+    let (removed_g, meta_g, dirty_g) = cache
+        .delete_calendar_event_for_undo(&g_ev.id, true)
+        .expect("delete for undo");
+    assert!(!cache.events.iter().any(|e| e.id == g_ev.id));
+    assert!(cache.deleted_event_ids.contains_key(&g_ev.id));
+    assert_eq!(cache.pending_ops.len(), 1);
+    let restored_cal = cache.undo_delete_calendar_event(removed_g, meta_g, dirty_g, true);
+    assert_eq!(restored_cal, "primary");
+    assert!(cache.events.iter().any(|e| e.id == g_ev.id));
+    assert!(!cache.deleted_event_ids.contains_key(&g_ev.id));
+    assert!(
+        cache.pending_ops.is_empty(),
+        "undoing before sync should cleanly cancel queued DeleteCalendarEvent"
+    );
+
+    // 4. CalDAV single event reschedule + undoable delete restores href/etag & clears pending delete
+    let dav_ev = CalendarEvent {
+        id: "caldav-uid-77@icloud.com".into(),
+        calendar_id: CALDAV_CALENDAR_ID.into(),
+        summary: "家庭聚餐".into(),
+        description: None,
+        location: None,
+        html_link: None,
+        color_hex: "#8B5CF6".into(),
+        all_day: true,
+        start_date: d1,
+        end_date: d1,
+        start_time: None,
+        end_time: None,
+        start_rfc3339: None,
+        end_rfc3339: None,
+    };
+    cache.events.push(dav_ev.clone());
+    cache.caldav_meta.insert(
+        dav_ev.id.clone(),
+        ("/calendars/u/home/77.ics".into(), Some("\"e-77\"".into())),
+    );
+    assert_eq!(
+        cache
+            .reschedule_calendar_event_to_date(&dav_ev.id, target, true)
+            .as_deref(),
+        Some(CALDAV_CALENDAR_ID)
+    );
+    assert!(cache.caldav_dirty_ids.contains(&dav_ev.id));
+    assert!(cache.pending_ops.is_empty());
+
+    let (removed_d, meta_d, dirty_d) = cache
+        .delete_calendar_event_for_undo(&dav_ev.id, true)
+        .expect("caldav delete for undo");
+    assert!(cache.caldav_pending_deletes.contains_key(&dav_ev.id));
+    assert!(!cache.caldav_meta.contains_key(&dav_ev.id));
+    cache.undo_delete_calendar_event(removed_d, meta_d, dirty_d, true);
+    assert!(!cache.caldav_pending_deletes.contains_key(&dav_ev.id));
+    assert_eq!(
+        cache.caldav_meta.get(&dav_ev.id).map(|(h, _)| h.as_str()),
+        Some("/calendars/u/home/77.ics")
+    );
+    assert!(cache.caldav_dirty_ids.contains(&dav_ev.id));
+
+    // 5. Read-only ICS and RRULE-expanded CalDAV events MUST refuse reschedule
+    let rrule_ev = CalendarEvent {
+        id: "weekly-99@icloud.com#20270110".into(),
+        calendar_id: CALDAV_CALENDAR_ID.into(),
+        ..dav_ev.clone()
+    };
+    cache.events.push(rrule_ev.clone());
+    assert!(cache
+        .reschedule_calendar_event_to_date(&rrule_ev.id, target, true)
+        .is_none());
+
+    // 6. Multi-calendar CalDAV PROPFIND discovery extracts ALL VEVENT calendars with display names
+    let xml = r#"<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+      <D:response>
+        <D:href>/u/calendars/reminders/</D:href>
+        <D:propstat><D:prop>
+          <D:displayname>提醒事项</D:displayname>
+          <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
+          <C:supported-calendar-component-set><C:comp name="VTODO"/></C:supported-calendar-component-set>
+        </D:prop></D:propstat>
+      </D:response>
+      <D:response>
+        <D:href>/u/calendars/work/</D:href>
+        <D:propstat><D:prop>
+          <D:displayname>工作日程</D:displayname>
+          <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
+          <C:supported-calendar-component-set><C:comp name="VEVENT"/></C:supported-calendar-component-set>
+        </D:prop></D:propstat>
+      </D:response>
+      <D:response>
+        <D:href>/u/calendars/personal/</D:href>
+        <D:propstat><D:prop>
+          <D:displayname>个人日历</D:displayname>
+          <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
+          <C:supported-calendar-component-set><C:comp name="VEVENT"/></C:supported-calendar-component-set>
+        </D:prop></D:propstat>
+      </D:response>
+    </D:multistatus>"#;
+    let discovered = extract_vevent_calendars(xml, "https://caldav.example.com/u/calendars/");
+    assert_eq!(discovered.len(), 2);
+    assert_eq!(discovered[0].display_name, "工作日程");
+    assert_eq!(discovered[0].url, "https://caldav.example.com/u/calendars/work/");
+    assert_eq!(discovered[1].display_name, "个人日历");
+    assert_eq!(
+        discovered[1].url,
+        "https://caldav.example.com/u/calendars/personal/"
+    );
 }
 
 
