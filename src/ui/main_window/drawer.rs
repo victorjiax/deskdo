@@ -640,13 +640,18 @@ pub(super) fn render_readonly_event_detail_drawer(app: &mut DeskDoApp, ui: &mut 
     };
     let mut keep_open = true;
     let ev_col = app.effective_calendar_color(&ev.calendar_id, &ev.color_hex);
-    let source_name = app
-        .config
-        .ics_subscriptions
-        .iter()
-        .find(|s| format!("ics:{}", s.id) == ev.calendar_id)
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| i18n.pick("Outlook / ICS 订阅", "Outlook / ICS Feed").to_string());
+    let is_caldav_recurring = ev.calendar_id.starts_with("caldav:");
+    let source_name = if is_caldav_recurring {
+        i18n.pick("CalDAV 重复日程（只读保护）", "CalDAV Recurring (Read-only)")
+            .to_string()
+    } else {
+        app.config
+            .ics_subscriptions
+            .iter()
+            .find(|s| format!("ics:{}", s.id) == ev.calendar_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| i18n.pick("Outlook / ICS 订阅", "Outlook / ICS Feed").to_string())
+    };
     let meeting_url = crate::model::ics::extract_meeting_url(&ev);
 
     ui.horizontal(|ui| {
@@ -674,6 +679,16 @@ pub(super) fn render_readonly_event_detail_drawer(app: &mut DeskDoApp, ui: &mut 
             ui.spacing_mut().item_spacing.y = 8.0;
 
             soft_badge(ui, Some(Icon::Calendar), &source_name, ev_col);
+            if is_caldav_recurring {
+                ui.label(
+                    RichText::new(i18n.pick(
+                        "该条属于 CalDAV 重复日程系列，为避免单次修改覆盖或误删整组重复规则，请在手机/网页端日历编辑。",
+                        "This occurrence belongs to a CalDAV recurring series and is shown read-only to avoid overwriting the entire series.",
+                    ))
+                    .size(11.5)
+                    .color(p.muted),
+                );
+            }
 
             ui.add(
                 egui::Label::new(

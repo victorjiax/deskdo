@@ -499,8 +499,8 @@ fn e2e_v020_pomodoro_record_opacity_zoom_and_version_bump() {
     use deskdo::config::AppConfig;
     use deskdo::model::PomodoroRecord;
 
-    // 1. Version incremented cleanly to 0.8.0
-    assert_eq!(env!("CARGO_PKG_VERSION"), "0.8.0");
+    // 1. Version incremented cleanly to 0.8.1
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.8.1");
 
     // 2. Opacity & HiDPI zoom config defaults & 0%-100% roundtrip
     let dir = std::env::temp_dir().join(format!("deskdo-v020-{}", Uuid::new_v4()));
@@ -2272,6 +2272,144 @@ END:VCALENDAR</cal:calendar-data>
     assert!(cache.delete_calendar_event(&created.id, true));
     assert!(!cache.caldav_pending_deletes.contains_key(&created.id));
     assert_eq!(cache.enqueue_unsynced_local_items_for_google(true), 0);
+}
+
+#[test]
+fn e2e_v081_caldav_uid_discovery_socks_and_backup_hardening() {
+    use deskdo::config::AppConfig;
+    use deskdo::dav::{
+        build_caldav_report_body, extract_first_vevent_calendar_href, extract_xml_href_inside,
+        looks_like_caldav_root_url, CALDAV_CALENDAR_ID,
+    };
+    use deskdo::google::sync::{is_unsupported_socks_proxy, resolve_effective_proxy};
+    use deskdo::interop::{export_full_backup_json, parse_full_backup_json};
+    use deskdo::model::ics::{is_rrule_expanded_event_id, parse_ics_events_with_anchor};
+    use deskdo::model::CachedData;
+
+    let anchor = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+
+    // 1. CalDAV parser MUST preserve raw UID (no `ics:` prefix) for single events, while
+    //    keeping `ics:` prefix for read-only ICS feeds AND flagging RRULE-expanded CalDAV events
+    let single_ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:caldav-abc123@deskdo\r\nDTSTART;VALUE=DATE:20270105\r\nDTEND;VALUE=DATE:20270106\r\nSUMMARY:单次 CalDAV 日程\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let caldav_evs = parse_ics_events_with_anchor(single_ics, CALDAV_CALENDAR_ID, "#8B5CF6", anchor);
+    assert_eq!(caldav_evs.len(), 1);
+    assert_eq!(caldav_evs[0].id, "caldav-abc123@deskdo");
+    assert!(!caldav_evs[0].id.starts_with("ics:"));
+    assert!(!is_rrule_expanded_event_id(&caldav_evs[0].id));
+
+    let readonly_ics_evs = parse_ics_events_with_anchor(single_ics, "ics:work", "#0078D4", anchor);
+    assert_eq!(readonly_ics_evs.len(), 1);
+    assert_eq!(readonly_ics_evs[0].id, "ics:ics:work:caldav-abc123@deskdo");
+
+    let rrule_ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:weekly-standup@icloud.com\r\nDTSTART;VALUE=DATE:20261231\r\nDTEND;VALUE=DATE:20270101\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:周例会\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let rrule_evs = parse_ics_events_with_anchor(rrule_ics, CALDAV_CALENDAR_ID, "#8B5CF6", anchor);
+    assert_eq!(rrule_evs.len(), 3);
+    for ev in &rrule_evs {
+        assert!(ev.id.starts_with("weekly-standup@icloud.com#"));
+        assert!(
+            is_rrule_expanded_event_id(&ev.id),
+            "RRULE-expanded CalDAV instance must be flagged read-only: {}",
+            ev.id
+        );
+    }
+
+    // 2. CalDAV 3-step PROPFIND XML discovery helpers
+    assert!(looks_like_caldav_root_url("https://caldav.icloud.com/"));
+    assert!(looks_like_caldav_root_url("https://nas.local/remote.php/dav/"));
+    assert!(!looks_like_caldav_root_url(
+        "https://nas.local/remote.php/dav/calendars/alice/personal/"
+    ));
+
+    let step1_xml = r#"<d:multistatus xmlns:d="DAV:">
+      <d:response>
+        <d:href>/</d:href>
+        <d:propstat><d:prop>
+          <d:current-user-principal><d:href>/123456/principal/</d:href></d:current-user-principal>
+        </d:prop></d:propstat>
+      </d:response>
+    </d:multistatus>"#;
+    assert_eq!(
+        extract_xml_href_inside(step1_xml, "current-user-principal").as_deref(),
+        Some("/123456/principal/")
+    );
+
+    let step3_xml = r#"<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+      <D:response>
+        <D:href>/123456/calendars/reminders/</D:href>
+        <D:propstat><D:prop>
+          <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
+          <C:supported-calendar-component-set><C:comp name="VTODO"/></C:supported-calendar-component-set>
+        </D:prop></D:propstat>
+      </D:response>
+      <D:response>
+        <D:href>/123456/calendars/inbox/</D:href>
+        <D:propstat><D:prop>
+          <D:resourcetype><D:collection/><C:calendar/><C:schedule-inbox/></D:resourcetype>
+        </D:prop></D:propstat>
+      </D:response>
+      <D:response>
+        <D:href>/123456/calendars/home/</D:href>
+        <D:propstat><D:prop>
+          <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
+          <C:supported-calendar-component-set><C:comp name="VEVENT"/></C:supported-calendar-component-set>
+        </D:prop></D:propstat>
+      </D:response>
+    </D:multistatus>"#;
+    assert_eq!(
+        extract_first_vevent_calendar_href(
+            step3_xml,
+            "https://p42-caldav.icloud.com/123456/calendars/"
+        )
+        .as_deref(),
+        Some("https://p42-caldav.icloud.com/123456/calendars/home/")
+    );
+
+    // 3. CalDAV REPORT time-range query bounds (-90d .. +365d)
+    let now_utc = chrono::DateTime::parse_from_rfc3339("2026-12-31T12:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let report = build_caldav_report_body(now_utc);
+    assert!(report.contains(r#"<C:time-range start="20261002T000000Z" end="20271231T235959Z"/>"#));
+
+    // 4. SOCKS manual proxy detection & filtering
+    assert!(is_unsupported_socks_proxy("socks5://127.0.0.1:7891"));
+    assert!(is_unsupported_socks_proxy("SOCKS5H://127.0.0.1:1080"));
+    assert!(is_unsupported_socks_proxy("socks=127.0.0.1:1080"));
+    assert!(!is_unsupported_socks_proxy("http://127.0.0.1:7890"));
+    assert_eq!(
+        resolve_effective_proxy("127.0.0.1:7890").as_deref(),
+        Some("http://127.0.0.1:7890")
+    );
+    assert_ne!(
+        resolve_effective_proxy("socks5://127.0.0.1:7891").as_deref(),
+        Some("socks5://127.0.0.1:7891")
+    );
+
+    // 5. Full backup roundtrip + legacy string-versioned backup compatibility + default_calendar_id persistence
+    let mut cfg = AppConfig {
+        default_calendar_id: CALDAV_CALENDAR_ID.to_string(),
+        ..AppConfig::default()
+    };
+    cfg.dav.password = "super-secret-app-password".to_string();
+    let cache = CachedData::new_local_empty();
+    let exported = export_full_backup_json(&cfg, &cache).expect("export backup");
+    assert!(
+        !exported.contains("super-secret-app-password"),
+        "backup JSON must NEVER serialize dav.password"
+    );
+    let parsed = parse_full_backup_json(&exported).expect("parse modern backup");
+    assert_eq!(parsed.config.default_calendar_id, CALDAV_CALENDAR_ID);
+    assert!(parsed.config.dav.password.is_empty());
+
+    let legacy_json = serde_json::json!({
+        "version": "0.8.0",
+        "exported_at": "2026-12-31T00:00:00Z",
+        "config": &cfg,
+        "cache": &cache,
+    })
+    .to_string();
+    let parsed_legacy = parse_full_backup_json(&legacy_json).expect("parse legacy backup");
+    assert_eq!(parsed_legacy.config.default_calendar_id, CALDAV_CALENDAR_ID);
 }
 
 

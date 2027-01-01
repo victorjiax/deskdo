@@ -46,6 +46,7 @@ pub enum PlatformEvent {
     EnforceHiddenMain,
     SystemPowerResumed,
     DisplayChanged,
+    SystemShutdown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

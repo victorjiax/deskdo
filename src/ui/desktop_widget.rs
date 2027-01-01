@@ -1724,14 +1724,7 @@ fn render_widget_bottom_quick_add(
                             })
                         });
                         let end_d = parsed.end_date.map(|d| d.max(ev_date));
-                        let cal_id = app
-                            .cache
-                            .calendars
-                            .iter()
-                            .find(|c| c.primary)
-                            .or_else(|| app.cache.calendars.first())
-                            .map(|c| c.id.clone())
-                            .unwrap_or_else(|| "primary".to_string());
+                        let cal_id = app.default_writable_calendar_id();
                         let title = if parsed.clean_title.trim().is_empty() {
                             raw
                         } else {
@@ -1740,7 +1733,15 @@ fn render_widget_bottom_quick_add(
                         let enqueue =
                             crate::platform::has_saved_tokens() && !app.config.calendar_read_only;
                         app.cache.add_calendar_event_range(
-                            cal_id, title, None, ev_date, end_d, start_t, end_t, all_day, enqueue,
+                            cal_id.clone(),
+                            title,
+                            None,
+                            ev_date,
+                            end_d,
+                            start_t,
+                            end_t,
+                            all_day,
+                            enqueue,
                         );
                         app.widget_selected_date = ev_date;
                         app.widget_calendar_month =
@@ -1748,7 +1749,7 @@ fn render_widget_bottom_quick_add(
                                 .unwrap_or(ev_date);
                         app.widget_quick_time = None;
                         app.save_cache();
-                        app.trigger_all_syncs();
+                        app.sync_after_calendar_write(&cal_id);
                     } else {
                         let manual_rec = if app.widget_quick_recurrence != TaskRecurrence::None {
                             Some(app.widget_quick_recurrence)

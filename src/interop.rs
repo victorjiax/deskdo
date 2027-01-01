@@ -555,9 +555,38 @@ pub fn export_full_backup_json(
 }
 
 pub fn parse_full_backup_json(raw: &str) -> Result<FullBackupSnapshot, String> {
-    let mut snap: FullBackupSnapshot =
+    if let Ok(mut snap) = serde_json::from_str::<FullBackupSnapshot>(raw) {
+        snap.config.sanitize();
+        return Ok(snap);
+    }
+    // Backward compatibility for legacy backups written with string `"version": "0.x.y"`
+    let val: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("备份文件格式无效：{e}"))?;
-    snap.config.sanitize();
-    Ok(snap)
+    let mut cfg: crate::config::AppConfig = serde_json::from_value(
+        val.get("config").cloned().ok_or("备份文件缺少 config 字段")?,
+    )
+    .map_err(|e| format!("配置字段解析失败：{e}"))?;
+    cfg.sanitize();
+    let cache: CachedData = serde_json::from_value(
+        val.get("cache").cloned().ok_or("备份文件缺少 cache 字段")?,
+    )
+    .map_err(|e| format!("缓存字段解析失败：{e}"))?;
+    let exported_at = val
+        .get("exported_at")
+        .and_then(|v| v.as_str())
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .unwrap_or_else(chrono::Utc::now);
+    Ok(FullBackupSnapshot {
+        version: 1,
+        app_version: val
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
+            .to_string(),
+        exported_at,
+        config: cfg,
+        cache,
+    })
 }
 

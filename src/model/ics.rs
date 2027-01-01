@@ -155,11 +155,24 @@ pub fn parse_ics_events_with_anchor(
                     };
 
                     seq_idx += 1;
+                    let is_caldav = calendar_id.starts_with("caldav:");
                     let base_id = uid
                         .take()
                         .filter(|s| !s.is_empty())
-                        .map(|u| format!("ics:{calendar_id}:{u}"))
-                        .unwrap_or_else(|| format!("ics:{calendar_id}:{sd}:{seq_idx}"));
+                        .map(|u| {
+                            if is_caldav {
+                                u
+                            } else {
+                                format!("ics:{calendar_id}:{u}")
+                            }
+                        })
+                        .unwrap_or_else(|| {
+                            if is_caldav {
+                                format!("caldav-{sd}-{seq_idx}")
+                            } else {
+                                format!("ics:{calendar_id}:{sd}:{seq_idx}")
+                            }
+                        });
 
                     let base_ev = CalendarEvent {
                         id: base_id,
@@ -187,7 +200,12 @@ pub fn parse_ics_events_with_anchor(
                             window_end,
                         );
                         if expanded.is_empty() && !exdates.contains(&sd) {
-                            events.push(base_ev);
+                            let mut fallback_ev = base_ev;
+                            if is_caldav {
+                                fallback_ev.id =
+                                    format!("{}#{}", fallback_ev.id, sd.format("%Y%m%d"));
+                            }
+                            events.push(fallback_ev);
                         } else {
                             events.extend(expanded);
                         }
@@ -242,6 +260,16 @@ pub fn parse_ics_events_with_anchor(
     }
 
     events
+}
+
+/// Returns `true` when `id` carries the `#YYYYMMDD` suffix emitted for `RRULE`-expanded
+/// occurrences, so CalDAV write/delete UI can keep recurring series read-only and safe.
+pub fn is_rrule_expanded_event_id(id: &str) -> bool {
+    if let Some((_, suffix)) = id.rsplit_once('#') {
+        suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        false
+    }
 }
 
 fn expand_rrule_instances(

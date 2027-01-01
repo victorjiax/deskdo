@@ -550,29 +550,88 @@ fn render_account_tab(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette) {
                     app.save_config();
                 }
             });
+            if crate::google::sync::is_unsupported_socks_proxy(&app.config.proxy_url) {
+                ui.label(
+                    RichText::new(i18n.pick(
+                        "⚠ 为保持单文件极小体积，暂不支持 socks 代理，请改填本地 HTTP 代理端口（如 http://127.0.0.1:7890）",
+                        "⚠ SOCKS proxies are not supported to keep the binary lean — please enter your HTTP proxy port (e.g. http://127.0.0.1:7890)",
+                    ))
+                    .size(11.5)
+                    .color(p.warning),
+                );
+            }
 
             setting_row(ui, i18n.pick("Google 反代", "API Mirror"), p, |ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut app.config.google_api_mirror_url)
-                            .desired_width(220.0)
-                            .hint_text(soft_hint(
-                                i18n.pick(
-                                    "可选：个人 Cloudflare Worker 域名",
-                                    "Optional personal Worker URL",
-                                ),
-                                12.0,
-                                p,
-                            )),
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut app.config.google_api_mirror_url)
+                                .desired_width(182.0)
+                                .hint_text(soft_hint(
+                                    i18n.pick(
+                                        "可选：个人 Worker 域名",
+                                        "Optional personal Worker URL",
+                                    ),
+                                    12.0,
+                                    p,
+                                )),
+                        )
+                        .on_hover_text(i18n.pick(
+                            "可选：当直连与系统代理均失败时自动回退至此个人反代（转发 /oauth2/token、/tasks/v1、/calendar/v3）",
+                            "Optional personal reverse proxy used automatically when direct/proxy Google sync fails",
+                        ))
+                        .changed()
+                    {
+                        app.save_config();
+                    }
+                    if surface_button(
+                        ui,
+                        None,
+                        i18n.pick("复制脚本", "Copy Worker"),
+                        true,
+                        p,
                     )
                     .on_hover_text(i18n.pick(
-                        "可选：当直连与系统代理均失败时自动回退至此个人反代（转发 /oauth2/token、/tasks/v1、/calendar/v3）",
-                        "Optional personal reverse proxy used automatically when direct/proxy Google sync fails",
+                        "一键复制极简 Cloudflare Worker 个人反代脚本（免费部署，仅转发 Google OAuth/Tasks/Calendar API）",
+                        "Copy minimal Cloudflare Worker reverse-proxy script for Google OAuth/Tasks/Calendar APIs",
                     ))
-                    .changed()
-                {
-                    app.save_config();
-                }
+                    .clicked()
+                    {
+                        const WORKER_JS: &str = r#"export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    let upstream;
+    if (url.pathname === "/oauth2/token") {
+      upstream = "https://oauth2.googleapis.com/token";
+    } else if (url.pathname.startsWith("/tasks/v1/")) {
+      upstream = "https://tasks.googleapis.com" + url.pathname + url.search;
+    } else if (url.pathname.startsWith("/calendar/v3/")) {
+      upstream = "https://www.googleapis.com" + url.pathname + url.search;
+    } else {
+      return new Response("DeskDo Google API Mirror OK", { status: 200 });
+    }
+    const headers = new Headers(request.headers);
+    headers.delete("host");
+    headers.delete("cf-connecting-ip");
+    headers.delete("cf-ray");
+    return fetch(upstream, {
+      method: request.method,
+      headers,
+      body: ["GET", "HEAD"].includes(request.method) ? undefined : request.body,
+    });
+  },
+};"#;
+                        ui.ctx().copy_text(WORKER_JS.to_string());
+                        app.set_banner(
+                            i18n.pick(
+                                "已复制 Cloudflare Worker 反代脚本，粘贴部署后把域名填入此处即可",
+                                "Copied Cloudflare Worker mirror script to clipboard",
+                            )
+                            .to_string(),
+                        );
+                    }
+                });
             });
 
             setting_row(ui, i18n.pick("同步间隔", "Sync Interval"), p, |ui| {

@@ -2273,18 +2273,12 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                                     )
                                                     .clicked()
                                                     {
-                                                        let cal_id = app
-                                                            .cache
-                                                            .calendars
-                                                            .iter()
-                                                            .find(|c| c.primary)
-                                                            .or_else(|| app.cache.calendars.first())
-                                                            .map(|c| c.id.clone())
-                                                            .unwrap_or_else(|| "local_calendar".to_string());
+                                                        let cal_id =
+                                                            app.default_writable_calendar_id();
                                                         let dur = i64::from(t.estimate_minutes.unwrap_or(45));
                                                         let end_t = CalendarEvent::clamp_single_day_end_time(rt, dur);
                                                         app.cache.add_calendar_event(
-                                                            cal_id,
+                                                            cal_id.clone(),
                                                             t.title.clone(),
                                                             strip_metadata_from_notes(t.notes.as_deref()),
                                                             sel,
@@ -2295,7 +2289,7 @@ fn render_day_timeline_view(app: &mut DeskDoApp, ui: &mut egui::Ui, p: Palette, 
                                                                 && !app.config.calendar_read_only,
                                                         );
                                                         app.save_cache();
-                                                        app.trigger_all_syncs();
+                                                        app.sync_after_calendar_write(&cal_id);
                                                         app.set_banner(
                                                             i18n.pick(
                                                                 "已将该时间块转为日历日程",

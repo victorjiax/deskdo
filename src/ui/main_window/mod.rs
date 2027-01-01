@@ -2649,6 +2649,75 @@ fn render_sync_status_modal(app: &mut DeskDoApp, ctx: &egui::Context, p: Palette
                 }
             });
 
+            if app.config.dav.enabled {
+                ui.add_space(8.0);
+                let is_caldav = app.is_caldav_enabled();
+                let (dav_dot, dav_text) = if app.dav_syncing {
+                    (
+                        p.accent,
+                        i18n.pick("正在同步...", "Syncing...").to_string(),
+                    )
+                } else if let Some((msg, is_err)) = &app.dav_last_status {
+                    (
+                        if *is_err { p.danger } else { p.success },
+                        msg.clone(),
+                    )
+                } else {
+                    (
+                        p.muted,
+                        i18n.pick("已启用，等待首次同步", "Enabled, awaiting first sync")
+                            .to_string(),
+                    )
+                };
+                egui::Frame::NONE
+                    .fill(p.sidebar_bg)
+                    .stroke(Stroke::new(1.0_f32, p.hairline))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                            ui.painter().circle_filled(dr.center(), 3.8, dav_dot);
+                            ui.label(
+                                RichText::new(if is_caldav {
+                                    i18n.pick("CalDAV 双向日历", "CalDAV Calendar")
+                                } else {
+                                    i18n.pick("WebDAV 备份同步", "WebDAV Sync")
+                                })
+                                .size(12.0)
+                                .strong()
+                                .color(p.text),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if surface_button(
+                                    ui,
+                                    None,
+                                    i18n.pick("同步", "Sync"),
+                                    !app.dav_syncing,
+                                    p,
+                                )
+                                .clicked()
+                                {
+                                    app.trigger_dav_sync();
+                                }
+                            });
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(dav_text).size(11.5).color(
+                                    if app.dav_last_status.as_ref().is_some_and(|(_, e)| *e) {
+                                        p.danger
+                                    } else {
+                                        p.muted
+                                    },
+                                ),
+                            )
+                            .wrap(),
+                        );
+                    });
+            }
+
             if let SyncStatus::Error(err) | SyncStatus::Offline(err) = &app.sync_status {
                 ui.add_space(8.0);
                 egui::Frame::NONE

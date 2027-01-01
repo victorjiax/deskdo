@@ -123,16 +123,32 @@ pub enum SyncEvent {
     Offline(String),
 }
 
-fn resolve_effective_proxy(manual_proxy: &str) -> Option<String> {
+/// Returns `true` when the proxy string specifies a SOCKS scheme (not compiled into DeskDo to
+/// keep the single-file binary lean; users should specify their local HTTP proxy port instead).
+pub fn is_unsupported_socks_proxy(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.starts_with("socks://")
+        || lower.starts_with("socks4://")
+        || lower.starts_with("socks4a://")
+        || lower.starts_with("socks5://")
+        || lower.starts_with("socks5h://")
+        || lower.starts_with("socks=")
+}
+
+pub fn resolve_effective_proxy(manual_proxy: &str) -> Option<String> {
     let trimmed = manual_proxy.trim();
     if !trimmed.is_empty() {
-        if trimmed.contains("://") {
+        if is_unsupported_socks_proxy(trimmed) {
+            tracing::warn!(
+                "Ignoring unsupported SOCKS manual proxy '{trimmed}'; please use HTTP proxy port (e.g. http://127.0.0.1:7890)"
+            );
+        } else if trimmed.contains("://") {
             return Some(trimmed.to_string());
         } else {
             return Some(format!("http://{trimmed}"));
         }
     }
-    platform::detect_system_proxy()
+    platform::detect_system_proxy().filter(|p| !is_unsupported_socks_proxy(p))
 }
 
 fn build_http_client(proxy: Option<&str>) -> Client {
@@ -142,6 +158,7 @@ fn build_http_client(proxy: Option<&str>) -> Client {
             env!("CARGO_PKG_VERSION"),
             " (Pure-Rust Windows Google Calendar & Tasks Client)"
         ))
+        .connect_timeout(std::time::Duration::from_secs(8))
         .timeout(std::time::Duration::from_secs(25))
         .pool_max_idle_per_host(1);
 
@@ -194,21 +211,25 @@ pub fn spawn_sync_worker(
                 // Lazy HTTP/TLS client that dynamically tracks Windows System Proxy / manual proxy
                 let mut http_slot: Option<(Option<String>, Client)> = None;
                 let mut direct_http_slot: Option<Client> = None;
+                // Remember when personal Google API mirror succeeded so subsequent syncs skip the
+                // 8s blocked-direct probe until proxy or mirror URL changes.
+                let mut prefer_mirror = false;
+                let mut last_mirror_url = String::new();
                 fn get_http<'a>(
                     slot: &'a mut Option<(Option<String>, Client)>,
                     manual_proxy: &str,
-                ) -> (&'a Client, bool) {
+                ) -> (&'a Client, bool, bool) {
                     let effective = resolve_effective_proxy(manual_proxy);
                     let has_proxy = effective.is_some();
-                    let needs_rebuild = match slot {
+                    let proxy_changed = match slot {
                         Some((prev, _)) => *prev != effective,
-                        None => true,
+                        None => false,
                     };
-                    if needs_rebuild {
+                    if slot.is_none() || proxy_changed {
                         let client = build_http_client(effective.as_deref());
                         *slot = Some((effective, client));
                     }
-                    (&slot.as_ref().unwrap().1, has_proxy)
+                    (&slot.as_ref().unwrap().1, has_proxy, proxy_changed)
                 }
                 fn get_direct_http(slot: &mut Option<Client>) -> &Client {
                     slot.get_or_insert_with(|| build_http_client(None))
@@ -252,7 +273,11 @@ pub fn spawn_sync_worker(
                         SyncCommand::SignIn(ctx) => {
                             tracing::info!("Sync worker: SignIn requested");
                             emit(SyncEvent::StatusAuthenticating);
-                            let (http, _) = get_http(&mut http_slot, &ctx.proxy_url);
+                            let (http, _, proxy_changed) = get_http(&mut http_slot, &ctx.proxy_url);
+                            if proxy_changed || ctx.google_api_mirror_url.trim() != last_mirror_url {
+                                prefer_mirror = false;
+                                last_mirror_url = ctx.google_api_mirror_url.trim().to_string();
+                            }
                             let direct_opt = if auth::resolve_google_endpoints(&ctx.google_api_mirror_url).is_some() {
                                 Some(get_direct_http(&mut direct_http_slot))
                             } else {
@@ -284,6 +309,7 @@ pub fn spawn_sync_worker(
                                         &mut direct_http_slot,
                                         &ctx,
                                         tokens,
+                                        &mut prefer_mirror,
                                     )
                                     .await;
                                     match res {
@@ -312,7 +338,7 @@ pub fn spawn_sync_worker(
                         SyncCommand::SignOut { proxy_url } => {
                             tracing::info!("Sync worker: SignOut requested");
                             if let Ok(Some(tokens)) = platform::load_oauth_tokens() {
-                                let (http, _) = get_http(&mut http_slot, &proxy_url);
+                                let (http, _, _) = get_http(&mut http_slot, &proxy_url);
                                 if let Some(rt) = tokens.refresh_token.as_deref() {
                                     auth::revoke_token(http, rt).await;
                                 } else {
@@ -322,6 +348,7 @@ pub fn spawn_sync_worker(
                             let _ = platform::delete_oauth_tokens();
                             http_slot = None;
                             direct_http_slot = None;
+                            prefer_mirror = false;
                             emit(SyncEvent::SignedOut);
                         }
                         SyncCommand::SyncNow(mut ctx) => {
@@ -360,12 +387,17 @@ pub fn spawn_sync_worker(
                                 }
                             };
                             emit(SyncEvent::StatusSyncing);
-                            let (http, _) = get_http(&mut http_slot, &ctx.proxy_url);
+                            let (http, _, proxy_changed) = get_http(&mut http_slot, &ctx.proxy_url);
+                            if proxy_changed || ctx.google_api_mirror_url.trim() != last_mirror_url {
+                                prefer_mirror = false;
+                                last_mirror_url = ctx.google_api_mirror_url.trim().to_string();
+                            }
                             match perform_full_sync_with_fallback(
                                 http,
                                 &mut direct_http_slot,
                                 &ctx,
                                 tokens,
+                                &mut prefer_mirror,
                             )
                             .await
                             {
@@ -401,7 +433,11 @@ pub fn spawn_sync_worker(
                                 });
                                 continue;
                             }
-                            let (http, has_proxy) = get_http(&mut http_slot, &proxy_url);
+                            let (http, has_proxy, proxy_changed) =
+                                get_http(&mut http_slot, &proxy_url);
+                            if proxy_changed {
+                                prefer_mirror = false;
+                            }
                             let mut all_events = Vec::new();
                             let mut warns = Vec::new();
                             for sub in enabled {
@@ -471,7 +507,11 @@ pub fn spawn_sync_worker(
                             latitude,
                             longitude,
                         } => {
-                            let (http, has_proxy) = get_http(&mut http_slot, &proxy_url);
+                            let (http, has_proxy, proxy_changed) =
+                                get_http(&mut http_slot, &proxy_url);
+                            if proxy_changed {
+                                prefer_mirror = false;
+                            }
                             let mut active_client = http;
                             let resolved = if !auto_location {
                                 if let (Some(lat), Some(lon)) = (latitude, longitude) {
@@ -547,7 +587,11 @@ pub fn spawn_sync_worker(
                             query,
                             is_zh,
                         } => {
-                            let (http, has_proxy) = get_http(&mut http_slot, &proxy_url);
+                            let (http, has_proxy, proxy_changed) =
+                                get_http(&mut http_slot, &proxy_url);
+                            if proxy_changed {
+                                prefer_mirror = false;
+                            }
                             let res = match crate::weather::search_cities(http, &query, is_zh).await {
                                 Err(e) if has_proxy && is_transport_error(&e) => {
                                     let direct = get_direct_http(&mut direct_http_slot);
@@ -565,14 +609,33 @@ pub fn spawn_sync_worker(
                             github_proxy_url,
                             manual,
                         } => {
-                            let (http, _) = get_http(&mut http_slot, &proxy_url);
-                            match crate::updater::check_latest_release(
+                            let (http, has_proxy, proxy_changed) =
+                                get_http(&mut http_slot, &proxy_url);
+                            if proxy_changed {
+                                prefer_mirror = false;
+                            }
+                            let first = crate::updater::check_latest_release(
                                 http,
                                 &github_proxy_url,
                                 env!("CARGO_PKG_VERSION"),
                             )
-                            .await
-                            {
+                            .await;
+                            let res = match first {
+                                Err(ref msg) if has_proxy && is_transport_error(msg) => {
+                                    tracing::warn!(
+                                        "Update check failed via proxy ({msg}); retrying direct connection"
+                                    );
+                                    let direct = get_direct_http(&mut direct_http_slot);
+                                    crate::updater::check_latest_release(
+                                        direct,
+                                        &github_proxy_url,
+                                        env!("CARGO_PKG_VERSION"),
+                                    )
+                                    .await
+                                }
+                                other => other,
+                            };
+                            match res {
                                 Ok(info) => emit(SyncEvent::UpdateChecked { info, manual }),
                                 Err(message) => emit(SyncEvent::UpdateFailed { message, manual }),
                             }
@@ -583,8 +646,12 @@ pub fn spawn_sync_worker(
                             info,
                             staging_dir,
                         } => {
-                            let (http, _) = get_http(&mut http_slot, &proxy_url);
-                            let res = crate::updater::download_release_binary(
+                            let (http, has_proxy, proxy_changed) =
+                                get_http(&mut http_slot, &proxy_url);
+                            if proxy_changed {
+                                prefer_mirror = false;
+                            }
+                            let first = crate::updater::download_release_binary(
                                 http,
                                 &info,
                                 &github_proxy_url,
@@ -598,6 +665,29 @@ pub fn spawn_sync_worker(
                                 },
                             )
                             .await;
+                            let res = match first {
+                                Err(ref msg) if has_proxy && is_transport_error(msg) => {
+                                    tracing::warn!(
+                                        "Update download failed via proxy ({msg}); retrying direct connection"
+                                    );
+                                    let direct = get_direct_http(&mut direct_http_slot);
+                                    crate::updater::download_release_binary(
+                                        direct,
+                                        &info,
+                                        &github_proxy_url,
+                                        &staging_dir,
+                                        |downloaded, total, via_proxy| {
+                                            emit(SyncEvent::UpdateDownloadProgress {
+                                                downloaded,
+                                                total,
+                                                via_proxy,
+                                            });
+                                        },
+                                    )
+                                    .await
+                                }
+                                other => other,
+                            };
                             match res {
                                 Ok(staged_path) => {
                                     emit(SyncEvent::UpdateDownloaded { info, staged_path });
@@ -613,7 +703,11 @@ pub fn spawn_sync_worker(
                             dav,
                             local_cache,
                         } => {
-                            let (http, has_proxy) = get_http(&mut http_slot, &proxy_url);
+                            let (http, has_proxy, proxy_changed) =
+                                get_http(&mut http_slot, &proxy_url);
+                            if proxy_changed {
+                                prefer_mirror = false;
+                            }
                             let res = match crate::dav::sync_dav(http, &dav, &local_cache).await {
                                 Err(err) if has_proxy && is_transport_error(&err) => {
                                     tracing::warn!("DAV sync failed through proxy ({err}); retrying direct connection");
@@ -733,17 +827,40 @@ async fn perform_full_sync_with_fallback(
     direct_http_slot: &mut Option<Client>,
     ctx: &SyncRequestContext,
     tokens: StoredTokens,
+    prefer_mirror: &mut bool,
 ) -> Result<SyncSnapshot, String> {
+    let mirror_opt = auth::resolve_google_endpoints(&ctx.google_api_mirror_url);
+    if *prefer_mirror {
+        if let Some(ref mirror_ep) = mirror_opt {
+            let direct = direct_http_slot.get_or_insert_with(|| build_http_client(None));
+            match perform_full_sync(direct, ctx, tokens.clone(), Some(mirror_ep)).await {
+                Ok(snap) => return Ok(snap),
+                Err(mirror_err) => {
+                    tracing::warn!(
+                        "Preferred Google API mirror failed ({mirror_err}); resetting preference and retrying primary Google route"
+                    );
+                    *prefer_mirror = false;
+                }
+            }
+        } else {
+            *prefer_mirror = false;
+        }
+    }
+
     match perform_full_sync(http, ctx, tokens.clone(), None).await {
         Ok(snap) => Ok(snap),
         Err(primary_err) => {
             if is_transport_error(&primary_err) {
-                if let Some(mirror_ep) = auth::resolve_google_endpoints(&ctx.google_api_mirror_url) {
+                if let Some(mirror_ep) = mirror_opt {
                     tracing::warn!(
                         "Primary Google sync failed ({primary_err}); falling back to personal Google API mirror"
                     );
                     let direct = direct_http_slot.get_or_insert_with(|| build_http_client(None));
-                    return perform_full_sync(direct, ctx, tokens, Some(&mirror_ep)).await;
+                    let res = perform_full_sync(direct, ctx, tokens, Some(&mirror_ep)).await;
+                    if res.is_ok() {
+                        *prefer_mirror = true;
+                    }
+                    return res;
                 }
             }
             Err(primary_err)
@@ -931,7 +1048,7 @@ async fn perform_full_sync(
                 end_time,
                 all_day,
             } => {
-                if is_demo_id(local_id) {
+                if is_demo_id(local_id) || calendar_id.starts_with("caldav:") {
                     Ok(())
                 } else if ctx.calendar_read_only {
                     Err("Calendar is in read-only scope mode".to_string())
@@ -973,7 +1090,7 @@ async fn perform_full_sync(
                 end_time,
                 all_day,
             } => {
-                if is_demo_id(event_id) {
+                if is_demo_id(event_id) || calendar_id.starts_with("caldav:") {
                     Ok(())
                 } else if ctx.calendar_read_only {
                     Err("Calendar is in read-only scope mode".to_string())
@@ -1007,7 +1124,7 @@ async fn perform_full_sync(
                 calendar_id,
                 event_id,
             } => {
-                if is_demo_id(event_id) {
+                if is_demo_id(event_id) || calendar_id.starts_with("caldav:") {
                     Ok(())
                 } else if ctx.calendar_read_only {
                     Err("Calendar is in read-only scope mode".to_string())

@@ -54,6 +54,7 @@ const WM_APP_SYNC_TASKBAR_PILL: u32 = WM_APP + 17;
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_POWERBROADCAST: u32 = 0x0218;
+const WM_ENDSESSION: u32 = 0x0016;
 const PBT_APMRESUMESUSPEND: usize = 0x0007;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 
@@ -1163,6 +1164,13 @@ unsafe extern "system" fn tray_wnd_proc(
                         });
                 }
                 _ => {}
+            }
+            0
+        }
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                tracing::info!("Windows WM_ENDSESSION received — flushing drawers and saving data");
+                emit_event(PlatformEvent::SystemShutdown);
             }
             0
         }

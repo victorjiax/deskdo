@@ -645,6 +645,54 @@ impl DeskDoApp {
         self.config.dav.enabled && self.config.dav.mode.eq_ignore_ascii_case("caldav")
     }
 
+    /// Resolves the preferred writable calendar ID across Quick Add, Desktop Widget, Taskbar Flyout,
+    /// Timebox conversion, and Local API:
+    /// 1. Honors user's remembered `config.default_calendar_id` if still valid;
+    /// 2. Automatically routes to bidirectional CalDAV when Google is unavailable/offline and CalDAV is active;
+    /// 3. Falls back to primary Google Calendar (or `"primary"` / `"local_calendar"`).
+    pub fn default_writable_calendar_id(&self) -> String {
+        let remembered = self.config.default_calendar_id.trim();
+        if !remembered.is_empty() {
+            if remembered.starts_with("caldav:") {
+                if self.is_caldav_enabled() {
+                    return crate::dav::CALDAV_CALENDAR_ID.to_string();
+                }
+            } else if self.cache.calendars.iter().any(|c| c.id == remembered) {
+                return remembered.to_string();
+            }
+        }
+        let google_down = !platform::has_saved_tokens()
+            || matches!(
+                self.sync_status,
+                SyncStatus::Offline(_) | SyncStatus::Error(_)
+            );
+        if self.is_caldav_enabled() && (google_down || self.cache.calendars.is_empty()) {
+            return crate::dav::CALDAV_CALENDAR_ID.to_string();
+        }
+        self.cache
+            .calendars
+            .iter()
+            .find(|c| c.primary)
+            .or_else(|| self.cache.calendars.first())
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| {
+                if self.is_caldav_enabled() {
+                    crate::dav::CALDAV_CALENDAR_ID.to_string()
+                } else {
+                    "primary".to_string()
+                }
+            })
+    }
+
+    /// Triggers the matching sync backend right after creating/editing/deleting an event.
+    pub fn sync_after_calendar_write(&mut self, calendar_id: &str) {
+        if calendar_id.starts_with("caldav:") {
+            self.trigger_dav_sync();
+        } else {
+            self.trigger_all_syncs();
+        }
+    }
+
     pub fn palette(&self) -> Palette {
         Palette::from_config(self.config.theme, self.config.accent)
     }
@@ -1044,19 +1092,17 @@ impl DeskDoApp {
         }
         let stamp = Local::now().format("%Y%m%d_%H%M%S");
         let path = backup_dir.join(format!("deskdo_backup_{stamp}.json"));
-        let payload = serde_json::json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "exported_at": Utc::now().to_rfc3339(),
-            "config": &self.config,
-            "cache": &self.cache,
-        });
-        match serde_json::to_vec_pretty(&payload)
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
+        match crate::interop::export_full_backup_json(&self.config, &self.cache)
+            .and_then(|json| std::fs::write(&path, json).map_err(|e| e.to_string()))
         {
             Ok(()) => {
                 let msg = if self.i18n().is_zh() {
-                    format!("已导出备份快照：{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("backup.json"))
+                    format!(
+                        "已导出备份快照：{}",
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("backup.json")
+                    )
                 } else {
                     format!("Backup exported: {}", path.display())
                 };
@@ -1067,13 +1113,17 @@ impl DeskDoApp {
         }
     }
 
-    /// Restores the most recent JSON snapshot from `<data_dir>/backups/`.
+    /// Restores the most recent JSON snapshot from `<data_dir>/backups/`, preserving in-memory
+    /// encrypted secrets (such as `dav.password` which is omitted from JSON snapshots).
     pub fn restore_latest_backup(&mut self) {
         let backup_dir = self.store.data_dir().join("backups");
         let Ok(entries) = std::fs::read_dir(&backup_dir) else {
             self.set_banner(
                 self.i18n()
-                    .pick("未找到本地备份快照，请先点击「备份快照」", "No backups found yet")
+                    .pick(
+                        "未找到本地备份快照，请先点击「备份快照」",
+                        "No backups found yet",
+                    )
                     .to_string(),
             );
             return;
@@ -1096,25 +1146,18 @@ impl DeskDoApp {
             );
             return;
         };
-        let res: Result<(AppConfig, CachedData), String> = std::fs::read_to_string(&latest)
+        let res = std::fs::read_to_string(&latest)
             .map_err(|e| e.to_string())
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string()))
-            .and_then(|val| {
-                let mut cfg: AppConfig = serde_json::from_value(
-                    val.get("config").cloned().ok_or("missing config field")?,
-                )
-                .map_err(|e| e.to_string())?;
-                cfg.sanitize();
-                let cache: CachedData = serde_json::from_value(
-                    val.get("cache").cloned().ok_or("missing cache field")?,
-                )
-                .map_err(|e| e.to_string())?;
-                Ok((cfg, cache))
-            });
+            .and_then(|raw| crate::interop::parse_full_backup_json(&raw));
         match res {
-            Ok((cfg, cache)) => {
-                self.config = cfg;
-                self.cache = cache;
+            Ok(mut snap) => {
+                // `dav.password` is `#[serde(skip_serializing)]` and stored in OS credential store,
+                // so preserve the live password when restoring a JSON backup snapshot.
+                if snap.config.dav.password.is_empty() && !self.config.dav.password.is_empty() {
+                    snap.config.dav.password = self.config.dav.password.clone();
+                }
+                self.config = snap.config;
+                self.cache = snap.cache;
                 self.applied_main_theme = None;
                 self.applied_widget_theme = None;
                 self.applied_quadrant_theme = None;
@@ -1443,14 +1486,8 @@ impl DeskDoApp {
                         .and_then(|s| NaiveTime::parse_from_str(s.trim(), "%H:%M").ok())
                         .or_else(|| st.map(|t| CalendarEvent::clamp_single_day_end_time(t, 60)));
                     let all_day = st.is_none();
-                    let cal_id = self
-                        .cache
-                        .calendars
-                        .iter()
-                        .find(|c| c.primary)
-                        .or_else(|| self.cache.calendars.first())
-                        .map(|c| c.id.clone())
-                        .unwrap_or_else(|| "local_calendar".to_string());
+                    let cal_id = self.default_writable_calendar_id();
+                    let is_caldav = cal_id.starts_with("caldav:");
                     self.cache.add_calendar_event(
                         cal_id,
                         summary.clone(),
@@ -1461,6 +1498,9 @@ impl DeskDoApp {
                         all_day,
                         enqueue && !self.config.calendar_read_only,
                     );
+                    if is_caldav {
+                        self.trigger_dav_sync();
+                    }
                     changed = true;
                     let msg = if self.i18n().is_zh() {
                         format!("本地 API 已创建日程：{summary}")
@@ -1681,7 +1721,7 @@ impl DeskDoApp {
         }
     }
 
-    /// Opens the Event Detail Drawer (editable or read-only ICS), auto-saving any dirty draft first.
+    /// Opens the Event Detail Drawer (editable or read-only ICS / recurring CalDAV), auto-saving any dirty draft first.
     pub fn open_event_detail(&mut self, ev: &CalendarEvent) {
         if self
             .event_edit_draft
@@ -1692,8 +1732,11 @@ impl DeskDoApp {
         }
         self.flush_active_drawers();
         self.edit_draft = None;
-        let is_ics = ev.id.starts_with("ics:") || ev.calendar_id.starts_with("ics:");
-        if is_ics {
+        let is_readonly = ev.id.starts_with("ics:")
+            || ev.calendar_id.starts_with("ics:")
+            || (ev.calendar_id.starts_with("caldav:")
+                && crate::model::ics::is_rrule_expanded_event_id(&ev.id));
+        if is_readonly {
             self.event_edit_draft = None;
             self.readonly_event_detail = Some(ev.clone());
         } else {
@@ -1854,13 +1897,7 @@ impl DeskDoApp {
             self.quick_add.selected_list_id = self.cache.task_lists.first().map(|l| l.id.clone());
         }
         if self.quick_add.selected_calendar_id.is_none() {
-            self.quick_add.selected_calendar_id = self
-                .cache
-                .calendars
-                .iter()
-                .find(|c| c.primary)
-                .or_else(|| self.cache.calendars.first())
-                .map(|c| c.id.clone());
+            self.quick_add.selected_calendar_id = Some(self.default_writable_calendar_id());
         }
     }
 
@@ -2038,6 +2075,13 @@ impl DeskDoApp {
             {
                 self.flyout_calendar_month = cur_month;
             }
+        }
+        // Keep `cache.json` lean by pruning event deletion tombstones older than 30 days.
+        let cutoff = Utc::now() - chrono::Duration::days(30);
+        let before = self.cache.deleted_event_ids.len();
+        self.cache.deleted_event_ids.retain(|_, ts| *ts >= cutoff);
+        if self.cache.deleted_event_ids.len() != before {
+            self.save_cache();
         }
     }
 
@@ -2403,6 +2447,28 @@ impl DeskDoApp {
                                 self.cache.events.push(ev);
                             }
                         }
+                        // Prune orphaned `caldav_meta` entries that no longer correspond to live or dirty CalDAV events
+                        let live_caldav_ids: std::collections::HashSet<String> = self
+                            .cache
+                            .events
+                            .iter()
+                            .filter(|e| e.calendar_id.starts_with("caldav:"))
+                            .map(|e| e.id.clone())
+                            .collect();
+                        self.cache.caldav_meta.retain(|id, _| {
+                            live_caldav_ids.contains(id) || self.cache.caldav_dirty_ids.contains(id)
+                        });
+                        if let Some(discovered) = outcome.discovered_server_url {
+                            if !discovered.trim().is_empty()
+                                && self.config.dav.server_url.trim() != discovered.trim()
+                            {
+                                tracing::info!(
+                                    "Saving auto-discovered CalDAV collection URL: {discovered}"
+                                );
+                                self.config.dav.server_url = discovered;
+                                self.save_config();
+                            }
+                        }
                         self.cache.events.sort_by(|a, b| {
                             a.start_date
                                 .cmp(&b.start_date)
@@ -2704,6 +2770,12 @@ impl DeskDoApp {
                     self.last_embedded_capsule_state = None;
                     self.clamp_widgets_to_visible_displays(ctx);
                     ctx.request_repaint();
+                }
+                PlatformEvent::SystemShutdown => {
+                    tracing::info!("System shutdown event — flushing active drawers & saving state");
+                    self.flush_active_drawers();
+                    self.save_config();
+                    self.save_cache();
                 }
             }
         }

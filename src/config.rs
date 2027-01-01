@@ -481,6 +481,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub google_api_mirror_url: String,
     pub calendar_read_only: bool,
+    /// Remembered default writable calendar ID for Quick Add / Desktop Widget / Flyout
+    /// (empty = auto-pick primary Google calendar or CalDAV when Google is unavailable).
+    #[serde(default)]
+    pub default_calendar_id: String,
     pub hidden_calendar_ids: HashSet<String>,
     /// Optional user-defined `#RRGGBB` color overrides keyed by `calendar_id` (Google Calendar ID or `ics:<id>`).
     pub calendar_color_overrides: std::collections::HashMap<String, String>,
@@ -632,6 +636,7 @@ impl Default for AppConfig {
             proxy_url: String::new(),
             google_api_mirror_url: String::new(),
             calendar_read_only: false,
+            default_calendar_id: String::new(),
             hidden_calendar_ids: HashSet::new(),
             calendar_color_overrides: std::collections::HashMap::new(),
             ics_subscriptions: Vec::new(),
